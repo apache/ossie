@@ -18,23 +18,22 @@
 from collections.abc import Callable
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from ossie import (
     OssieAIContextObject,
-    OssieCustomExtension,
     OssieDataset,
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
+    OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
 )
-
 
 # ---------------------------------------------------------------------------
 # Missing required fields
@@ -118,9 +117,7 @@ def test_metric_missing_expression() -> None:
 
 def test_semantic_model_missing_name() -> None:
     with pytest.raises(ValidationError):
-        OssieSemanticModel(
-            datasets=[OssieDataset(name="orders", source="database.schema.orders")]
-        )
+        OssieSemanticModel(datasets=[OssieDataset(name="orders", source="database.schema.orders")])
 
 
 def test_semantic_model_missing_datasets() -> None:
@@ -128,14 +125,24 @@ def test_semantic_model_missing_datasets() -> None:
         OssieSemanticModel(name="sales_model")
 
 
-def test_custom_extension_missing_vendor_name() -> None:
+def test_nonportable_extension_missing_vendor_name() -> None:
     with pytest.raises(ValidationError):
-        OssieCustomExtension(data="{}")
+        OssieNonportableExtension(data={})
 
 
-def test_custom_extension_missing_data() -> None:
+def test_nonportable_extension_missing_data() -> None:
     with pytest.raises(ValidationError):
-        OssieCustomExtension(vendor_name="ASF")
+        OssieNonportableExtension(vendor_name="ASF")
+
+
+@pytest.mark.parametrize("data", ['{"id": "model-1"}', ["id"], 1, None])
+def test_nonportable_extension_rejects_non_object_data(data: object) -> None:
+    with pytest.raises(ValidationError):
+        OssieNonportableExtension(vendor_name="ASF", data=data)
+
+
+def test_nonportable_extension_accepts_empty_object_data() -> None:
+    assert OssieNonportableExtension(vendor_name="ASF", data={}).data == {}
 
 
 def test_dialect_expression_missing_dialect() -> None:
@@ -200,10 +207,10 @@ def test_dialect_expression_empty_expression_is_rejected() -> None:
         OssieDialectExpression(dialect="ANSI_SQL", expression="")
 
 
-def test_custom_extension_empty_vendor_name_is_rejected() -> None:
+def test_nonportable_extension_empty_vendor_name_is_rejected() -> None:
     # `vendor_name` has min_length 1, matching the schema.
     with pytest.raises(ValidationError):
-        OssieCustomExtension(vendor_name="", data="{}")
+        OssieNonportableExtension(vendor_name="", data={})
 
 
 def test_free_form_dialect_in_expression() -> None:
@@ -233,7 +240,7 @@ def test_frozen_field(make_expression: Callable[[str], OssieExpression]) -> None
 
 
 def test_frozen_document(document_data: dict) -> None:
-    document = OssieDocument.model_validate(document_data)
+    document = OssieSemanticModel.model_validate(document_data)
     with pytest.raises(ValidationError):
         document.version = "new.version"
 
@@ -256,16 +263,14 @@ def test_frozen_ai_context_object() -> None:
         ai_ctx.instructions = "Updated instructions"
 
 
-def test_frozen_custom_extension() -> None:
-    custom_ext = OssieCustomExtension(vendor_name="ASF", data="{}")
+def test_frozen_nonportable_extension() -> None:
+    custom_ext = OssieNonportableExtension(vendor_name="ASF", data={})
     with pytest.raises(ValidationError):
         custom_ext.vendor_name = "other"
 
 
 def test_frozen_dialect_expression() -> None:
-    dialect_expr = OssieDialectExpression(
-        dialect=OssieDialect.ANSI_SQL, expression="order_id"
-    )
+    dialect_expr = OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="order_id")
     with pytest.raises(ValidationError):
         dialect_expr.expression = "other_column"
 
@@ -296,3 +301,16 @@ def test_frozen_semantic_model() -> None:
     )
     with pytest.raises(ValidationError):
         semantic_model.name = "other"
+
+
+def test_nonportable_extension_data_serializes_yaml_dates_as_json_strings() -> None:
+    # JSON mode stringifies a date on the model. validate.py rejects that value
+    # in a document; constructing the model does not make the date valid.
+    data = yaml.safe_load("released: 2026-10-29")
+    custom_ext = OssieNonportableExtension(vendor_name="ASF", data=data)
+    assert custom_ext.model_dump(mode="json")["data"] == {"released": "2026-10-29"}
+
+
+def test_nonportable_extension_rejects_non_string_data_keys() -> None:
+    with pytest.raises(ValidationError):
+        OssieNonportableExtension(vendor_name="ASF", data=yaml.safe_load("1: one"))

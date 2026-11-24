@@ -22,7 +22,7 @@
 **Specification (draft)**
 
 Status: Draft for the Ossie Semantics Working Group.
-Target: Apache Ossie (Open Semantic Interchange) semantic-model spec version `0.2.0.dev0`.
+Target: Apache Ossie (Open Semantic Interchange) semantic-model spec version `0.3.0.dev0`.
 Scope: how a semantic layer exposes an Ossie model to SQL-native BI and AI tools as a set of
 related SQL relations, and the semantics and correctness guarantees of querying the measures on
 those relations through SQL.
@@ -49,8 +49,8 @@ Different consumers need different things from a query interface, so Ossie is ad
 approach. This document specifies **Layer 2, the Relational Interface**: a SQL-based query
 interface for BI and AI tools that generate their own SQL and want its full power. Its
 counterpart, **Layer 3, the Wide Table Interface**, flattens the model into a single object that a
-consumer queries without writing joins. That is simpler but more restricted, and it is proposed
-separately in [apache/ossie#246](https://github.com/apache/ossie/pull/246). **Layer 1**, the
+consumer queries without writing joins. That is simpler but more restricted, and it is specified
+separately in [`wide_table_semantics.md`](wide_table_semantics.md). **Layer 1**, the
 [Common Expression Language](expression_language.md),
 is the portable SQL expression subset the higher layers build on. A higher ontology layer
 (Layer 4) sits above these and is out of scope here.
@@ -237,19 +237,19 @@ their original row identities. Each measure is evaluated over its own source row
 ### 3.4 Relationship to the Ossie semantic model
 
 The relations, fields, and measures above are how this interface presents an Ossie
-`semantic_model` (its `datasets`, `relationships`, and `metrics`) to SQL consumers, in SQL-native
-names. The correspondence:
+`semantic_model` (its `datasets`, their `metrics`, and its `relationships`) to SQL consumers, in
+SQL-native names. The correspondence:
 
 | This spec | Apache Ossie | Notes |
 |---|---|---|
 | relation | `dataset` | A logical table (fact or dimension) exposed as a SQL relation. |
 | field | `field` | A scalar (non-measure) column; we adopt Ossie's term. Ossie's optional `dimension` role (e.g. `is_time`) is metadata this interface does not require. |
-| measure | `metric` | An aggregate expression on the model's data (of any scalar result type). Ossie currently places metrics at the *model* level, not on a dataset; Section 10.3 reconciles that and recommends Ossie add per-relation measures. |
-| row identity (Section 3.2) | `primary_key` | A dataset's declared primary key is a natural source of a measure's row identity. |
+| measure | dataset-scoped `metric` (`datasets[].metrics`) | A measure on the dataset's relation, of any scalar result type. A dataset-scoped metric that composes measures of the dataset's `source` with `AGG(source.measure)` is a derived measure (Section 5.2), and the dataset remains a relation. The `source` must be a measure relation (see [Measure Relation as a `source`](spec.md#measure-relation-as-a-source)). Each measure of the `source` that it references keeps its own source rows and row identity, which can originate upstream of the dataset (Sections 3.2 and 3.3); its other aggregates read the dataset's rows. Model-scoped metrics are not exposed as measure columns (Section 10.3). |
+| row identity (Section 3.2) | `primary_key` | A dataset's declared primary key is a natural source of the row identity of a base measure. A measure of the dataset's `source` that a derived measure evaluates keeps the row identity that it has there. |
 | join relationship (Section 11.3) | `relationship` (`from`/`to`, `from_columns`/`to_columns`) | `from`/`to` map to source/target and the columns to the join predicate (`from` many, `to` one); Section 11.3 adds cardinality, roles, and arbitrary `ON`. |
-| Layer 1 expression | `expression` (per dialect) | Ossie carries SQL per dialect; a Layer 1 expression is the portable form (Section 1.1). |
+| Layer 1 expression | `OSSIE_SQL_2026` expression (`expression.sql`, or an `OSSIE_SQL_2026` entry in `dialects`) | The portable form of an Ossie expression, in the Layer 1 language (Section 1.1). For the resolution rules, see [Expression Object](spec.md#expression-object). |
 
-Ossie model metadata this interface does not natively surface (`ai_context`, `custom_extensions`,
+Ossie model metadata this interface does not natively surface (`ai_context`, `nonportable_extensions`,
 and non-selected expression dialects) is addressed under discovery (Section 11) and out of scope
 (Section 13.2). A conforming engine MUST preserve metric semantics: a metric evaluated via
 `AGG()` is computed from the model's metric definition (its aggregate and source rows), so two
@@ -860,16 +860,10 @@ floating measure are the derived measures above, each defined on a home relation
 could instead fit a Layer 3 wide-table interface, whose job is precisely to resolve a join path
 per query (Sections 1.1, 10.2); that is outside the scope of this specification.
 
-**Recommendation to Ossie (Layer 2 needs per-relation measures).** Apache Ossie places
-`metrics` at the model level, above datasets (Section 3.4); it has no notion of a metric
-belonging to a dataset. To expose a model through this interface, every measure needs a home
-relation. We therefore recommend that Ossie add **per-dataset (per-relation) measures** (a
-metric attached to the dataset that supplies its source rows), so a model's metrics map directly
-onto queryable measure columns. A single-dataset metric attaches to its dataset; a metric
-requiring a join attaches to a dataset whose definition includes that join, per the pattern
-above. Apache Ossie [PR #343](https://github.com/apache/ossie/pull/343) proposes exactly this: dataset-scoped
-metrics (`datasets[].metrics`) restricted to the dataset's own fields, with cross-dataset metrics
-staying model-scoped. We recommend its adoption.
+**Ossie metrics.** This layer exposes Ossie's dataset-scoped metrics (`datasets[].metrics`): each
+is a measure on its dataset's relation (Section 3.4). Ossie's model-scoped metrics (the
+model-root `metrics`) have no declared home relation and are not exposed as measure columns by
+this interface.
 
 ---
 
@@ -980,7 +974,7 @@ other. ASOF and range relationships, and `RELY` optimization hints, are future e
 Human- and AI-facing descriptors that have standard SQL-metadata homes (a field's or measure's
 label / display name, its description / comment, and its synonyms) SHOULD be surfaced through the
 engine's normal column and table metadata so tools can present them. Ossie annotations without
-such a home (`ai_context` instructions and examples, and `custom_extensions`) are out of scope
+such a home (`ai_context` instructions and examples, and `nonportable_extensions`) are out of scope
 for this interface (Section 13.2); an engine MAY surface them out-of-band.
 
 ---
@@ -1009,7 +1003,9 @@ C1-C6 are engine-side requirements; a consuming tool additionally observes the o
 Section 8.5.
 
 An implementation MAY additionally support Layer 1 as a portable expression language and Layer
-3 as a wide-table interface; those are specified separately.
+3 as a wide-table interface; those are specified separately, in
+[`expression_language.md`](expression_language.md) and
+[`wide_table_semantics.md`](wide_table_semantics.md).
 
 ---
 
@@ -1021,11 +1017,6 @@ These are blocking: each must be resolved before a conforming implementation can
 scope of Section 1.3. They are collected here rather than restated throughout; each section that
 raises one points to it.
 
-- **Per-relation measures in Ossie.** Every measure in this interface needs a home relation
-  (Section 10.3), but Ossie's metrics are model-level and cannot supply one. Apache Ossie
-  [PR #343](https://github.com/apache/ossie/pull/343) proposes dataset-scoped metrics
-  (`datasets[].metrics`), exactly these per-relation measures, and we recommend the working
-  group adopt it; the conformance level remains to be settled.
 - **Row identity declaration.** A row identity can be derived automatically (for example by
   numbering each source row), so the standard may not need a declaration syntax at all. Whether
   auto-derivation suffices, or an explicit declaration (e.g. a `PRIMARY KEY`) is needed when the
@@ -1064,7 +1055,7 @@ Deferred query and modeling features:
   direction is carried as discoverable hints (Sections 10.2, 11.3); part of Ossie's broader
   hints effort.
 - **Ossie annotations without a SQL-native home.** Ossie `ai_context` instructions and
-  examples, `custom_extensions`, and expression dialects other than the one selected for a
+  examples, `nonportable_extensions`, and expression dialects other than the one selected for a
   measure or field have no required representation in this interface and do not affect query
   semantics; an engine MAY surface them out-of-band (synonyms, labels, and descriptions do have
   a metadata home; Section 11.4).
@@ -1240,12 +1231,13 @@ join path, would leave to inference:
 Apache Ossie terms (Section 3.4):
 
 - **Apache Ossie (Open Semantic Interchange).** The vendor-neutral semantic-model standard this
-  interface exposes; model spec version `0.2.0.dev0`.
+  interface exposes; model spec version `0.3.0.dev0`.
 - **Dataset (Ossie).** A logical table (fact or dimension) in an Ossie model; exposed here as a
   *relation*.
 - **Field (Ossie).** A scalar column of a dataset; our *field* (Ossie's term, adopted).
-- **Metric (Ossie).** An aggregate expression, defined at the Ossie *model* level; exposed here
-  as a *measure* on a home relation (Section 10.3).
+- **Metric (Ossie).** An aggregate expression, declared on a dataset (`datasets[].metrics`) or at
+  the Ossie *model* level. A dataset-scoped metric is exposed here as a *measure* on its dataset's
+  relation (Section 10.3).
 - **Relationship (Ossie).** A directional link between datasets (`from`/`to`,
   `from_columns`/`to_columns`); `from` is the many side, `to` the one. Surfaced via the
   relationship model of Section 11.3.

@@ -19,9 +19,9 @@
 
 # Apache Ossie - Core Metadata Specification
 
-> **DRAFT version** — in development, schema may change before 0.2.0 is released.
+> **DRAFT version** — in development, schema may change before 0.3.0 is released.
 
-**Version:** 0.2.0.dev0
+**Version:** 0.3.0.dev0
 
 ## Goals
 
@@ -37,8 +37,12 @@
 4. [Relationships](#relationships)
 5. [Fields](#fields)
 6. [Metrics](#metrics)
-7. [Name Resolution](#name-resolution)
-8. [Examples](#examples)
+7. [Non-portable Extensions](#non-portable-extensions)
+8. [Name Resolution](#name-resolution)
+9. [Complete Example](#complete-example)
+10. [AI Context Structure](#ai-context-structure)
+11. [Version History](#version-history)
+12. [License](#license)
 
 ---
 
@@ -78,7 +82,7 @@ ontology specification's built-in value types; `Time`, `DateTimeTz`, and
 | `Time` | Time-of-day with no date or timezone. |
 | `DateTime` | Local/civil date and time with no timezone or offset. |
 | `DateTimeTz` | Date and time with sufficient offset or timezone context to identify an instant. Preservation of a named timezone identifier is not guaranteed. |
-| `Opaque` | Known type outside the portable vocabulary; use `custom_extensions` for vendor-specific refinement. Omit `datatype` when the type is unknown or unspecified. |
+| `Opaque` | Known type outside the portable vocabulary. Omit `datatype` when the type is unknown or unspecified. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type. |
 
 ## Semantic Model
 
@@ -92,19 +96,19 @@ not define a bundle format or cross-model references.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `version` | string | Yes | Apache Ossie specification version (`0.2.0.dev0`) |
+| `version` | string | Yes | Apache Ossie specification version (`0.3.0.dev0`) |
 | `name` | string | Yes | Unique identifier for the semantic model |
 | `description` | string | No | Human-readable description |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., custom instructions) |
 | `datasets` | array | Yes | Collection of logical datasets (fact and dimension tables) |
 | `relationships` | array | No | Defines how logical datasets are connected |
 | `metrics` | array | No | Model-scoped metrics: for aggregations that span datasets or need to be aware of cross-dataset concepts. See [Metric Scoping](#metric-scoping). |
-| `custom_extensions` | array | No | Vendor-specific attributes for extensibility |
+| `nonportable_extensions` | array | No | Vendor-specific attributes for extensibility |
 
 ### Example
 
 ```yaml
-version: 0.2.0.dev0
+version: 0.3.0.dev0
 name: sales_analytics
 description: Sales and customer analytics model
 ai_context:
@@ -114,16 +118,18 @@ datasets:
     source: sales.public.orders
 relationships: []
 metrics: []
-custom_extensions:
+nonportable_extensions:
   - vendor_name: DBT
-    data: '{"project_name": "tpcds_analytics", "models_path": "models/semantic"}'
+    data:
+      project_name: tpcds_analytics
+      models_path: models/semantic
 ```
 
 The same document structure in JSON:
 
 ```json
 {
-  "version": "0.2.0.dev0",
+  "version": "0.3.0.dev0",
   "name": "sales_analytics",
   "datasets": [
     {"name": "orders", "source": "sales.public.orders"}
@@ -133,18 +139,18 @@ The same document structure in JSON:
 
 ### Migrating earlier document shapes
 
-This is a breaking change in the unreleased `0.2.0.dev0` specification. Earlier
+This is a breaking change in the unreleased `0.3.0.dev0` specification. Earlier
 releases and earlier development snapshots use a `semantic_model` array. The
 current schema accepts only the flat document shape; it does not accept the array
 or an object-valued wrapper.
 
 To migrate a document containing one model, move that model's properties to the
-root and remove `semantic_model`. Use `version: 0.2.0.dev0` for the migrated
+root and remove `semantic_model`. Use `version: 0.3.0.dev0` for the migrated
 document. Remove any root-level `dialects` and `vendors` declarations; preserve
-per-expression dialects and vendor information in `custom_extensions`. For
+per-expression dialects and vendor information in `nonportable_extensions`. For
 multiple models, create one document per model and validate each result. An empty
 model array cannot produce a valid model document. Preserve model contents and
-custom extensions; never silently select only the first model or overwrite a file
+non-portable extensions; never silently select only the first model or overwrite a file
 when splitting a document.
 
 For [ontology maps](../ontology/ontology.md#ontology-mappings), each embedded
@@ -162,13 +168,13 @@ Logical datasets represent business entities or concepts (fact and dimension tab
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the dataset |
 | `source` | string | Yes | Reference to underlying physical table/view (e.g., `database.schema.table`) or query |
-| `primary_key` | array | No | Dataset fields that uniquely identify rows |
-| `unique_keys` | array of arrays | No | Array of unique key definitions, each a list of dataset fields |
+| `primary_key` | array | No | Dataset fields that uniquely identify rows, each named once |
+| `unique_keys` | array of arrays | No | Array of unique key definitions, each a list of dataset fields naming each field once |
 | `description` | string | No | Human-readable description |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms, common terms) |
 | `fields` | array | No | Row-level attributes for grouping, filtering, and metric expressions |
-| `metrics` | array | No | Dataset-scoped metrics that semantically belong to this dataset; expressions reference its declared fields by single-part name and resolve entirely within it. See [Metric Scoping](#metric-scoping). |
-| `custom_extensions` | array | No | Vendor-specific attributes |
+| `metrics` | array | No | Dataset-scoped metrics that semantically belong to this dataset; expressions reference its declared fields by single-part name and its source columns as `source.column`, and resolve entirely within it. When the `source` is a measure relation, they may evaluate its measures with `AGG(source.measure)`. See [Metric Scoping](#metric-scoping). |
+| `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Primary Key Examples
 
@@ -189,6 +195,14 @@ unique_keys:
   - [first_name, last_name]    # Composite unique key
 ```
 
+A key is the set of fields it names, so it names each of them once. Unquoted
+field names resolve case-insensitively (see
+[Namespacing and Identifier Resolution](expression_language.md#namespacing-and-identifier-resolution)),
+so `[email, EMAIL]` names one field twice and is invalid. Two `unique_keys`
+definitions that name the same fields, in any order and in any case, declare one
+key twice; that is redundant rather than invalid, and validation reports it as a
+warning.
+
 ### Example
 
 ```yaml
@@ -207,17 +221,14 @@ datasets:
     fields:
       - name: order_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: order_id
+          sql: order_id
       - name: order_number
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: order_number
-    custom_extensions:
+          sql: order_number
+    nonportable_extensions:
       - vendor_name: DBT
-        data: '{"materialized": "table"}'
+        data:
+          materialized: table
 ```
 
 ---
@@ -236,7 +247,7 @@ Relationships define how logical datasets are connected through foreign key cons
 | `from_columns` | array | Yes | Array of field names in the "from" dataset (foreign key fields) |
 | `to_columns` | array | Yes | Array of field names in the "to" dataset (primary or unique key fields) |
 | `ai_context` | string/object | No | Additional context for AI tools |
-| `custom_extensions` | array | No | Vendor-specific attributes |
+| `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Important Notes
 
@@ -285,33 +296,21 @@ Within a dataset, field names and dataset-scoped metric names share one namespac
 | `expression` | object | Yes | Expression definition with dialect support |
 | `dimension` | object | No | Dimension metadata (e.g., `is_time` flag) |
 | `label` | string | No | Label for categorization |
-| `display_label` | string | No | Human-readable display name for UI and AI interaction |
 | `description` | string | No | Human-readable description |
 | `datatype` | string (enum) | No | Logical data type for this field. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
-| `semantic_type` | string | No | High-level semantic classification (see [Semantic Type](#semantic-type)) |
-| `measurement` | object | No | Unit and quantity metadata (see [Measurement](#measurement)) |
-| `display_format` | string | No | Excel-compatible, locale-invariant format pattern (e.g., `#,##0.00`, `0.0%`). See [Display Format](#display-format). |
-| `default_aggregation` | string | No | Default aggregation when used as a measure: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, or `none` (do not aggregate implicitly). Omit when there is no preference. |
-| `default_sort` | object | No | Default sorting behavior (see [Default Sort](#default-sort)) |
-| `default_time_granularity` | string | No | Default time bucket for temporal fields: `day`, `week`, `month`, `quarter`, `year` |
-| `glossary_references` | array | No | References to concepts in external glossaries or ontologies (see [Glossary References](#glossary-references)) |
-| `hidden` | boolean | No | Whether this field should be hidden from consumer UIs |
-| `group_labels` | array of strings | No | Organizational grouping labels for UI presentation. A field may belong to more than one group. |
-| `custom_extensions` | array | No | Vendor-specific attributes |
+| `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
 
-The expression object supports multiple SQL dialects for cross-platform compatibility. Each field can define expressions in different dialects.
+Use `sql` for the primary, portable expression. Optional vendor-specific variants
+can be supplied in `dialects` (see the multi-dialect example below).
 
 **Structure:**
 
 ```yaml
 expression:
   sql: "customer_id"  # Primary, portable OSSIE_SQL_2026 form
-  dialects:
-    - dialect: ANSI_SQL  # Free-form string; OSSIE_SQL_2026 is the only dialect the spec defines
-      expression: "customer_id"  # Scalar SQL expression
 ```
 
 **Key Points:**
@@ -322,6 +321,7 @@ expression:
 - At least one of the top-level `sql` or `dialects` MUST be present; either MAY stand alone
 - If both the top-level `sql` and an `OSSIE_SQL_2026` entry in `dialects` are present, the top-level `sql` is authoritative and consumers MUST use it as the OSSIE_SQL_2026 form
 - Identifiers refer to columns of the dataset's `source`, not to other fields. See [Name Resolution](#name-resolution).
+- A field expression MUST NOT refer to a measure column of the `source`, because a field is never a measure. A dataset-scoped metric evaluates a source measure with `AGG(source.measure)`. A consumer that generates SQL against the `source` checks this rule (see [Metric Scoping](#metric-scoping), rule 9).
 - Multiple dialect versions can be provided for the same field
 
 ### Dimension Object
@@ -337,9 +337,7 @@ expression:
 ```yaml
 - name: customer_id
   expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: customer_id
+    sql: customer_id
   description: Customer identifier
   dimension:
     is_time: false
@@ -350,9 +348,7 @@ expression:
 ```yaml
 - name: full_name
   expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: first_name || ' ' || last_name
+    sql: first_name || ' ' || last_name
   description: Customer full name
   ai_context:
     synonyms:
@@ -365,9 +361,7 @@ expression:
 ```yaml
 - name: order_date
   expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: order_date
+    sql: order_date
   datatype: Date
   dimension:
     is_time: true
@@ -383,9 +377,8 @@ expression:
 ```yaml
 - name: email_normalized
   expression:
+    sql: LOWER(email)
     dialects:
-      - dialect: ANSI_SQL
-        expression: LOWER(email)
       - dialect: SNOWFLAKE
         expression: LOWER(email)::VARCHAR
       - dialect: BIGQUERY
@@ -428,10 +421,10 @@ Quantitative measures defined on business data, representing key calculations li
 
 There are two types of metrics:
 
-- **Dataset-scoped** (`datasets[].metrics`): aggregations that belong to a single dataset. The expression references that dataset's declared fields by single-part name and resolves entirely within it.
+- **Dataset-scoped** (`datasets[].metrics`): aggregations that belong to a single dataset. The expression references that dataset's declared fields by single-part name and its source columns as `source.column`, and resolves entirely within it.
 - **Model-scoped** (the model-root `metrics`): aggregations that span datasets across the model. The expression references fields by multi-part `dataset.field` name and may combine fields across datasets.
 
-Metric expressions refer to dataset fields. They cannot refer to columns of a dataset's `source` or to other metrics. See [Metric Scoping](#metric-scoping) for the rules governing each and [Name Resolution](#name-resolution) for how names resolve.
+Model-scoped metric expressions refer to dataset fields. Dataset-scoped metric expressions refer to the dataset's fields and may also refer to columns of its `source`, written as `source.column`. A model-scoped metric can refer to a dataset-scoped metric only through `AGG(dataset.metric)`. No other metric references are supported. When a dataset's `source` is a measure relation, its dataset-scoped metrics may evaluate the source's measures with `AGG(source.measure)`. See [Metric Scoping](#metric-scoping) for the rules governing each and [Name Resolution](#name-resolution) for how names resolve.
 
 ### Schema
 
@@ -442,27 +435,19 @@ Metric expressions refer to dataset fields. They cannot refer to columns of a da
 | `description` | string | No | Human-readable description of what the metric measures |
 | `datatype` | string (enum) | No | Logical data type for this metric. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
-| `display_label` | string | No | Human-readable display name for UI and AI interaction |
-| `semantic_type` | string | No | High-level semantic classification (see [Semantic Type](#semantic-type)) |
-| `measurement` | object | No | Unit and quantity metadata (see [Measurement](#measurement)) |
-| `display_format` | string | No | Excel-compatible, locale-invariant format pattern (e.g., `#,##0.00`, `0.0%`). See [Display Format](#display-format). |
-| `desired_direction` | string | No | KPI polarity: `higher_is_better`, `lower_is_better`, `neutral` |
-| `default_sort` | object | No | Default sorting behavior (see [Default Sort](#default-sort)) |
-| `glossary_references` | array | No | References to concepts in external glossaries or ontologies (see [Glossary References](#glossary-references)) |
-| `hidden` | boolean | No | Whether this metric should be hidden from consumer UIs |
-| `group_labels` | array of strings | No | Organizational grouping labels for UI presentation. A field may belong to more than one group. |
-| `custom_extensions` | array | No | Vendor-specific attributes |
+| `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
 
-The expression object supports multiple dialects
+Use `sql` for the primary, portable metric expression. Optional vendor-specific
+variants can be supplied in `dialects`.
 
 ```yaml
 expression:
   sql: "SUM(order.sales) / COUNT(DISTINCT order.customer_id)"  # Primary, portable OSSIE_SQL_2026 form
   dialects:
-  - dialect: ANSI_SQL  # Default
-    expression: "SUM(order.sales) / COUNT(DISTINCT order.customer_id)"
+    - dialect: BIGQUERY
+      expression: "SAFE_DIVIDE(SUM(order.sales), COUNT(DISTINCT order.customer_id))"
 ```
 
 At least one of the top-level `sql` or `dialects` MUST be present; either MAY stand alone. When both a top-level `sql` and an `OSSIE_SQL_2026` entry in `dialects` are present, the top-level `sql` is authoritative.
@@ -474,9 +459,7 @@ At least one of the top-level `sql` or `dialects` MUST be present; either MAY st
 ```yaml
 - name: total_revenue
   expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: SUM(orders.amount)
+    sql: SUM(orders.amount)
   description: Total revenue across all orders
   datatype: Decimal
   ai_context:
@@ -490,9 +473,7 @@ At least one of the top-level `sql` or `dialects` MUST be present; either MAY st
 ```yaml
 - name: avg_orders
   expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: SUM(orders.amount) / COUNT(DISTINCT customers.id)
+    sql: SUM(orders.amount) / COUNT(DISTINCT customers.id)
   description: Average orders
   datatype: Decimal
   ai_context:
@@ -504,22 +485,26 @@ At least one of the top-level `sql` or `dialects` MUST be present; either MAY st
 
 A metric may be defined on an individual dataset or at the model level. Both placements use the identical metric structure; they differ in what the expression may reference and in what the metric is for:
 
-- A **dataset-scoped** metric (`datasets[].metrics`) belongs to a single dataset: it aggregates that dataset's own fields, at the dataset's row level, so the dataset carries its own measures and stays queryable on its own.
+- A **dataset-scoped** metric (`datasets[].metrics`) belongs to a single dataset and is defined on the dataset's relation: it aggregates the dataset's rows, or derives from measures that the dataset's `source` exposes (rules 7 and 8), so the dataset carries its own measures and stays queryable on its own.
 - A **model-scoped** metric (the model-root `metrics`) spans datasets across the model: it combines fields from more than one dataset.
 
 | | Dataset-scoped (`datasets[].metrics`) | Model-scoped (model-root `metrics`) |
 |---|---|---|
-| Expression references | This dataset's declared fields, single-part: `field` | Fields of any dataset, multi-part: `dataset.field` |
+| Expression references | This dataset's declared fields, single-part: `field`; columns of its `source`: `source.column`; inside `AGG`, measures of its `source`: `AGG(source.measure)` | Fields of any dataset, multi-part: `dataset.field`; inside `AGG`, dataset-scoped metrics: `AGG(dataset.metric)` |
 | Spans datasets | No | Yes, via relationships |
 | Referenced as | `dataset_name.metric_name` | `metric_name` |
 
 **Rules**
 
-1. A dataset-scoped metric's expression MUST reference only the declared fields of the dataset that declares it, written by single-part (unqualified) name: `SUM(net_amount)`. It MUST NOT reference a field of another dataset; a metric that must do so is model-scoped and MUST be declared in the model-root `metrics`.
-2. Within a dataset, declared field names and dataset-scoped metric names share one namespace and MUST all be unique across the two.
-3. A model-scoped metric's expression references fields by multi-part name, `dataset.field`, and MAY combine fields from more than one dataset.
-
-> Referencing a column of a dataset's `source` that is not a declared field is a future extension. Today a dataset-scoped expression reaches only the dataset's declared fields.
+1. A dataset-scoped metric's expression MUST reference only the declared fields of the dataset that declares it, written by single-part (unqualified) name: `SUM(net_amount)`, and the columns of that dataset's `source`, written as `source.column`: `SUM(source.quantity)`. It MUST NOT reference a field of another dataset; a metric that must do so is model-scoped and MUST be declared in the model-root `metrics`.
+2. In a dataset-scoped metric, an unqualified name MUST be a declared field of the dataset. A source column MUST be qualified with `source`, which is case insensitive: `source.quantity` and `SOURCE.quantity` name the same column. `source.amount` refers to the source column even when the dataset declares a field named `amount`.
+3. `source` is not reserved: a field or dataset may be named `source`. If a dataset declares a field named `source`, the name `source` refers to that field, so the dataset's metrics cannot refer to source columns.
+4. Within a dataset, declared field names and dataset-scoped metric names share one namespace and MUST all be unique across the two.
+5. A model-scoped metric's expression references fields by multi-part name, `dataset.field`, and MAY combine fields from more than one dataset. It cannot reference source columns.
+6. A model-scoped metric MAY evaluate a dataset-scoped metric with `AGG(dataset.metric)`: `AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)`. The argument MUST be a single reference to a dataset-scoped metric, written as `dataset.metric`, and the call MUST NOT have a `FILTER (WHERE ...)` clause. A model-scoped metric MUST NOT refer to a metric in any other way: a bare `orders.total_revenue`, `AGG` of a field, and `AGG` of a model-scoped metric are invalid.
+7. A dataset-scoped metric MAY evaluate a measure of the dataset's `source` with `AGG(source.measure)` if the `source` is a measure relation (see [Measure Relation as a `source`](#measure-relation-as-a-source)): `AGG(source.total_revenue) / COUNT(DISTINCT order_id)`. The argument MUST be a single reference to a measure of the `source`, written as `source.measure`, and the call MUST NOT have a `FILTER (WHERE ...)` clause. A dataset-scoped metric MUST NOT refer to a source measure in any other way, and MUST NOT call `AGG` in any other way: `SUM(source.total_revenue)`, `AGG` of a field, and `AGG` of a metric are invalid. If the `source` is not a measure relation, a dataset-scoped metric MUST NOT call `AGG`.
+8. A dataset-scoped metric that calls `AGG` is a derived measure ([Relational Query Interface](relational_semantics.md), Section 5.2), and its dataset remains a relation with the metric as a measure column. The `AGG(source.measure)` call composes the source measure into the metric and does not evaluate it where the metric is defined: the source measure is evaluated when a consuming query evaluates the metric, in that query's context. Each measure of the `source` keeps the rows that it aggregates and their row identity (Sections 3.2 and 3.3 of that document), also when the `source` has measures with different row identities. So the metric keeps the no-duplication guarantee of each source measure (Section 8.3 of that document), also when a model-scoped metric evaluates it with `AGG(dataset.metric)`. Its other aggregates, such as `COUNT(DISTINCT order_id)`, aggregate the dataset's rows.
+9. The Ossie document does not declare which source columns are measures, so document validation checks only the form of each `AGG` call. A consumer that generates SQL against the dataset's `source` MUST reject a metric or field that refers to a source measure outside `AGG`, and a metric that calls `AGG` on a column that is not a measure of the `source`, including when the `source` has no measures. It MUST NOT replace `AGG` with an ordinary aggregate, and MAY reject a `source` that it does not support.
 
 **Example: dataset-scoped metrics**
 
@@ -531,36 +516,56 @@ datasets:
     fields:
       - name: order_id
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: order_id
+          sql: order_id
         description: Order identifier
       - name: net_amount
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: amount - discount
+          sql: amount - discount
         description: Order amount after discount
 
     metrics:
       - name: total_net_amount
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: SUM(net_amount)
+          sql: SUM(net_amount)
         description: Total order amount after discount
         datatype: Decimal
 
       - name: order_count
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: COUNT(order_id)
+          sql: COUNT(order_id)
         description: Number of orders
         datatype: Integer
 ```
 
 Referenced from a consumer as `orders.total_net_amount` and `orders.order_count`.
+
+**Example: dataset-scoped metrics over a measure relation**
+
+```yaml
+datasets:
+  - name: orders
+    source: sales.semantic.order_metrics   # a measure relation: total_revenue is a measure column
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: region
+        expression:
+          sql: region
+
+    metrics:
+      - name: revenue
+        expression:
+          sql: AGG(source.total_revenue)
+        description: Revenue, as the source measure defines it
+
+      - name: revenue_per_order
+        expression:
+          sql: AGG(source.total_revenue) / COUNT(DISTINCT order_id)
+        description: Revenue divided by the number of orders
+```
+
+In this dataset, `AGG(total_revenue)`, `AGG(region)`, and `SUM(source.total_revenue)` are invalid (rule 7). A field with the expression `total_revenue` is also invalid, because a field expression cannot refer to a measure column (see [Fields](#fields)).
 
 **Example: invalid dataset-scoped metric**
 
@@ -571,349 +576,99 @@ datasets:
     fields:
       - name: net_amount
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: amount - discount
+          sql: amount - discount
     metrics:
       # INVALID (rule 1): references the customers dataset, so this metric is
       # model-scoped and belongs in the model-root metrics
       - name: revenue_per_customer
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: SUM(net_amount) / COUNT(DISTINCT customers.id)
+          sql: SUM(net_amount) / COUNT(DISTINCT customers.id)
 ```
+
+#### Measure Relation as a `source`
+
+The [Relational Query Interface](relational_semantics.md) defines a measure relation as a relation with at least one measure column (Section 3.1). This section applies that definition to a `source`, which is an object that an engine holds. For rule 7, a `source` is a measure relation if and only if it has at least one measure column and all of these conditions hold. The section numbers refer to that document.
+
+1. **One multiset of rows.** The `source` has one multiset of rows, and every query over the `source` reads it. The multiset does not depend on the columns that a query selects. So, for the same grouping columns and filters, a query returns the same groups whether it evaluates no measure, one measure, or several measures (Section 8.4).
+2. **Every measure by every column.** A query can group and filter every measure by every column of the `source` that is not a measure (Sections 7.3 and 7.4).
+3. **Measure evaluation.** Each measure aggregates rows that are fixed where the measure is defined. Those rows have a row identity that a query does not change (Section 3.2). A query evaluates the measure as Section 8.1 defines.
+4. **Joins.** A query can join the `source` to another relation. In that query, each measure still aggregates each of its rows at most once in each group (Sections 7.6 and 8.3).
+
+An engine that conforms to the Relational Query Interface (Section 12 of that document) exposes measure relations that meet these conditions.
+
+The conditions apply to each `source`, and to the results that its queries return. The Layer 3 wide table ([Wide Table Query Interface](wide_table_semantics.md)) is not a measure relation, even if a query can name it in `FROM` and evaluate its metrics with `AGG`: the groups that a query returns depend on the metrics that it evaluates (Section 6.1 of that document), so condition 1 does not hold.
+
+The relation of an Ossie dataset that has dataset-scoped metrics is a measure relation (Section 3.4 of the Relational Query Interface). This version still does not support a dataset that uses another dataset as its `source` (see [Name Resolution](#name-resolution)).
 
 ---
 
-## Extended Metadata Types
-
-The following types are used by the extended metadata fields on both fields and metrics. All extended metadata is **optional** and **non-executional** — it does not affect query execution but enables consumers (BI tools, AI agents, developers) to correctly interpret, render, and present data.
-
-`default_aggregation`, `default_sort`, and `default_time_granularity` are hints for tools that build queries. An implementation MUST NOT change query results because they are set: it does not supply an aggregate, add an ordering, or bucket a time field on the author's behalf. Likewise, `display_label` and `group_labels` are presentation strings, not names; expressions and queries reference fields and metrics by `name` only.
-
-**`default_aggregation: none` vs. omitted.** Omitting `default_aggregation` means the author states no preference, and a consumer applies its own default. `none` means the field should not be aggregated implicitly, as for a numeric identifier such as `customer_id`: a consumer SHOULD NOT add an aggregate when the field is placed in a query, but MAY still apply one the user explicitly requests.
-
-### Semantic Type
-
-High-level classification of a field or metric value. Accepts either a **well-known token** or an **absolute URI** pointing to an external type system. Using URIs keeps the field registry-agnostic and allows governed external type systems to carry the long tail of domain-specific types.
-
-**Well-known tokens:**
-
-| Value | Description |
-|-------|-------------|
-| `categorical` | Unordered categorical values (e.g., status, color) |
-| `quantitative` | Numeric values representing quantities |
-| `monetary` | Currency/financial values |
-| `temporal` | Time or date values |
-| `geographic` | Location-related values (country, lat/lng, region) |
-| `ordinal` | Ordered categorical values (e.g., Low/Medium/High, ratings) |
-| `identifier` | Unique identifiers (e.g., IDs, codes) |
-
-**URI examples** (for regulated or domain-specific types):
-
-```yaml
-semantic_type: https://www.iso20022.org/glossary/LEI
-semantic_type: https://fpml.org/types/ISIN
-semantic_type: https://spec.edmcouncil.org/fibo/ontology/FBC/ProductsAndServices/FinancialProductsAndServices/UPI
-```
-
-A URI value MUST include a scheme (for example `https:` or `urn:`). This keeps the URI form distinguishable from the token form, so a value that is neither a well-known token nor a scheme-qualified URI — such as a misspelled `monetory` — is rejected rather than silently accepted as an opaque type reference.
-
-**Choosing a token or a URI.** Use the broad token when it is enough to interpret the values. Use a URI when consumers need to tell apart values that the token conflates. `geographic` alone does not say whether `CA` is a country (Canada) or a subdivision (California), or whether a number is a latitude or a longitude; both are angular coordinates, but they are not interchangeable.
-
-**Example — distinguishing geographic roles:**
-
-```yaml
-fields:
-  - name: country_code
-    expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: country_code
-    semantic_type: https://schema.org/Country
-    description: ISO 3166-1 alpha-2 country code
-  - name: state_code
-    expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: state_code
-    semantic_type: https://schema.org/State
-    description: ISO 3166-2 subdivision code
-  - name: lat
-    expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: lat
-    semantic_type: https://schema.org/latitude
-    measurement:
-      quantity_kind: angle
-      unit: deg
-  - name: lng
-    expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: lng
-    semantic_type: https://schema.org/longitude
-    measurement:
-      quantity_kind: angle
-      unit: deg
-```
-
-A converter whose source carries a finer category with no agreed portable URI SHOULD keep `geographic` (or the closest token) and preserve the original category under `custom_extensions`, rather than dropping it.
-
-### Measurement
-
-Describes what a numeric value represents. Enables unit-aware reasoning and formatting.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `quantity_kind` | string | The kind of quantity (e.g., `currency`, `length`, `weight`, `temperature`, `percentage`, `duration`) |
-| `unit` | string | Specific unit. For currency, an [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html) alphabetic code (e.g., `USD`, `EUR`, `GBP`). For others, use UCUM or descriptive strings (e.g., `m`, `kg`, `Cel`) |
-| `unit_system` | string | Unit system: `si`, `imperial`, `custom` |
-
-All three properties are optional, but a `measurement` object MUST contain at least one of them.
-
-**Currency.** When `quantity_kind` is `currency`, `unit` identifies the currency of the value and is authoritative:
-
-- **Identity** follows [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html). Consumers compare currency codes case-insensitively; authors SHOULD write them in uppercase, the form ISO 4217 uses. (Units other than currencies are not case-folded: UCUM codes are case-sensitive.)
-- **Presentation** follows [Unicode CLDR](https://unicode.org/reports/tr35/tr35-numbers.html#Currencies). Consumers SHOULD derive the currency symbol and its placement from `unit` and the viewer's locale, rather than from a symbol written into `display_format` (see [Display Format](#display-format)). Ossie does not define its own symbol mapping.
-- **An omitted `unit` leaves the currency unspecified.** A consumer MUST NOT infer a currency from a symbol in `display_format` or from the viewer's locale: `$` alone does not distinguish USD, AUD and CAD.
-
-**Example:**
-
-```yaml
-measurement:
-  quantity_kind: currency
-  unit: USD
-  unit_system: custom
-```
-
-### Default Sort
-
-Defines default sorting behavior for a field or metric. It carries two distinct things:
-
-- **Default result ordering** — `direction` and `nulls`: how a result is ordered when it is sorted by this field or metric and the user has not said otherwise (for example, revenue descending).
-- **Sort key** — `by_field`: the values of this field or metric are ordered by the values of another one (for example, `month_name` ordered by `month_number`, so that January precedes February rather than April).
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `direction` | string | Sort direction: `asc`, `desc` |
-| `nulls` | string | Null positioning: `first`, `last` |
-| `by_field` | string | Name of the sort key. A name, not an expression. When omitted, values are ordered by their own value. |
-
-**Sort key rules:**
-
-- **Scope.** On a field, `by_field` names another field of the same dataset. On a metric, it names another metric in the same scope: a model-scoped metric names a model-scoped metric, and a dataset-scoped metric names a metric of the same dataset.
-- **Resolution.** A `by_field` that names nothing in scope, or that names its owner, is invalid. Sort keys MUST NOT form a cycle (`a` by `b`, `b` by `a`).
-- **One value per key.** Each value of the owning field MUST correspond to exactly one value of the sort key; `month_name` works with `month_number` because each month name has one number. This is a property of the data and is not checked by validation. If it does not hold, the ordering is undefined.
-- `direction` and `nulls` apply to the sort key's values when `by_field` is set.
-
-**Example:**
-
-```yaml
-- name: month_name
-  expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: month_name
-  default_sort:
-    by_field: month_number
-    direction: asc
-```
-
-### Glossary References
-
-References a field or metric to concepts in an external glossary, ontology, or standard using a SKOS-based predicate. The predicate vocabulary is **intentionally open** — the SKOS predicates provide a well-understood baseline, but non-standard predicates (e.g., `DISTINCT_FROM` for regulatory disambiguation) are permitted and can be expressed via extensions without being schema-invalid.
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `target` | string (URI) | Yes | URI of the external concept |
-| `predicate` | string | No | Relationship type. Defaults to `exactMatch`. SKOS baseline predicates listed below. Vocabulary is open. |
-| `provenance` | string | No | Origin of this reference (e.g., `"manual"`, `"FIBO 4.1"`, a tool name) |
-
-**SKOS baseline predicates:**
-
-| Predicate | Meaning |
-|-----------|--------|
-| `exactMatch` | Concepts are sufficiently similar to be used interchangeably (default) |
-| `closeMatch` | Concepts are similar enough to be useful in some contexts |
-| `broadMatch` | Target concept is broader (more general) |
-| `narrowMatch` | Target concept is narrower (more specific) |
-| `relatedMatch` | Concepts are associatively related |
-
-**Example — standard alignment:**
-
-```yaml
-glossary_references:
-  - target: https://schema.org/MonetaryAmount
-    predicate: exactMatch
-    provenance: manual
-```
-
-**Example — regulatory disambiguation (open predicate):**
-
-```yaml
-glossary_references:
-  - target: https://spec.edmcouncil.org/fibo/ontology/DER/RateDerivatives/IRSwaps/Counterparty
-    predicate: exactMatch
-    provenance: FIBO 4.1
-  - target: https://www.esma.europa.eu/emir/Counterparty
-    predicate: DISTINCT_FROM
-    provenance: EMIR-vs-MiFIR review 2024
-```
-
-### Display Format
-
-The `display_format` string is a number format pattern in the grammar of SpreadsheetML number formats ([ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/) Part 1, `numFmt`), as implemented by Office and described in [MS-OI29500](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/17d11129-219b-4e2c-88db-45844d21e528). Ossie adopts the **core subset** below. Where that reference describes locale-dependent behavior, the locale-invariant reading stated in this section applies instead.
-
-The value is a format pattern. It is not an expression, and named presets such as `currency` or `percent` are not part of the vocabulary.
-
-**Core subset.** Consumers SHOULD support:
-
-| Element | Meaning |
-|---------|---------|
-| `0`, `#`, `?` | Digit placeholders: `0` always shows a digit, `#` only significant digits, `?` pads with a space |
-| `.` and `,` | Decimal and grouping separator placeholders (see below). A trailing `,` after the digits scales by 1,000 (`#,##0,` shows `12,345,678` as `12,346`) |
-| `%` | Multiplies by 100 and shows a percent sign (`0.0%` shows `0.123` as `12.3%`) |
-| `E+`, `E-` | Scientific notation |
-| `;` | Section separator: `positive;negative;zero` |
-| `"text"` and `\c` | Literal text, quoted, or a single escaped character |
-| `yyyy`, `yy`, `mm`, `m`, `dd`, `d`, `hh`, `h`, `ss`, `AM/PM` | Date and time parts (`m`/`mm` means minutes when next to `h` or `s`) |
-
-Outside the core: bracketed codes (colors such as `[Red]`, conditions such as `[>=100]`, locale and currency tags such as `[$€-x]`, elapsed time such as `[h]`), and padding and fill (`_`, `*`).
-
-**Unsupported patterns are preserved, not approximated.** A consumer that cannot render a pattern SHOULD fall back to its own default formatting for that value and MUST NOT rewrite the stored pattern. A converter whose source format has no core equivalent SHOULD omit `display_format` and preserve the native format under `custom_extensions` rather than writing an approximation, so that a round trip back to the source is lossless.
-
-**The pattern is locale-invariant.** In a pattern, `.` denotes the decimal separator and `,` the grouping separator; they are placeholders, not literal characters. Consumers render them with the viewer's locale, so one pattern serves every locale: `#,##0.00` displays as `1,234.56` for `en-AU` and `1 234,56` for `sv-SE`. This is the convention of LDML/ICU number patterns, and how Excel number formats behave across regional settings. A separator meant literally is quoted or escaped, as in Excel.
-
-**Currency symbols.** A currency symbol written into the pattern, such as the `$` in `$#,##0.00`, is a literal and renders the same in every locale. For currency values, prefer recording the currency in `measurement.unit` and omitting the symbol from the pattern, so that consumers can write the symbol in the viewer's locale.
-
-**Common Patterns:**
-
-| Pattern | Description | Example Output |
-|---------|-------------|----------------|
-| `$#,##0.00` | Literal `$`, 2 decimals (renders `$` in every locale) | $1,234.56 |
-| `#,##0.00` | 2 decimals; pair with `measurement.unit` for currency | 1,234.56 |
-| `#,##0` | Integer with grouping | 12,345 |
-| `#,##0.00;(#,##0.00)` | Positive/negative sections | 1,234.56 or (1,234.56) |
-| `#,##0;-#,##0;"—"` | Positive, negative and zero sections, with a quoted literal for zero | 1,234 or -1,234 or — |
-| `0.0%` | Percent: value multiplied by 100 | 0.123 → 12.3% |
-| `#,##0,"K"` | Thousands scaling with a quoted suffix | 12,345 → 12K |
-| `0.00E+00` | Scientific notation | 1.23E+04 |
-| `yyyy-mm-dd` | Date format | 2024-01-15 |
-
-Example outputs are shown for `en-US`.
-
-### Localization
-
-The string properties of a field or metric (`display_label`, `description`, `ai_context`, `group_labels`) are written in a single language, the language the model is authored in. This version of the specification does not define localized or audience-specific variants of them. That is proposed separately as presentation overlays.
-
-Rendering a value for a viewer's locale changes how it is written, not what it is. A consumer MUST NOT present a value in a currency other than its `measurement.unit`, for example by showing `USD` amounts with a `€` symbol. An amount in another currency is a different value and is defined as a separate metric.
-
----
-
-## Extended Metadata Examples
-
-**Field with full extended metadata:**
-
-```yaml
-- name: sales_amount
-  expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: sales_amount
-  display_label: "Sales Amount"
-  semantic_type: monetary
-  measurement:
-    quantity_kind: currency
-    unit: USD
-  display_format: "#,##0.00"
-  default_aggregation: sum
-  default_sort:
-    direction: desc
-    nulls: last
-  glossary_references:
-    - target: https://schema.org/MonetaryAmount
-      predicate: exactMatch
-  group_labels:
-    - "Revenue"
-    - "Financial Metrics"
-```
-
-**Metric with extended metadata:**
-
-```yaml
-- name: total_sales
-  expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: SUM(orders.sales_amount)
-  display_label: "Total Sales"
-  description: Total revenue from all completed orders
-  semantic_type: monetary
-  measurement:
-    quantity_kind: currency
-    unit: USD
-  display_format: "#,##0.00"
-  desired_direction: higher_is_better
-  default_sort:
-    direction: desc
-  group_labels:
-    - "Revenue"
-    - "Financial Metrics"
-  glossary_references:
-    - target: https://schema.org/MonetaryAmount
-      predicate: exactMatch
-```
-
-**Temporal field with time granularity:**
-
-```yaml
-- name: order_date
-  expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: order_date
-  dimension:
-    is_time: true
-  display_label: "Order Date"
-  semantic_type: temporal
-  default_time_granularity: month
-  default_sort:
-    direction: desc
-```
-
-**Hidden field used only in expressions:**
-
-```yaml
-- name: internal_cost_basis
-  expression:
-    dialects:
-      - dialect: ANSI_SQL
-        expression: raw_cost * adjustment_factor
-  hidden: true
-  description: Internal cost calculation used by margin metrics
-```
-
----
-
-## Custom Extensions
-
-Custom extensions allow vendors to add platform-specific metadata without breaking core compatibility. Each extension includes a vendor name and arbitrary JSON data.
+## Non-portable Extensions
+
+`nonportable_extensions` carries vendor-specific state for a round trip. Each entry
+has a vendor name and a structured `data` object. This area is not portable Ossie
+behavior.
+
+### Portability
+
+Nothing defined in this specification relies on any property in the extension area.
+Core semantics are standalone.
+
+1. Core semantics MUST NOT depend on extensions. The core specification, the schema,
+   and compliance tests MUST define and validate portable behavior with the extension
+   area ignored. A conforming implementation MUST NOT need to read
+   `nonportable_extensions` to produce the behavior this specification defines.
+2. Behavior defined only through extensions is non-portable and MUST NOT be presented
+   as portable Ossie behavior.
+3. Producers SHOULD use core constructs wherever they can express the intended
+   semantics, rather than duplicating those concepts in extensions.
+
+The core schema never references the structure under `data`. It defines no reserved
+key and no common sub-key. Keys under `data` are entirely vendor-defined. Vendor
+schemas live outside core-spec. A schema or validator can check that a payload is
+JSON. It cannot decide whether that payload means what its author intended.
+
+Consumers MUST preserve `data` they do not understand and MAY ignore it.
 
 ### Schema
 
 ```yaml
-custom_extensions:
+nonportable_extensions:
   - vendor_name: string  # Free-form string identifying the vendor
-    data: string         # JSON string containing vendor-specific data
+    data: object         # Vendor-defined keys; values must be JSON
 ```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `vendor_name` | string | Yes | Free-form identifier for the vendor or organization that owns the extension |
+| `data` | object | Yes | Vendor-specific key/value data. May be empty (`{}`) |
+
+Values may be any JSON value: strings, numbers, booleans, `null`, arrays, or nested
+objects. A `null` inside `data` is preserved as written, unlike optional core fields,
+which are omitted when they are `null`.
+
+### JSON representability
+
+`data` MUST be representable as JSON. Keys are strings. Values are JSON values.
+
+YAML has pitfalls for interoperability with JSON, so quote defensively: quote any
+scalar YAML would otherwise read as a boolean, a number, or a date. This table is
+not exhaustive.
+
+| Written | What a loader may produce |
+|---------|---------------------------|
+| `yes`, `NO` | a boolean, or the string that was written |
+| `true`, `false` | a boolean in YAML 1.1 and YAML 1.2 |
+| `010` | the integer 8, or the integer 10 |
+| `1e3` | the number 1000, or the string `1e3` |
+| `2024-01-01` | a date, not the string `2024-01-01` |
+
+Quoted and unquoted examples are in
+[extensions/nonportable_extensions.md](../extensions/nonportable_extensions.md).
 
 ### Vendor Names
 
 The `vendor_name` field is a free-form string, allowing any vendor or organization to
-define custom extensions without requiring changes to the core specification.
+define non-portable extensions without requiring changes to the core specification.
 
 For a non-normative catalog of `vendor_name` values well-known tools use, see
 [extensions/vendors.md](../extensions/vendors.md).
@@ -922,10 +677,13 @@ For a non-normative catalog of `vendor_name` values well-known tools use, see
 
 ```yaml
 - vendor_name: DB_VENDOR
-  data: '{"some_setting": "value", "nested": {"option": true}}'
+  data:
+    some_setting: value
+    nested:
+      option: true
 ```
 
-The `data` payload is an opaque string that Ossie carries but does not
+The `data` payload is a structured object that Ossie carries but does not
 interpret. For vendor-specific extension examples and the known-vendor catalog,
 see [extensions/vendors.md](../extensions/vendors.md).
 
@@ -936,25 +694,32 @@ see [extensions/vendors.md](../extensions/vendors.md).
 An Ossie model has three levels of names:
 
 1. **Source columns.** The columns of the table, view, or query named by a
-   dataset's `source`. The Ossie document does not declare them.
+   dataset's `source`. The Ossie document does not declare them. When the
+   `source` is a measure relation, some of its columns are measures; only a
+   dataset-scoped metric can refer to them, inside `AGG` (see
+   [Metric Scoping](#metric-scoping), rules 7 to 9).
 2. **Dataset fields.** The fields declared in a dataset's `fields`. Each field
    is defined in terms of that dataset's source columns, just as a view's
    `SELECT` list can only reference columns from its `FROM` clause. A dataset's
    fields are its public interface.
 3. **Metrics.** Dataset-scoped metrics (`datasets[].metrics`) and model-scoped
    metrics (the model-root `metrics`), defined in terms of dataset fields.
+   Dataset-scoped metrics may also use their own dataset's source columns,
+   written as `source.column`, and evaluate its source measures with
+   `AGG(source.measure)`.
 
-Metrics and relationships do not reach through a dataset to its source
-columns, so a dataset that declares no fields exposes nothing to them.
+Apart from a dataset's own fields and dataset-scoped metrics, nothing reaches
+through a dataset to its source columns. A dataset that declares no fields
+exposes nothing to keys, relationships, or model-scoped metrics.
 
 | Where the name appears | What it refers to |
 |------------------------|-------------------|
-| Field `expression` | A column of the same dataset's `source` |
+| Field `expression` | A column of the same dataset's `source` that is not a measure |
 | `datasets[].primary_key`, `datasets[].unique_keys` | A field of the same dataset |
 | `relationships[].from_columns` | A field of the `from` dataset |
 | `relationships[].to_columns` | A field of the `to` dataset |
-| Dataset-scoped metric `expression` (`datasets[].metrics`) | A field of the same dataset, unqualified |
-| Model-scoped metric `expression` (model-root `metrics`) | A field of the named dataset, qualified as `dataset.field` |
+| Dataset-scoped metric `expression` (`datasets[].metrics`) | Unqualified: a field of the same dataset. `source.column`: a column of its `source` that is not a measure. Inside `AGG`: a measure column of its `source`, qualified as `source.measure` |
+| Model-scoped metric `expression` (model-root `metrics`) | A field of the named dataset, qualified as `dataset.field`. Inside `AGG`: a dataset-scoped metric of the named dataset, qualified as `dataset.metric` |
 
 For example, a dataset can expose the source column `o_totalprice` as the
 field `total_amount`, and derive `total_usd` from `total_cents`:
@@ -967,24 +732,16 @@ datasets:
     fields:
       - name: order_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: o_orderkey      # source column
+          sql: o_orderkey      # source column
       - name: customer_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: o_custkey
+          sql: o_custkey
       - name: total_amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: o_totalprice
+          sql: o_totalprice
       - name: total_usd
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: total_cents / 100.0
+          sql: total_cents / 100.0
 
 relationships:
   - name: orders_to_customers
@@ -996,9 +753,7 @@ relationships:
 metrics:
   - name: total_revenue
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(orders.total_usd)   # field, not a source column
+      sql: SUM(orders.total_usd)   # field, not a source column
 ```
 
 In this model, these references are invalid:
@@ -1008,23 +763,28 @@ In this model, these references are invalid:
 - `SUM(total_usd)` in a model-scoped metric, because model-scoped metric
   expressions must qualify field names with the dataset name, even when only
   one dataset has a field with that name.
-- `SUM(o_totalprice)` in a metric declared on `orders`, because dataset-scoped
-  metrics reach only the dataset's declared fields, not its source columns.
+- `SUM(o_totalprice)` in a metric declared on `orders`, because an unqualified
+  name in a dataset-scoped metric must be a declared field. Write
+  `SUM(source.o_totalprice)` to refer to the source column.
 
 If a field and a source column share a name (as in a field `amount` defined as
 `amount`), the name refers to the source column inside that dataset's field
-expressions and to the field everywhere else.
+expressions and to the field everywhere else. A dataset-scoped metric can
+still refer to the source column as `source.amount`.
 
 Consumers that generate SQL against the source tables, rather than against a
 layer that exposes the fields, must replace each field reference with the
-field's expression. For example, `SUM(orders.total_amount)` compiles to
-`SUM(o_totalprice)` over `sales.public.orders`.
+field's expression, and each `source.column` reference with `column`. For
+example, `SUM(orders.total_amount)` compiles to `SUM(o_totalprice)` over
+`sales.public.orders`, and a dataset-scoped `AGG(source.total_revenue)`
+compiles to `AGG(total_revenue)` over the dataset's `source`.
 
 This version of the specification does not support:
 
 - a field expression that refers to another field, in the same or another
   dataset;
-- a metric expression that refers to another metric;
+- a metric expression that refers to another metric, except a model-scoped
+  metric that evaluates a dataset-scoped metric with `AGG(dataset.metric)`;
 - a dataset that uses another dataset as its `source`.
 
 Future versions may add these.
@@ -1036,7 +796,7 @@ Future versions may add these.
 Here's a complete semantic model example showing all components working together:
 
 ```yaml
-version: 0.2.0.dev0
+version: 0.3.0.dev0
 name: ecommerce_analytics
 description: E-commerce sales and customer analytics
 ai_context:
@@ -1050,23 +810,17 @@ datasets:
     fields:
       - name: order_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: order_id
+          sql: order_id
         description: Order identifier
 
       - name: customer_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: customer_id
+          sql: customer_id
         description: Customer identifier
 
       - name: order_date
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: order_date
+          sql: order_date
         datatype: Date
         dimension:
           is_time: true
@@ -1074,18 +828,14 @@ datasets:
 
       - name: amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         description: Order amount
 
     # Dataset-scoped: resolves entirely within the orders dataset
     metrics:
       - name: total_amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: SUM(amount)
+          sql: SUM(amount)
         description: Total order amount
         datatype: Decimal
 
@@ -1096,25 +846,19 @@ datasets:
     fields:
       - name: id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: id
+          sql: id
         description: Customer identifier
 
       - name: email
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: email
+          sql: email
         description: Customer email
 
     # Dataset-scoped: resolves entirely within the customers dataset
     metrics:
       - name: customer_count
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: COUNT(DISTINCT id)
+          sql: COUNT(DISTINCT id)
         description: Total number of customers
         datatype: Integer
         ai_context:
@@ -1133,15 +877,14 @@ metrics:
   # Model-scoped: spans orders and customers via the relationship
   - name: revenue_per_customer
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(orders.amount) / COUNT(DISTINCT customers.id)
+      sql: SUM(orders.amount) / COUNT(DISTINCT customers.id)
     description: Average revenue per customer
     datatype: Decimal
 
-custom_extensions:
+nonportable_extensions:
   - vendor_name: SNOWFLAKE
-    data: '{"warehouse": "ANALYTICS_WH"}'
+    data:
+      warehouse: ANALYTICS_WH
 ```
 
 ---
@@ -1182,9 +925,20 @@ ai_context:
 
 ## Version History
 
-- **0.2.0.dev0** (Unreleased): In-development next minor release. Schema is mutable; do not depend on this version in production.
+For important merged changes within the unreleased development version,
+including rationale and migration impact for consumers, see the
+[significant specification change history](../docs/spec_changes.md).
+
+- **0.3.0.dev0** (Unreleased): In-development next minor release. Schema is mutable; do not depend on this version in production.
+  - Replaces `0.2.0.dev0`: there is no 0.2.0 release. Documents that declare `version: 0.2.0.dev0` must declare `0.3.0.dev0`.
+  - Breaking: `custom_extensions` is renamed to `nonportable_extensions`. The old name is not accepted. `data` is an object, not a JSON-encoded string. A date, a timestamp, or a non-finite float under `data` is a schema error. See [Non-portable Extensions](#non-portable-extensions).
   - Breaking: each standalone document contains one model directly at the root; the `semantic_model` array is removed.
+  - Breaking: in `OSSIE_SQL_2026`, `ROUND(x, d)` breaks ties half away from zero and `/` is true division (`5 / 2` is `2.5`). Earlier versions did not specify either, and engines differ on both; an engine with another default must evaluate an equivalent expression. See [Numeric Semantics](expression_language.md#numeric-semantics).
   - Breaking: metric expressions, `primary_key`, `unique_keys`, and relationship `from_columns`/`to_columns` refer to dataset fields, not columns of the dataset's `source`. Model-scoped metric expressions must use qualified `dataset.field` references; dataset-scoped metric expressions use unqualified field names. Earlier versions did not specify this, and some converters read these names as source columns; those converters must now resolve them as fields. See [Name Resolution](#name-resolution).
+  - Dataset-scoped metric expressions may reference columns of the dataset's `source`, written as `source.column`. See [Metric Scoping](#metric-scoping).
+  - Model-scoped metric expressions may evaluate a dataset-scoped metric with `AGG(dataset.metric)`. See [Metric Scoping](#metric-scoping).
+  - Breaking: a key names each field once. `primary_key` and each `unique_keys` definition may no longer repeat a field, and because field names resolve case-insensitively, `[email, EMAIL]` repeats one. Documents that named a field twice declared fewer columns than they appeared to and now fail validation. A `unique_keys` definition that restates another remains valid and is reported as a warning. See [Datasets](#datasets).
+  - Dataset-scoped metric expressions may evaluate a measure of the dataset's `source` with `AGG(source.measure)` when the `source` is a measure relation. A field expression must not refer to a measure column. See [Metric Scoping](#metric-scoping).
 - **0.1.1** (2025-12-11): Initial release
   - Core semantic model structure
   - Support for datasets, relationships, fields, and metrics

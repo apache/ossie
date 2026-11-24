@@ -7,7 +7,7 @@
   "properties": {
     "version": {
       "type": "string",
-      "const": "0.2.0.dev0",
+      "const": "0.3.0.dev0",
       "description": "Apache Ossie specification version"
     },
     "name": {
@@ -28,8 +28,8 @@
     "metrics": {
       "$ref": "#/$defs/SemanticModel/properties/metrics"
     },
-    "custom_extensions": {
-      "$ref": "#/$defs/SemanticModel/properties/custom_extensions"
+    "nonportable_extensions": {
+      "$ref": "#/$defs/SemanticModel/properties/nonportable_extensions"
     }
   },
   "required": ["version", "name", "datasets"],
@@ -44,8 +44,8 @@
     "Vendor": {
       "type": "string",
       "minLength": 1,
-      "examples": ["COMMON", "BI_TOOL", "DB_VENDOR", "SEMANTIC_LAYER"],
-      "description": "Vendor name for custom extensions. Any non-empty string is accepted. See extensions/vendors.md."
+      "examples": ["BI_TOOL", "DB_VENDOR", "SEMANTIC_LAYER"],
+      "description": "Vendor name for non-portable extensions. Any non-empty string is accepted. See extensions/vendors.md."
     },
     "AIContext": {
       "description": "Additional context for AI tools",
@@ -79,16 +79,16 @@
         }
       ]
     },
-    "CustomExtension": {
+    "NonportableExtension": {
       "type": "object",
-      "description": "Vendor-specific attributes for extensibility",
+      "description": "Vendor-specific state that Ossie carries and does not interpret. Portable behavior does not depend on it.",
       "properties": {
         "vendor_name": {
           "$ref": "#/$defs/Vendor"
         },
         "data": {
-          "type": "string",
-          "description": "Opaque string of vendor-specific data that Ossie carries but does not interpret"
+          "type": "object",
+          "description": "Vendor-specific data as a structured object. The core schema does not reference the structure under data: no reserved key and no common sub-key. Keys are entirely vendor-defined. Values must be JSON-representable. Ossie carries the object but does not interpret it. See core-spec/spec.md#non-portable-extensions."
         }
       },
       "required": ["vendor_name", "data"],
@@ -147,103 +147,7 @@
         "DateTimeTz",
         "Opaque"
       ],
-      "description": "Logical data type for fields and metrics, independent of role (e.g. dimension vs fact) and physical representation. `Decimal` is exact base-10 with unspecified precision and scale; `Float` is approximate. `DateTime` has no timezone or offset, while `DateTimeTz` identifies an instant using offset or timezone context but does not guarantee preservation of a named timezone. Omit `datatype` when unknown; use `Opaque` plus `custom_extensions` for a known type outside the portable vocabulary."
-    },
-    "SemanticType": {
-      "description": "High-level semantic classification of a field or metric. Either a well-known token or an absolute URI pointing to an external type system.",
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": ["categorical", "quantitative", "monetary", "temporal", "geographic", "ordinal", "identifier"],
-          "description": "Well-known semantic type token"
-        },
-        {
-          "type": "string",
-          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
-          "description": "Absolute URI pointing to an external type system (e.g., ISO 20022, FIBO, a SKOS vocabulary). Must include a scheme, e.g. https://www.iso20022.org/glossary/LEI. The scheme requirement keeps this branch disjoint from the token branch, so a misspelled token is rejected rather than silently accepted as a URI."
-        }
-      ]
-    },
-    "DesiredDirection": {
-      "type": "string",
-      "enum": ["higher_is_better", "lower_is_better", "neutral"],
-      "description": "KPI polarity indicating whether higher or lower values are preferred"
-    },
-    "DefaultAggregation": {
-      "type": "string",
-      "enum": ["sum", "avg", "min", "max", "count", "count_distinct", "none"],
-      "description": "Default aggregation function to apply when this field is used as a measure. `none` means do not aggregate implicitly (e.g. a numeric identifier); omitting the property means no preference."
-    },
-    "DefaultTimeGranularity": {
-      "type": "string",
-      "enum": ["day", "week", "month", "quarter", "year"],
-      "description": "Default time bucket for temporal fields"
-    },
-    "UnitSystem": {
-      "type": "string",
-      "enum": ["si", "imperial", "custom"],
-      "description": "Unit system classification"
-    },
-    "Measurement": {
-      "type": "object",
-      "description": "Describes what a numeric value represents (units and measurement)",
-      "properties": {
-        "quantity_kind": {
-          "type": "string",
-          "description": "The kind of quantity (e.g., currency, length, weight, temperature, percentage, duration)"
-        },
-        "unit": {
-          "type": "string",
-          "description": "Specific unit. For currency, an ISO 4217 alphabetic code (e.g., USD, EUR), compared case-insensitively; an omitted unit leaves the currency unspecified. For others use UCUM or descriptive strings."
-        },
-        "unit_system": {
-          "$ref": "#/$defs/UnitSystem"
-        }
-      },
-      "minProperties": 1,
-      "additionalProperties": false
-    },
-    "DefaultSort": {
-      "type": "object",
-      "description": "Default sorting behavior",
-      "properties": {
-        "direction": {
-          "type": "string",
-          "enum": ["asc", "desc"],
-          "description": "Sort direction"
-        },
-        "nulls": {
-          "type": "string",
-          "enum": ["first", "last"],
-          "description": "Null value positioning"
-        },
-        "by_field": {
-          "type": "string",
-          "description": "Sort key: the name of another field (same dataset) or metric (same scope) whose values order this one's, e.g. month names by month number. A name, not an expression; must resolve, must not name its owner, and must not form a cycle. When omitted, values are ordered by their own value."
-        }
-      },
-      "additionalProperties": false
-    },
-    "GlossaryReference": {
-      "type": "object",
-      "description": "Reference to a concept in an external glossary, ontology, or standard, using a SKOS-based predicate. The predicate vocabulary is intentionally open to allow non-positive assertions (e.g. DISTINCT_FROM) via extensions.",
-      "properties": {
-        "target": {
-          "type": "string",
-          "format": "uri",
-          "description": "URI of the external concept (e.g., https://schema.org/MonetaryAmount, https://spec.edmcouncil.org/fibo/...)"
-        },
-        "predicate": {
-          "type": "string",
-          "description": "Relationship type. SKOS baseline: exactMatch, closeMatch, broadMatch, narrowMatch, relatedMatch. Defaults to exactMatch. Vocabulary is open — non-standard predicates (e.g., DISTINCT_FROM) are permitted."
-        },
-        "provenance": {
-          "type": "string",
-          "description": "Optional: origin of this reference (e.g., 'manual', 'FIBO 4.1', a tool name)"
-        }
-      },
-      "required": ["target"],
-      "additionalProperties": false
+      "description": "Logical data type for fields and metrics, independent of role (e.g. dimension vs fact) and physical representation. `Decimal` is exact base-10 with unspecified precision and scale; `Float` is approximate. `DateTime` has no timezone or offset, while `DateTimeTz` identifies an instant using offset or timezone context but does not guarantee preservation of a named timezone. Omit `datatype` when unknown. `Opaque` means the type is outside the portable vocabulary. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type."
     },
     "Dimension": {
       "type": "object",
@@ -275,10 +179,6 @@
           "type": "string",
           "description": "Label for categorization"
         },
-        "display_label": {
-          "type": "string",
-          "description": "Human-readable display name for UI and AI interaction"
-        },
         "description": {
           "type": "string",
           "description": "Human-readable description"
@@ -289,47 +189,10 @@
         "ai_context": {
           "$ref": "#/$defs/AIContext"
         },
-        "semantic_type": {
-          "$ref": "#/$defs/SemanticType"
-        },
-        "measurement": {
-          "$ref": "#/$defs/Measurement"
-        },
-        "display_format": {
-          "type": "string",
-          "description": "Excel-compatible, locale-invariant display format pattern (e.g., #,##0.00, 0.0%). '.' and ',' are decimal and grouping separator placeholders rendered in the viewer's locale."
-        },
-        "default_aggregation": {
-          "$ref": "#/$defs/DefaultAggregation"
-        },
-        "default_sort": {
-          "$ref": "#/$defs/DefaultSort"
-        },
-        "default_time_granularity": {
-          "$ref": "#/$defs/DefaultTimeGranularity"
-        },
-        "glossary_references": {
+        "nonportable_extensions": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/GlossaryReference"
-          },
-          "description": "References to concepts in external glossaries, ontologies, or standards"
-        },
-        "hidden": {
-          "type": "boolean",
-          "description": "Whether this field should be hidden from consumer UIs"
-        },
-        "group_labels": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Organizational grouping labels for UI presentation. A field may belong to more than one group."
-        },
-        "custom_extensions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CustomExtension"
+            "$ref": "#/$defs/NonportableExtension"
           }
         }
       },
@@ -356,7 +219,8 @@
             "type": "string"
           },
           "minItems": 1,
-          "description": "Dataset fields that uniquely identify rows"
+          "uniqueItems": true,
+          "description": "Dataset fields that uniquely identify rows, each named once"
         },
         "unique_keys": {
           "type": "array",
@@ -365,10 +229,11 @@
             "items": {
               "type": "string"
             },
-            "minItems": 1
+            "minItems": 1,
+            "uniqueItems": true
           },
           "minItems": 1,
-          "description": "Array of unique key definitions, each a list of dataset fields"
+          "description": "Array of unique key definitions, each a list of dataset fields naming each field once"
         },
         "description": {
           "type": "string",
@@ -389,12 +254,12 @@
           "items": {
             "$ref": "#/$defs/Metric"
           },
-          "description": "Dataset-scoped metrics: aggregations evaluated at this dataset's row level, for measures that semantically belong to the dataset. The expression references this dataset's declared fields by single-part (unqualified) name and must resolve entirely within this dataset; an expression that must reference another dataset belongs in the model-scoped metrics instead. Referencing a column of the source that is not a declared field is a future extension. Within the dataset, field names and metric names share one namespace and must all be unique across the two."
+          "description": "Dataset-scoped metrics: measures defined on this dataset's relation that semantically belong to the dataset. A metric aggregates the dataset's rows, or derives from measures of the dataset's source. The expression references this dataset's declared fields by single-part (unqualified) name, and columns of the dataset's source as source.column. When the source is a measure relation, it may evaluate a source measure with AGG(source.measure). It must resolve entirely within this dataset; an expression that must reference another dataset belongs in the model-scoped metrics instead. Within the dataset, field names and metric names share one namespace and must all be unique across the two."
         },
-        "custom_extensions": {
+        "nonportable_extensions": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/CustomExtension"
+            "$ref": "#/$defs/NonportableExtension"
           }
         }
       },
@@ -439,10 +304,10 @@
         "ai_context": {
           "$ref": "#/$defs/AIContext"
         },
-        "custom_extensions": {
+        "nonportable_extensions": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/CustomExtension"
+            "$ref": "#/$defs/NonportableExtension"
           }
         }
       },
@@ -471,48 +336,10 @@
         "ai_context": {
           "$ref": "#/$defs/AIContext"
         },
-        "display_label": {
-          "type": "string",
-          "description": "Human-readable display name for UI and AI interaction"
-        },
-        "semantic_type": {
-          "$ref": "#/$defs/SemanticType"
-        },
-        "measurement": {
-          "$ref": "#/$defs/Measurement"
-        },
-        "display_format": {
-          "type": "string",
-          "description": "Excel-compatible, locale-invariant display format pattern (e.g., #,##0.00, 0.0%). '.' and ',' are decimal and grouping separator placeholders rendered in the viewer's locale."
-        },
-        "desired_direction": {
-          "$ref": "#/$defs/DesiredDirection"
-        },
-        "default_sort": {
-          "$ref": "#/$defs/DefaultSort"
-        },
-        "glossary_references": {
+        "nonportable_extensions": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/GlossaryReference"
-          },
-          "description": "References to concepts in external glossaries, ontologies, or standards"
-        },
-        "hidden": {
-          "type": "boolean",
-          "description": "Whether this metric should be hidden from consumer UIs"
-        },
-        "group_labels": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Organizational grouping labels for UI presentation. A field may belong to more than one group."
-        },
-        "custom_extensions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CustomExtension"
+            "$ref": "#/$defs/NonportableExtension"
           }
         }
       },
@@ -555,12 +382,12 @@
           "items": {
             "$ref": "#/$defs/Metric"
           },
-          "description": "Model-scoped metrics: aggregations that span datasets or need to be aware of cross-dataset concepts. Expressions reference fields by multi-part name (dataset.field) and may combine fields from more than one dataset. Names must be unique across the model. See core-spec/spec.md#metric-scoping."
+          "description": "Model-scoped metrics: aggregations that span datasets or need to be aware of cross-dataset concepts. Expressions reference fields by multi-part name (dataset.field) and may combine fields from more than one dataset. They may evaluate a dataset-scoped metric with AGG(dataset.metric). Names must be unique across the model. See core-spec/spec.md#metric-scoping."
         },
-        "custom_extensions": {
+        "nonportable_extensions": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/CustomExtension"
+            "$ref": "#/$defs/NonportableExtension"
           }
         }
       },

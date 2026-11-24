@@ -7,11 +7,12 @@
   "properties": {
     "version": {
       "type": "string",
-      "const": "0.2.0.dev0",
+      "const": "0.3.0.dev0",
       "description": "Ontology specification version"
     },
     "name": {
       "type": "string",
+      "minLength": 1,
       "description": "Unique identifier for the ontology"
     },
     "description": {
@@ -26,6 +27,7 @@
       "items": {
         "$ref": "#/$defs/Expression"
       },
+      "uniqueItems": true,
       "description": "Expressions that constrain the population of this ontology"
     },
     "ontology": {
@@ -44,11 +46,15 @@
         "$ref": "#/$defs/OntologyMap"
       }
     },
+    "annotations": {
+      "$ref": "#/$defs/Annotations"
+    },
     "prefixes": {
       "type": "object",
       "description": "Maps namespace prefixes to the IRIs they abbreviate, enabling QName expansion (e.g., 'foaf' -> 'http://xmlns.com/foaf/0.1/').",
       "additionalProperties": {
         "type": "string",
+        "minLength": 1,
         "format": "iri"
       }
     }
@@ -56,12 +62,18 @@
   "required": ["version", "name", "ontology"],
   "additionalProperties": false,
   "$defs": {
+    "Annotations": {
+      "type": "object",
+      "description": "Open set of annotations for carrying data that is not covered by the core ontology spec, for example when importing an ontology from an external format such as OWL/RDF. Keys are free-form and values may be any JSON; the spec does not interpret their structure.",
+      "additionalProperties": true
+    },
     "OntologyComponent": {
       "type": "object",
       "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept",
       "properties": {
         "concept": {
           "type": "string",
+          "minLength": 1,
           "description": "Unique name of the concept defined by this component"
         },
         "type": {
@@ -74,8 +86,10 @@
         "extends": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
+          "uniqueItems": true,
           "description": "Indicates that this concept extends one or more other concepts"
         },
         "derived_by": {
@@ -83,13 +97,16 @@
           "items": {
             "$ref": "#/$defs/Expression"
           },
+          "uniqueItems": true,
           "description": "Expressions that define how this concept is derived"
         },
         "identify_by": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
+          "uniqueItems": true,
           "description": "Names of relationships to use as the preferred identifier of this concept"
         },
         "requires": {
@@ -97,6 +114,7 @@
           "items": {
             "$ref": "#/$defs/Expression"
           },
+          "uniqueItems": true,
           "description": "Expressions that constrain the population of this concept"
         },
         "relationships": {
@@ -106,8 +124,12 @@
           },
           "description": "Defines relationships that pertain primarily to the concept defined in this component"
         },
+        "annotations": {
+          "$ref": "#/$defs/Annotations"
+        },
         "iri": {
           "type": "string",
+          "minLength": 1,
           "description": "Optional global identifier for this concept, expressed as a full IRI or as a QName (prefix:local) resolved against the ontology-level 'prefixes' map."
         }
       },
@@ -116,6 +138,7 @@
     },
     "Expression": {
       "type": "string",
+      "minLength": 1,
       "description": "ANSI SQL expression"
     },
     "Relationship": {
@@ -124,6 +147,7 @@
       "properties": {
         "name": {
           "type": "string",
+          "minLength": 1,
           "description": "Name of the relationship"
         },
         "description": {
@@ -145,6 +169,7 @@
           "items": {
             "$ref": "#/$defs/Expression"
           },
+          "uniqueItems": true,
           "description": "Expressions that define how this concept is derived"
         },
         "requires": {
@@ -152,17 +177,24 @@
           "items": {
             "$ref": "#/$defs/Expression"
           },
+          "uniqueItems": true,
           "description": "Expressions that constrain the population of this relationship"
         },
         "verbalizes": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
+          "uniqueItems": true,
           "description": "Natural language expressions that verbalize this relationship"
+        },
+        "annotations": {
+          "$ref": "#/$defs/Annotations"
         },
         "iri": {
           "type": "string",
+          "minLength": 1,
           "description": "Optional global identifier for this relationship, expressed as a full IRI or as a QName (prefix:local) resolved against the ontology-level 'prefixes' map."
         }
       },
@@ -175,6 +207,7 @@
       "properties": {
         "concept": {
           "type": "string",
+          "minLength": 1,
           "description": "Name of the concept whose part of the ontology we are mapping to"
         },
         "object_mappings": {
@@ -209,6 +242,7 @@
       "properties": {
         "relationship": {
           "type": "string",
+          "minLength": 1,
           "description": "Name of referent relationship"
         },
         "expression": {
@@ -232,11 +266,16 @@
       "properties": {
         "concept": {
           "type": "string",
+          "minLength": 1,
           "description": "Name of the concept playing this role"
         },
         "name": {
           "type": "string",
+          "minLength": 1,
           "description": "Optional name of this role, used when the same concept plays multiple roles in the same relationship"
+        },
+        "annotations": {
+          "$ref": "#/$defs/Annotations"
         }
       },
       "required": ["concept"],
@@ -248,6 +287,7 @@
       "properties": {
         "concept": {
           "type": "string",
+          "minLength": 1,
           "description": "Name of the concept whose objects we are mapping to"
         },
         "referent_mappings": {
@@ -271,6 +311,7 @@
       "properties": {
         "relationship": {
           "type": "string",
+          "minLength": 1,
           "description": "Name of relationship being populated by this mapping node"
         },
         "object_mapping": {
@@ -298,6 +339,7 @@
       "properties": {
         "name": {
           "type": "string",
+          "minLength": 1,
           "description": "Name of this ontology map"
         },
         "description": {

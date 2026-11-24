@@ -16,7 +16,9 @@
 # under the License.
 
 import json
+import re
 from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
 
 import pytest
@@ -25,30 +27,19 @@ from pydantic import BaseModel, ValidationError
 
 from ossie import (
     OssieAIContextObject,
-    OssieCustomExtension,
     OssieDataset,
     OssieDataType,
-    OssieDefaultAggregation,
-    OssieDefaultSort,
-    OssieDesiredDirection,
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
     OssieExpression,
     OssieField,
-    OssieGlossaryReference,
-    OssieMeasurement,
     OssieMetric,
-    OssieNullsOrder,
+    OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
-    OssieSemanticTypeToken,
-    OssieSortDirection,
-    OssieTimeGranularity,
-    OssieUnitSystem,
+    OssieVendor,
 )
-
 
 # ---------------------------------------------------------------------------
 # Data type tests
@@ -66,24 +57,77 @@ def test_dialect_is_free_form_in_core_schema() -> None:
     assert "OSSIE_SQL_2026" in dialect["examples"]
 
 
+def _registered_tokens(registry: str) -> set[str]:
+    """Return the tokens in the table of extensions/<registry>.md."""
+    path = Path(__file__).parents[2] / "extensions" / f"{registry}.md"
+    return {
+        match.group(1)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if (match := re.match(r"^\|\s*`([^`]+)`\s*\|", line))
+    }
+
+
+def _registry_mismatch(kind: str, code: str, in_code: set[str], in_registry: set[str]) -> str:
+    """Return the message for a pin that failed: which side each token is missing from."""
+    registry = f"extensions/{kind}.md"
+    parts = []
+    if only_registry := sorted(in_registry - in_code):
+        parts.append(f"in {registry} but not in {code}: {', '.join(only_registry)}")
+    if only_code := sorted(in_code - in_registry):
+        parts.append(f"in {code} but not in {registry}: {', '.join(only_code)}")
+    return f"{code} and {registry} do not list the same {kind}: " + "; ".join(parts)
+
+
+def test_registry_mismatch_names_each_side() -> None:
+    assert _registry_mismatch("dialects", "code", {"A", "B"}, {"B", "C"}) == (
+        "code and extensions/dialects.md do not list the same dialects: "
+        "in extensions/dialects.md but not in code: C; in code but not in extensions/dialects.md: A"
+    )
+    assert _registry_mismatch("vendors", "code", {"a"}, {"a", "b"}) == (
+        "code and extensions/vendors.md do not list the same vendors: in extensions/vendors.md but not in code: b"
+    )
+
+
+def test_dialect_enum_matches_the_registry() -> None:
+    # The field accepts any string; the enum is the well-known values, so it
+    # carries exactly what extensions/dialects.md registers.
+    listed = {member.value for member in OssieDialect}
+    registered = _registered_tokens("dialects")
+    assert listed == registered, _registry_mismatch("dialects", "OssieDialect", listed, registered)
+
+
+def test_vendor_enum_matches_the_registry() -> None:
+    listed = {member.value for member in OssieVendor}
+    registered = _registered_tokens("vendors")
+    assert listed == registered, _registry_mismatch("vendors", "OssieVendor", listed, registered)
+
+
+@pytest.mark.parametrize(
+    ("member", "string"),
+    [
+        (OssieDialect.ANSI_SQL, "OssieDialect.ANSI_SQL"),
+        (OssieDataType.STRING, "OssieDataType.STRING"),
+        (OssieVendor.SNOWFLAKE, "OssieVendor.SNOWFLAKE"),
+    ],
+)
+def test_enum_stringification_preserves_member_name(member: Enum, string: str) -> None:
+    assert str(member) == string
+
+
 @pytest.mark.parametrize(
     "dialect",
     ["ANSI_SQL", OssieDialect.ANSI_SQL],
     ids=["string", "enum"],
 )
 def test_dialect_accepts_string_and_enum_input(dialect: str | OssieDialect) -> None:
-    expression = OssieExpression.model_validate(
-        {"dialects": [{"dialect": dialect, "expression": "value"}]}
-    )
+    expression = OssieExpression.model_validate({"dialects": [{"dialect": dialect, "expression": "value"}]})
 
     assert expression.dialects[0].dialect == "ANSI_SQL"
 
 
 def test_dialect_accepts_unknown_string() -> None:
     # Free-form dialect: an unknown value is accepted and preserved.
-    expression = OssieExpression.model_validate(
-        {"dialects": [{"dialect": "DB_DIALECT", "expression": "value"}]}
-    )
+    expression = OssieExpression.model_validate({"dialects": [{"dialect": "DB_DIALECT", "expression": "value"}]})
 
     assert expression.dialects[0].dialect == "DB_DIALECT"
 
@@ -95,7 +139,7 @@ def test_ossie_sql_2026_dialect_survives_serialization(document_data: dict) -> N
     for item in (field, metric):
         item["expression"]["dialects"][0]["dialect"] = "OSSIE_SQL_2026"
 
-    document = OssieDocument.model_validate(data)
+    document = OssieSemanticModel.model_validate(data)
 
     for item in (document.datasets[0].fields[0], document.metrics[0]):
         assert item.expression.dialects[0].dialect == "OSSIE_SQL_2026"
@@ -104,7 +148,7 @@ def test_ossie_sql_2026_dialect_survives_serialization(document_data: dict) -> N
     as_yaml = yaml.safe_load(document.to_ossie_yaml())
     for serialized in (as_json, as_yaml):
         assert serialized == data
-        assert OssieDocument.model_validate(serialized) == document
+        assert OssieSemanticModel.model_validate(serialized) == document
 
 
 def test_portable_expression_round_trips_and_is_omitted_when_absent(
@@ -114,7 +158,7 @@ def test_portable_expression_round_trips_and_is_omitted_when_absent(
     data = document_data
     data["datasets"][0]["fields"][0]["expression"]["sql"] = "customer_id"
 
-    document = OssieDocument.model_validate(data)
+    document = OssieSemanticModel.model_validate(data)
     assert document.datasets[0].fields[0].expression.sql == "customer_id"
     # A metric whose expression omits the portable form keeps it unset.
     assert document.metrics[0].expression.sql is None
@@ -124,26 +168,20 @@ def test_portable_expression_round_trips_and_is_omitted_when_absent(
     for serialized in (as_json, as_yaml):
         assert serialized == data
         assert "sql" not in serialized["metrics"][0]["expression"]
-        assert OssieDocument.model_validate(serialized) == document
+        assert OssieSemanticModel.model_validate(serialized) == document
 
 
 def test_data_type_enum_matches_core_schema() -> None:
     schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
     schema = json.loads(schema_path.read_text())
 
-    assert [member.value for member in OssieDataType] == schema["$defs"]["DataType"][
-        "enum"
-    ]
-    assert schema["$defs"]["Field"]["properties"]["datatype"] == {
-        "$ref": "#/$defs/DataType"
-    }
-    assert schema["$defs"]["Metric"]["properties"]["datatype"] == {
-        "$ref": "#/$defs/DataType"
-    }
+    assert [member.value for member in OssieDataType] == schema["$defs"]["DataType"]["enum"]
+    assert schema["$defs"]["Field"]["properties"]["datatype"] == {"$ref": "#/$defs/DataType"}
+    assert schema["$defs"]["Metric"]["properties"]["datatype"] == {"$ref": "#/$defs/DataType"}
 
 
 def test_field_and_metric_datatypes_survive_serialization(document_data: dict) -> None:
-    document = OssieDocument.model_validate(document_data)
+    document = OssieSemanticModel.model_validate(document_data)
     field = document.datasets[0].fields[0]
     metric = document.metrics[0]
 
@@ -165,7 +203,7 @@ def test_document_serialization_preserves_flat_model_and_metadata(
     data.update(
         description="A portable model",
         ai_context="Use the event timestamp",
-        custom_extensions=[{"vendor_name": "SIGMA", "data": '{"id":"model-1"}'}],
+        nonportable_extensions=[{"vendor_name": "SIGMA", "data": {"id": "model-1"}}],
         relationships=[
             {
                 "name": "event_link",
@@ -176,22 +214,18 @@ def test_document_serialization_preserves_flat_model_and_metadata(
             }
         ],
     )
-    document = OssieDocument.model_validate(data)
+    document = OssieSemanticModel.model_validate(data)
 
     for serialized in (json.loads(document.to_ossie_json()), yaml.safe_load(document.to_ossie_yaml())):
         assert serialized == data
         assert "semantic_model" not in serialized
-        assert OssieDocument.model_validate(serialized) == document
+        assert OssieSemanticModel.model_validate(serialized) == document
 
 
-@pytest.mark.parametrize(
-    "serialize", ["model_dump", "model_dump_json", "to_ossie_yaml", "to_ossie_json"]
-)
-def test_document_serialization_puts_version_first(
-    serialize: str, document_data: dict
-) -> None:
+@pytest.mark.parametrize("serialize", ["model_dump", "model_dump_json", "to_ossie_yaml", "to_ossie_json"])
+def test_document_serialization_puts_version_first(serialize: str, document_data: dict) -> None:
     data = document_data
-    document = OssieDocument.model_validate(data)
+    document = OssieSemanticModel.model_validate(data)
 
     serialized = getattr(document, serialize)()
     if isinstance(serialized, str):
@@ -201,9 +235,7 @@ def test_document_serialization_puts_version_first(
     assert serialized["version"] == data["version"]
 
 
-@pytest.mark.parametrize(
-    "serialize", ["model_dump", "model_dump_json", "to_ossie_yaml", "to_ossie_json"]
-)
+@pytest.mark.parametrize("serialize", ["model_dump", "model_dump_json", "to_ossie_yaml", "to_ossie_json"])
 @pytest.mark.parametrize(
     "options",
     [
@@ -213,12 +245,10 @@ def test_document_serialization_puts_version_first(
         {"exclude_unset": True},
     ],
 )
-def test_document_serialization_can_omit_version(
-    serialize: str, options: dict, document_data: dict
-) -> None:
+def test_document_serialization_can_omit_version(serialize: str, options: dict, document_data: dict) -> None:
     data = document_data
     del data["version"]
-    document = OssieDocument.model_validate(data)
+    document = OssieSemanticModel.model_validate(data)
 
     serialized = getattr(document, serialize)(**options)
     if isinstance(serialized, str):
@@ -229,7 +259,7 @@ def test_document_serialization_can_omit_version(
 
 
 def test_document_serialization_schema_preserves_model_fields() -> None:
-    schema = OssieDocument.model_json_schema(mode="serialization")
+    schema = OssieSemanticModel.model_json_schema(mode="serialization")
 
     assert schema["properties"]["version"]["type"] == "string"
     assert schema["properties"]["datasets"]["type"] == "array"
@@ -249,58 +279,40 @@ def test_document_serialization_schema_preserves_model_fields() -> None:
     ],
 )
 @pytest.mark.parametrize("include_root_model", [False, True])
-def test_document_rejects_legacy_wrapper(
-    document_data: dict, legacy_value: object, include_root_model: bool
-) -> None:
-    data = document_data if include_root_model else {"version": "0.2.0.dev0"}
+def test_document_rejects_legacy_wrapper(document_data: dict, legacy_value: object, include_root_model: bool) -> None:
+    data = document_data if include_root_model else {"version": "0.3.0.dev0"}
     data["semantic_model"] = legacy_value
 
     with pytest.raises(ValidationError) as error:
-        OssieDocument.model_validate(data)
+        OssieSemanticModel.model_validate(data)
 
-    assert any(
-        item["loc"] == ("semantic_model",) and item["type"] == "extra_forbidden"
-        for item in error.value.errors()
-    )
+    assert any(item["loc"] == ("semantic_model",) and item["type"] == "extra_forbidden" for item in error.value.errors())
 
 
 @pytest.mark.parametrize("property_name", ["name", "datasets"])
-def test_document_requires_root_model_properties(
-    document_data: dict, property_name: str
-) -> None:
+def test_document_requires_root_model_properties(document_data: dict, property_name: str) -> None:
     data = document_data
     del data[property_name]
 
     with pytest.raises(ValidationError):
-        OssieDocument.model_validate(data)
+        OssieSemanticModel.model_validate(data)
 
 
 @pytest.mark.parametrize("property_name", ["dialects", "vendors"])
-def test_document_rejects_removed_root_metadata(
-    document_data: dict, property_name: str
-) -> None:
+def test_document_rejects_removed_root_metadata(document_data: dict, property_name: str) -> None:
     data = document_data
     data[property_name] = []
     with pytest.raises(ValidationError):
-        OssieDocument.model_validate(data)
-
-
-def test_embedded_semantic_model_has_no_document_metadata(document_data: dict) -> None:
-    data = document_data
-    del data["version"]
-
-    embedded = OssieSemanticModel.model_validate(data)
-
-    assert embedded.model_dump(by_alias=True, exclude_none=True, mode="json") == data
+        OssieSemanticModel.model_validate(data)
 
 
 def test_document_defaults_version_when_omitted(document_data: dict) -> None:
     del document_data["version"]
 
-    document = OssieDocument.model_validate(document_data)
+    document = OssieSemanticModel.model_validate(document_data)
 
-    assert document.version == "0.2.0.dev0"
-    assert json.loads(document.to_ossie_json())["version"] == "0.2.0.dev0"
+    assert document.version == "0.3.0.dev0"
+    assert json.loads(document.to_ossie_json())["version"] == "0.3.0.dev0"
 
 
 def test_version_matches_the_core_schema_const() -> None:
@@ -313,29 +325,14 @@ def test_version_matches_the_core_schema_const() -> None:
     schema = json.loads(schema_path.read_text())
     const = schema["properties"]["version"]["const"]
 
-    assert OssieDocument.model_fields["version"].default == const
+    assert OssieSemanticModel.model_fields["version"].default == const
 
     dataset = {"name": "orders", "source": "db.s.orders"}
-    assert OssieDocument.model_validate(
-        {"version": const, "name": "m", "datasets": [dataset]}
-    ).version == const
+    assert OssieSemanticModel.model_validate({"version": const, "name": "m", "datasets": [dataset]}).version == const
 
     with pytest.raises(ValidationError) as error:
-        OssieDocument.model_validate(
-            {"version": "9.9.9", "name": "m", "datasets": [dataset]}
-        )
+        OssieSemanticModel.model_validate({"version": "9.9.9", "name": "m", "datasets": [dataset]})
     assert any(item["loc"] == ("version",) for item in error.value.errors())
-
-
-def test_document_is_a_semantic_model(document_data: dict) -> None:
-    document = OssieDocument.model_validate(document_data)
-
-    assert isinstance(document, OssieSemanticModel)
-    # `version` is document metadata, absent from the schema's SemanticModel node,
-    # so the embedded model is built from the same data with it removed.
-    del document_data["version"]
-    semantic_model = OssieSemanticModel.model_validate(document_data)
-    assert document.model_dump(exclude={"version"}) == semantic_model.model_dump()
 
 
 @pytest.mark.parametrize(
@@ -359,9 +356,7 @@ def test_document_is_a_semantic_model(document_data: dict) -> None:
         "metric",
     ],
 )
-def test_every_object_rejects_unknown_fields(
-    document_data: dict, container_path: tuple, unknown_key: str
-) -> None:
+def test_every_object_rejects_unknown_fields(document_data: dict, container_path: tuple, unknown_key: str) -> None:
     """The SDK must reject what the schema rejects, not drop it silently.
 
     Every node of `ossie-schema.json` but `AIContext` sets
@@ -375,12 +370,10 @@ def test_every_object_rejects_unknown_fields(
     container[unknown_key] = "typo"
 
     with pytest.raises(ValidationError) as error:
-        OssieDocument.model_validate(document_data)
+        OssieSemanticModel.model_validate(document_data)
 
     assert any(
-        item["loc"] == (*container_path, unknown_key)
-        and item["type"] == "extra_forbidden"
-        for item in error.value.errors()
+        item["loc"] == (*container_path, unknown_key) and item["type"] == "extra_forbidden" for item in error.value.errors()
     ), error.value.errors()
 
 
@@ -397,26 +390,21 @@ def test_relationship_rejects_unknown_fields(document_data: dict) -> None:
     ]
 
     with pytest.raises(ValidationError) as error:
-        OssieDocument.model_validate(document_data)
+        OssieSemanticModel.model_validate(document_data)
 
     assert any(
-        item["loc"] == ("relationships", 0, "targeet")
-        and item["type"] == "extra_forbidden"
-        for item in error.value.errors()
+        item["loc"] == ("relationships", 0, "targeet") and item["type"] == "extra_forbidden" for item in error.value.errors()
     )
 
 
-def test_custom_extension_rejects_unknown_fields(document_data: dict) -> None:
-    document_data["custom_extensions"] = [
-        {"vendor_name": "DBT", "data": "{}", "datta": "typo"}
-    ]
+def test_nonportable_extension_rejects_unknown_fields(document_data: dict) -> None:
+    document_data["nonportable_extensions"] = [{"vendor_name": "DBT", "data": {}, "datta": "typo"}]
 
     with pytest.raises(ValidationError) as error:
-        OssieDocument.model_validate(document_data)
+        OssieSemanticModel.model_validate(document_data)
 
     assert any(
-        item["loc"] == ("custom_extensions", 0, "datta")
-        and item["type"] == "extra_forbidden"
+        item["loc"] == ("nonportable_extensions", 0, "datta") and item["type"] == "extra_forbidden"
         for item in error.value.errors()
     )
 
@@ -425,12 +413,10 @@ def test_ai_context_keeps_unknown_fields(document_data: dict) -> None:
     """`AIContext` is the one open node in the schema, so extras stay allowed."""
     document_data["datasets"][0]["ai_context"] = {"synonyms": ["events"], "glossary": "x"}
 
-    document = OssieDocument.model_validate(document_data)
+    document = OssieSemanticModel.model_validate(document_data)
 
     assert document.datasets[0].ai_context.glossary == "x"
-    assert "glossary" in document.model_dump(by_alias=True, exclude_none=True, mode="json")[
-        "datasets"
-    ][0]["ai_context"]
+    assert "glossary" in document.model_dump(by_alias=True, exclude_none=True, mode="json")["datasets"][0]["ai_context"]
 
 
 def test_unknown_field_names_match_the_schema_allowlist() -> None:
@@ -443,7 +429,7 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
     schema = json.loads(schema_path.read_text())
 
     models = {
-        "CustomExtension": OssieCustomExtension,
+        "NonportableExtension": OssieNonportableExtension,
         "DialectExpression": OssieDialectExpression,
         "Expression": OssieExpression,
         "Dimension": OssieDimension,
@@ -452,21 +438,13 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
         "Relationship": OssieRelationship,
         "Metric": OssieMetric,
         "SemanticModel": OssieSemanticModel,
-        "Measurement": OssieMeasurement,
-        "DefaultSort": OssieDefaultSort,
-        "GlossaryReference": OssieGlossaryReference,
     }
 
-    forbidden_in_schema = {
-        name
-        for name, node in schema["$defs"].items()
-        if node.get("additionalProperties") is False
-    }
+    forbidden_in_schema = {name for name, node in schema["$defs"].items() if node.get("additionalProperties") is False}
     assert forbidden_in_schema == set(models), (
-        "the schema gained or dropped an additionalProperties: false node; "
-        "update the model map and configs together"
+        "the schema gained or dropped an additionalProperties: false node; update the model map and configs together"
     )
-    for name, model in models.items():
+    for model in models.values():
         assert model.model_config.get("extra") == "forbid", f"{model.__name__} must forbid"
 
     assert OssieAIContextObject.model_config.get("extra") == "allow"
@@ -478,7 +456,7 @@ def test_invalid_datatype_is_rejected(document_data: dict) -> None:
     field["datatype"] = "timestamp"
 
     with pytest.raises(ValidationError):
-        OssieDocument.model_validate(document_data)
+        OssieSemanticModel.model_validate(document_data)
 
 
 @pytest.mark.parametrize(
@@ -581,9 +559,7 @@ def test_identifier_min_length_matches_core_schema() -> None:
                 expected = prop_schema.get(keyword)
                 if expected is None:
                     continue
-                assert _model_min_length(model, prop) == expected, (
-                    f"{node}.{prop} requires {keyword} {expected} in the schema"
-                )
+                assert _model_min_length(model, prop) == expected, f"{node}.{prop} requires {keyword} {expected} in the schema"
                 checked += 1
 
     # Guards against the loop silently checking nothing if the schema moves.
@@ -607,6 +583,72 @@ def test_unique_key_definitions_may_not_be_empty() -> None:
     assert any(item["loc"] == ("unique_keys", 0) for item in error.value.errors())
 
 
+# One repeat per property the schema marks `uniqueItems`, so a keyword added to the
+# schema without a matching model constraint fails the parity test below.
+_REPEATED_CASES = {
+    ("Dataset", "primary_key"): lambda: OssieDataset(name="orders", source="db.s.orders", primary_key=["order_id", "order_id"]),
+}
+
+
+def test_unique_items_parity_with_core_schema() -> None:
+    """The models must reject the repeats the schema rejects.
+
+    Pydantic 2 dropped `unique_items`, so there is no `Field` keyword to compare
+    against the schema's; each property is exercised instead.
+    """
+    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
+    schema = json.loads(schema_path.read_text())
+
+    checked = 0
+    for node, _model in _CONSTRAINED_NODES.items():
+        for prop, prop_schema in schema["$defs"][node]["properties"].items():
+            if not prop_schema.get("uniqueItems"):
+                continue
+            build = _REPEATED_CASES.get((node, prop))
+            assert build is not None, f"{node}.{prop} is uniqueItems in the schema with no case here"
+            with pytest.raises(ValidationError) as error:
+                build()
+            assert any(item["loc"] == (prop,) for item in error.value.errors())
+            checked += 1
+
+    # Guards against the loop silently checking nothing if the schema moves.
+    assert checked == 1
+
+
+def test_a_unique_key_definition_may_be_written_twice() -> None:
+    """`unique_keys` carries no `uniqueItems`, so the model does not reject one either.
+
+    A definition written twice is redundant rather than wrong; validate.py warns
+    about it, where a rejection here would refuse to build the document at all.
+    """
+    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
+    schema = json.loads(schema_path.read_text())
+    unique_keys = schema["$defs"]["Dataset"]["properties"]["unique_keys"]
+
+    assert "uniqueItems" not in unique_keys
+
+    dataset = OssieDataset(name="orders", source="db.s.orders", unique_keys=[["order_id"], ["order_id"]])
+
+    assert dataset.unique_keys == [["order_id"], ["order_id"]]
+
+
+def test_a_unique_key_definition_may_not_repeat_a_field() -> None:
+    """The constraint nests, as the one on emptiness does.
+
+    The field names inside one definition are a set too, and the parity test
+    above reads only the top level of each property.
+    """
+    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
+    schema = json.loads(schema_path.read_text())
+    unique_keys = schema["$defs"]["Dataset"]["properties"]["unique_keys"]
+
+    assert unique_keys["items"]["uniqueItems"] is True
+
+    with pytest.raises(ValidationError) as error:
+        OssieDataset(name="orders", source="db.s.orders", unique_keys=[["a", "a"]])
+    assert any(item["loc"] == ("unique_keys", 0) for item in error.value.errors())
+
+
 @pytest.mark.parametrize(
     ("build", "label"),
     [
@@ -627,9 +669,7 @@ def test_empty_identifiers_are_rejected(build, label: str) -> None:
 
 
 def _expression() -> OssieExpression:
-    return OssieExpression(
-        dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="x")]
-    )
+    return OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="x")])
 
 
 def _dataset() -> OssieDataset:
@@ -660,15 +700,13 @@ def test_ai_context_object_allows_extra() -> None:
 
 def test_ai_context_accepts_string(document_data: dict) -> None:
     document_data["ai_context"] = "Plain text context"
-    document = OssieDocument.model_validate(document_data)
+    document = OssieSemanticModel.model_validate(document_data)
     assert document.ai_context == "Plain text context"
 
 
 def test_ai_context_accepts_object(document_data: dict) -> None:
-    document_data["ai_context"] = {
-        "instructions": "Use this model for analytics"
-    }
-    document = OssieDocument.model_validate(document_data)
+    document_data["ai_context"] = {"instructions": "Use this model for analytics"}
+    document = OssieSemanticModel.model_validate(document_data)
     ai_ctx = document.ai_context
     assert isinstance(ai_ctx, OssieAIContextObject)
     assert ai_ctx.instructions == "Use this model for analytics"
@@ -712,211 +750,3 @@ def test_relationship_columns_min_length() -> None:
 def test_semantic_model_datasets_min_length() -> None:
     with pytest.raises(ValidationError):
         OssieSemanticModel(name="model", datasets=[])
-
-
-# ---------------------------------------------------------------------------
-# Extended metadata
-# ---------------------------------------------------------------------------
-
-
-def _extended_document(document_data: dict) -> dict:
-    """The fixture with every extended metadata property set on a field and a metric."""
-    document_data["datasets"][0]["fields"][0].update(
-        display_label="Occurred At",
-        semantic_type="temporal",
-        display_format="yyyy-mm-dd",
-        default_time_granularity="month",
-        default_sort={"direction": "desc", "nulls": "last"},
-        hidden=False,
-        group_labels=["Time"],
-    )
-    document_data["datasets"][0]["fields"].append(
-        {
-            "name": "amount",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]},
-            "display_label": "Sales Amount",
-            "semantic_type": "https://www.iso20022.org/glossary/ActiveCurrencyAndAmount",
-            "measurement": {"quantity_kind": "currency", "unit": "usd", "unit_system": "custom"},
-            "display_format": "$#,##0.00",
-            "default_aggregation": "count_distinct",
-            "default_sort": {"direction": "asc", "nulls": "first", "by_field": "occurred_at"},
-            "glossary_references": [
-                {"target": "https://schema.org/MonetaryAmount"},
-                {
-                    "target": "https://www.esma.europa.eu/emir/Counterparty",
-                    "predicate": "DISTINCT_FROM",
-                    "provenance": "manual",
-                },
-            ],
-            "hidden": True,
-            "group_labels": ["Revenue", "Financial Metrics"],
-        }
-    )
-    document_data["metrics"][0].update(
-        display_label="Revenue",
-        semantic_type="monetary",
-        measurement={"unit": "usd"},
-        display_format="$#,##0",
-        desired_direction="higher_is_better",
-        default_sort={"direction": "desc", "by_field": "revenue"},
-        glossary_references=[{"target": "https://schema.org/MonetaryAmount", "predicate": "exactMatch"}],
-        hidden=False,
-        group_labels=["Revenue"],
-    )
-    return document_data
-
-
-@pytest.mark.parametrize(
-    ("enum", "definition"),
-    [
-        (OssieSemanticTypeToken, None),
-        (OssieDesiredDirection, "DesiredDirection"),
-        (OssieDefaultAggregation, "DefaultAggregation"),
-        (OssieTimeGranularity, "DefaultTimeGranularity"),
-        (OssieUnitSystem, "UnitSystem"),
-    ],
-)
-def test_extended_metadata_enums_match_core_schema(enum, definition: str | None) -> None:
-    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
-    defs = json.loads(schema_path.read_text())["$defs"]
-
-    if definition is None:
-        # SemanticType is token-or-URI; the token branch carries the enum.
-        expected = next(branch["enum"] for branch in defs["SemanticType"]["anyOf"] if "enum" in branch)
-    else:
-        expected = defs[definition]["enum"]
-    assert [member.value for member in enum] == expected
-
-
-def test_sort_enums_match_core_schema() -> None:
-    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
-    sort = json.loads(schema_path.read_text())["$defs"]["DefaultSort"]["properties"]
-
-    assert [member.value for member in OssieSortDirection] == sort["direction"]["enum"]
-    assert [member.value for member in OssieNullsOrder] == sort["nulls"]["enum"]
-
-
-def test_extended_metadata_survives_serialization(document_data: dict) -> None:
-    data = _extended_document(document_data)
-    document = OssieDocument.model_validate(data)
-
-    for serialized in (json.loads(document.to_ossie_json()), yaml.safe_load(document.to_ossie_yaml())):
-        assert serialized == data
-        assert OssieDocument.model_validate(serialized) == document
-
-
-def test_dataset_scoped_metrics_accept_extended_metadata(document_data: dict) -> None:
-    """Both metric placements share one model, so neither drops the extended properties."""
-    metric = dict(document_data["metrics"][0], name="dataset_revenue")
-    metric.update(display_label="Revenue", desired_direction="higher_is_better", hidden=True)
-    document_data["datasets"][0]["metrics"] = [metric]
-
-    document = OssieDocument.model_validate(document_data)
-
-    assert document.datasets[0].metrics[0].display_label == "Revenue"
-    assert OssieDataset.model_fields["metrics"].annotation == OssieSemanticModel.model_fields["metrics"].annotation
-
-
-def test_extended_metadata_serializes_to_a_schema_valid_document(document_data: dict) -> None:
-    """What the models accept and emit, the schema accepts too."""
-    jsonschema = pytest.importorskip("jsonschema")
-    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
-    schema = json.loads(schema_path.read_text())
-
-    document = OssieDocument.model_validate(_extended_document(document_data))
-
-    jsonschema.validate(json.loads(document.to_ossie_json()), schema)
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("monetary", OssieSemanticTypeToken.MONETARY),
-        ("https://www.iso20022.org/glossary/LEI", "https://www.iso20022.org/glossary/LEI"),
-        ("urn:isin:US0378331005", "urn:isin:US0378331005"),
-    ],
-    ids=["token", "https_uri", "urn"],
-)
-def test_semantic_type_accepts_token_or_uri(make_expression, value: str, expected) -> None:
-    field = OssieField(name="f", expression=make_expression("f"), semantic_type=value)
-    assert field.semantic_type == expected
-
-
-@pytest.mark.parametrize("value", ["monetory", "Monetary", "", "schema.org/MonetaryAmount"])
-def test_semantic_type_rejects_what_is_neither_token_nor_uri(make_expression, value: str) -> None:
-    """A misspelled token must not pass as an opaque type reference."""
-    with pytest.raises(ValidationError):
-        OssieField(name="f", expression=make_expression("f"), semantic_type=value)
-
-
-def test_default_aggregation_none_is_distinct_from_unset(make_expression) -> None:
-    """`none` says "do not aggregate implicitly"; omitting the property states no preference."""
-    explicit = OssieField(name="customer_id", expression=make_expression("customer_id"), default_aggregation="none")
-    unset = OssieField(name="customer_id", expression=make_expression("customer_id"))
-
-    assert explicit.default_aggregation is OssieDefaultAggregation.NONE
-    assert unset.default_aggregation is None
-    assert explicit.model_dump(mode="json", exclude_none=True)["default_aggregation"] == "none"
-    assert "default_aggregation" not in unset.model_dump(mode="json", exclude_none=True)
-
-
-def test_measurement_requires_a_property() -> None:
-    """The schema sets `minProperties: 1` on `Measurement`."""
-    with pytest.raises(ValidationError):
-        OssieMeasurement.model_validate({})
-    assert OssieMeasurement.model_validate({"unit": "usd"}).unit == "usd"
-
-
-def test_glossary_reference_requires_target() -> None:
-    with pytest.raises(ValidationError):
-        OssieGlossaryReference.model_validate({"predicate": "exactMatch"})
-
-
-@pytest.mark.parametrize("value", ["yes", "true", 1, 0])
-def test_hidden_rejects_values_the_schema_rejects(make_expression, value: object) -> None:
-    with pytest.raises(ValidationError):
-        OssieField(name="f", expression=make_expression("f"), hidden=value)
-    with pytest.raises(ValidationError):
-        OssieMetric(name="m", expression=make_expression("m"), hidden=value)
-
-
-@pytest.mark.parametrize(
-    ("property_name", "value"),
-    [
-        ("measurement", {"unit": "usd", "units": "typo"}),
-        ("default_sort", {"direction": "asc", "order": "typo"}),
-        ("glossary_references", [{"target": "https://schema.org/Thing", "predicat": "typo"}]),
-    ],
-)
-def test_extended_metadata_objects_reject_unknown_fields(
-    document_data: dict, property_name: str, value: object
-) -> None:
-    document_data["metrics"][0][property_name] = value
-
-    with pytest.raises(ValidationError) as error:
-        OssieDocument.model_validate(document_data)
-
-    assert any(item["type"] == "extra_forbidden" for item in error.value.errors()), error.value.errors()
-
-
-@pytest.mark.parametrize(
-    ("container", "property_name", "value"),
-    [
-        ("field", "default_aggregation", "SUM"),
-        ("field", "default_time_granularity", "hour"),
-        ("metric", "desired_direction", "up"),
-        ("metric", "default_sort", {"direction": "ASC"}),
-        ("metric", "default_sort", {"nulls": "NULLS LAST"}),
-        ("metric", "measurement", {"unit_system": "metric"}),
-    ],
-)
-def test_extended_metadata_rejects_values_outside_the_vocabulary(
-    document_data: dict, container: str, property_name: str, value: object
-) -> None:
-    target = (
-        document_data["datasets"][0]["fields"][0] if container == "field" else document_data["metrics"][0]
-    )
-    target[property_name] = value
-
-    with pytest.raises(ValidationError):
-        OssieDocument.model_validate(document_data)
