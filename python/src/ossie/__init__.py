@@ -30,6 +30,8 @@ from ossie.models import (
     OssieConceptType,
     OssieDataset,
     OssieDataType,
+    OssieDefaultAggregation,
+    OssieDesiredDirection,
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
@@ -48,6 +50,7 @@ from ossie.models import (
     OssieRelationship,
     OssieRole,
     OssieSemanticModel,
+    OssieTimeGranularity,
     OssieVendor,
     OssieVersion,
 )
@@ -61,6 +64,8 @@ __all__ = [
     "OssieNonportableExtension",
     "OssieDataset",
     "OssieDataType",
+    "OssieDefaultAggregation",
+    "OssieDesiredDirection",
     "OssieDialect",
     "OssieDialectExpression",
     "OssieDimension",
@@ -78,6 +83,7 @@ __all__ = [
     "OssieRelationship",
     "OssieRole",
     "OssieSemanticModel",
+    "OssieTimeGranularity",
     "OssieVendor",
     "OssieVersion",
 ]

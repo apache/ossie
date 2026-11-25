@@ -29,6 +29,8 @@ from ossie import (
     OssieAIContextObject,
     OssieDataset,
     OssieDataType,
+    OssieDefaultAggregation,
+    OssieDesiredDirection,
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
@@ -38,6 +40,7 @@ from ossie import (
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
+    OssieTimeGranularity,
     OssieVendor,
 )
 
@@ -750,3 +753,116 @@ def test_relationship_columns_min_length() -> None:
 def test_semantic_model_datasets_min_length() -> None:
     with pytest.raises(ValidationError):
         OssieSemanticModel(name="model", datasets=[])
+
+
+# ---------------------------------------------------------------------------
+# Presentation metadata tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("enum", "definition", "owner", "prop"),
+    [
+        (OssieDefaultAggregation, "DefaultAggregation", "Field", "default_aggregation"),
+        (OssieTimeGranularity, "DefaultTimeGranularity", "Field", "default_time_granularity"),
+        (OssieDesiredDirection, "DesiredDirection", "Metric", "desired_direction"),
+    ],
+    ids=["default_aggregation", "default_time_granularity", "desired_direction"],
+)
+def test_presentation_enums_match_core_schema(enum: type[Enum], definition: str, owner: str, prop: str) -> None:
+    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
+    schema = json.loads(schema_path.read_text())
+
+    assert [member.value for member in enum] == schema["$defs"][definition]["enum"]
+    assert schema["$defs"][owner]["properties"][prop] == {"$ref": f"#/$defs/{definition}"}
+
+
+def _with_presentation_metadata(document_data: dict) -> dict:
+    document_data["datasets"][0]["fields"][0].update(
+        display_name="Occurred At",
+        default_aggregation="none",
+        default_time_granularity="auto",
+        hidden=True,
+        group_labels=["Activity", "Timestamps"],
+    )
+    document_data["metrics"][0].update(
+        display_name="Revenue",
+        desired_direction="higher_is_better",
+        hidden=False,
+        group_labels=["Revenue"],
+    )
+    return document_data
+
+
+def test_presentation_metadata_round_trips(document_data: dict) -> None:
+    expected = _with_presentation_metadata(document_data)
+    document = OssieSemanticModel.model_validate(expected)
+    field = document.datasets[0].fields[0]
+    metric = document.metrics[0]
+
+    assert field.default_aggregation is OssieDefaultAggregation.NONE
+    assert field.default_time_granularity is OssieTimeGranularity.AUTO
+    assert metric.desired_direction is OssieDesiredDirection.HIGHER_IS_BETTER
+
+    for serialized in (json.loads(document.to_ossie_json()), yaml.safe_load(document.to_ossie_yaml())):
+        assert serialized["datasets"][0]["fields"][0] == expected["datasets"][0]["fields"][0]
+        assert serialized["metrics"][0] == expected["metrics"][0]
+    assert OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml()) == document
+
+
+def test_none_aggregation_is_distinct_from_unset(document_data: dict) -> None:
+    """`none` says do not aggregate implicitly; omitting the property says nothing."""
+    unset = OssieSemanticModel.model_validate(document_data)
+    assert unset.datasets[0].fields[0].default_aggregation is None
+    assert "default_aggregation" not in json.loads(unset.to_ossie_json())["datasets"][0]["fields"][0]
+
+    document_data["datasets"][0]["fields"][0]["default_aggregation"] = "none"
+    explicit = OssieSemanticModel.model_validate(document_data)
+    assert json.loads(explicit.to_ossie_json())["datasets"][0]["fields"][0]["default_aggregation"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("prop", "value"),
+    [
+        ("default_aggregation", "std_deviation"),
+        ("default_aggregation", "SUM"),
+        ("default_time_granularity", "hour"),
+        ("desired_direction", "up"),
+    ],
+)
+def test_presentation_enums_reject_unknown_values(document_data: dict, prop: str, value: str) -> None:
+    target = document_data["metrics"][0] if prop == "desired_direction" else document_data["datasets"][0]["fields"][0]
+    target[prop] = value
+
+    with pytest.raises(ValidationError):
+        OssieSemanticModel.model_validate(document_data)
+
+
+@pytest.mark.parametrize("model", [OssieField, OssieMetric])
+@pytest.mark.parametrize("value", ["yes", "true", 1, 0, 1.0])
+def test_hidden_rejects_values_the_schema_rejects(model: type[BaseModel], value: object) -> None:
+    """`hidden` is a schema `boolean`; see test_is_time_rejects_values_the_schema_rejects."""
+    with pytest.raises(ValidationError) as error:
+        model.model_validate({"name": "x", "expression": {"sql": "x"}, "hidden": value})
+    assert any(item["loc"] == ("hidden",) for item in error.value.errors())
+
+
+def test_dataset_scoped_metrics_accept_presentation_metadata(document_data: dict) -> None:
+    """Dataset-scoped and model-scoped metrics share one model, so both accept the properties."""
+    document_data["datasets"][0]["metrics"] = [
+        {
+            "name": "event_count",
+            "expression": {"sql": "COUNT(occurred_at)"},
+            "display_name": "Events",
+            "desired_direction": "neutral",
+            "hidden": True,
+            "group_labels": ["Activity"],
+        }
+    ]
+
+    document = OssieSemanticModel.model_validate(document_data)
+
+    metric = document.datasets[0].metrics[0]
+    assert metric.display_name == "Events"
+    assert metric.desired_direction is OssieDesiredDirection.NEUTRAL
+    assert type(metric) is type(document.metrics[0])

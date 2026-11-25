@@ -149,6 +149,21 @@
       ],
       "description": "Logical data type for fields and metrics, independent of role (e.g. dimension vs fact) and physical representation. `Decimal` is exact base-10 with unspecified precision and scale; `Float` is approximate. `DateTime` has no timezone or offset, while `DateTimeTz` identifies an instant using offset or timezone context but does not guarantee preservation of a named timezone. Omit `datatype` when unknown. `Opaque` means the type is outside the portable vocabulary. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type."
     },
+    "DesiredDirection": {
+      "type": "string",
+      "enum": ["higher_is_better", "lower_is_better", "neutral"],
+      "description": "KPI polarity: whether a higher value of the metric is a better outcome"
+    },
+    "DefaultAggregation": {
+      "type": "string",
+      "enum": ["sum", "avg", "min", "max", "count", "count_distinct", "median", "stddev", "variance", "none"],
+      "description": "Aggregation a consumer should suggest when this field is used as a measure. `median`, `stddev` and `variance` correspond to MEDIAN, STDDEV and VARIANCE in the expression language (`stddev` and `variance` are the sample statistics). `none` means do not aggregate implicitly (e.g. a numeric identifier); omitting the property means no preference."
+    },
+    "DefaultTimeGranularity": {
+      "type": "string",
+      "enum": ["day", "week", "month", "quarter", "year", "auto"],
+      "description": "Time bucket a consumer should suggest for a temporal field. `auto` means the consumer chooses the bucket from the time range of the query; omitting the property means no preference."
+    },
     "Dimension": {
       "type": "object",
       "description": "Dimension metadata",
@@ -179,6 +194,10 @@
           "type": "string",
           "description": "Label for categorization"
         },
+        "display_name": {
+          "type": "string",
+          "description": "Human-readable name for UI and AI interaction. A presentation string, not an identifier: expressions and queries reference the field by name."
+        },
         "description": {
           "type": "string",
           "description": "Human-readable description"
@@ -188,6 +207,23 @@
         },
         "ai_context": {
           "$ref": "#/$defs/AIContext"
+        },
+        "default_aggregation": {
+          "$ref": "#/$defs/DefaultAggregation"
+        },
+        "default_time_granularity": {
+          "$ref": "#/$defs/DefaultTimeGranularity"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Presentation hint: when true, consumers leave the field out of field lists. The field can still be queried and referenced by name. Not access control."
+        },
+        "group_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Organizational groups for UI presentation, such as folders. A field may belong to more than one group. Does not create a hierarchy."
         },
         "nonportable_extensions": {
           "type": "array",
@@ -335,6 +371,24 @@
         },
         "ai_context": {
           "$ref": "#/$defs/AIContext"
+        },
+        "display_name": {
+          "type": "string",
+          "description": "Human-readable name for UI and AI interaction. A presentation string, not an identifier: expressions and queries reference the metric by name."
+        },
+        "desired_direction": {
+          "$ref": "#/$defs/DesiredDirection"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Presentation hint: when true, consumers leave the metric out of field lists. The metric can still be queried and referenced by name. Not access control."
+        },
+        "group_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Organizational groups for UI presentation, such as folders. A metric may belong to more than one group. Does not create a hierarchy."
         },
         "nonportable_extensions": {
           "type": "array",
