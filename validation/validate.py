@@ -2867,10 +2867,17 @@ def resolve_split_model(data: dict, path: Path) -> tuple[dict | None, list[str]]
             referenced.append((dataset, dataset_path))
     if errors:
         return None, errors
+    errors = _duplicate_dataset_errors(data.get("datasets", []), path, referenced)
+    if errors:
+        return None, errors
+    return _with_datasets_appended(data, [dataset for dataset, _ in referenced]), []
 
+
+def _duplicate_dataset_errors(inline: list[dict], path: Path, referenced: list[tuple[dict, Path]]) -> list[str]:
+    """Report each referenced dataset name held more than once, naming every file holding it."""
     holders: dict[str, list[str]] = {}
     counts: Counter[str] = Counter()
-    for dataset in data.get("datasets", []):
+    for dataset in inline:
         counts[dataset["name"]] += 1
         holders.setdefault(dataset["name"], [str(path)])
     for dataset, dataset_path in referenced:
@@ -2879,13 +2886,15 @@ def resolve_split_model(data: dict, path: Path) -> tuple[dict | None, list[str]]
         if str(dataset_path) not in files:
             files.append(str(dataset_path))
     # Names repeated among the inline datasets alone are left to validate_unique_names.
-    for name in dict.fromkeys(dataset["name"] for dataset, _ in referenced):
-        if counts[name] > 1:
-            errors.append(f"[Unique] Duplicate dataset name '{name}' in {', '.join(holders[name])}")
-    if errors:
-        return None, errors
+    return [
+        f"[Unique] Duplicate dataset name '{name}' in {', '.join(holders[name])}"
+        for name in dict.fromkeys(dataset["name"] for dataset, _ in referenced)
+        if counts[name] > 1
+    ]
 
-    datasets = [dataset for dataset, _ in referenced]
+
+def _with_datasets_appended(data: dict, datasets: list[dict]) -> dict:
+    """Drop dataset_refs, appending datasets to the inline ones or putting them where dataset_refs was."""
     resolved = {}
     for key, value in data.items():
         if key == "datasets":
@@ -2895,7 +2904,27 @@ def resolve_split_model(data: dict, path: Path) -> tuple[dict | None, list[str]]
                 resolved["datasets"] = datasets
         else:
             resolved[key] = value
-    return resolved, []
+    return resolved
+
+
+def _referenced_split_model_resolved(model: dict | None, model_path: Path | None) -> tuple[dict | None, list[str]]:
+    """Resolve a mapping's semantic_model_ref document when it is a split model document."""
+    if model is None or model_path is None or "dataset_refs" not in model:
+        return model, []
+    resolved, diagnostics = resolve_split_model(model, model_path)
+    return resolved, [f"[Reference] semantic_model_ref: {error.split('] ', 1)[1]}" for error in diagnostics]
+
+
+def _multi_file_routed(data: object, schema: object, yaml_path: Path) -> tuple[object, list[str]]:
+    """Resolve a split model document, or reject a dataset document, under the core schema."""
+    # Multi-file models belong to the core schema; any other schema reads both kinds as they are.
+    if not (isinstance(schema, dict) and schema.get("$id") == CORE_SCHEMA_ID and isinstance(data, dict)):
+        return data, []
+    if "dataset_refs" in data:
+        return resolve_split_model(data, yaml_path)
+    if "dataset" in data:
+        return None, [f"[Reference] {yaml_path} is a dataset document; validate a model document that lists it in dataset_refs"]
+    return data, []
 
 
 @cache
@@ -3006,9 +3035,8 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     errors.extend(diagnostics)
     model, diagnostics, model_path = resolve_document_reference(model_ref, base, "semantic_model_ref")
     errors.extend(diagnostics)
-    if model is not None and model_path is not None and "dataset_refs" in model:
-        model, diagnostics = resolve_split_model(model, model_path)
-        errors.extend(f"[Reference] semantic_model_ref: {error.split('] ', 1)[1]}" for error in diagnostics)
+    model, diagnostics = _referenced_split_model_resolved(model, model_path)
+    errors.extend(diagnostics)
     model, diagnostics = schema_checked_document(
         model, "core-spec/ossie-schema.json", "semantic_model_ref", model_ref.get("iri"), "fields"
     )
@@ -3705,18 +3733,8 @@ def validate_file(
         return False
 
     try:
-        errors = []
-        # Multi-file models belong to the core schema; any other schema reads both kinds as they are.
-        if isinstance(schema, dict) and schema.get("$id") == CORE_SCHEMA_ID and isinstance(data, dict):
-            if "dataset_refs" in data:
-                data, errors = resolve_split_model(data, yaml_path)
-            elif "dataset" in data:
-                data = None
-                errors = [
-                    f"[Reference] {yaml_path} is a dataset document; validate a model document that lists it in dataset_refs"
-                ]
-        if not errors:
-            errors = validate_document(data, schema, yaml_path.parent, vendors)
+        data, errors = _multi_file_routed(data, schema, yaml_path)
+        errors = errors or validate_document(data, schema, yaml_path.parent, vendors)
     except Exception as e:
         # A check that raises on this document is a bug in the validator, not in the
         # model. Report it like any other failure so the remaining files still run,

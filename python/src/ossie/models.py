@@ -21,6 +21,7 @@ import json
 import math
 import os
 import re
+import secrets
 import stat
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -580,7 +581,7 @@ class OssieSemanticModel(OssieDocument):
         """Write the split of this model into `folder` as YAML files.
 
         Every name is checked before anything is written. Raises `FileExistsError` if a
-        target exists, unless `overwrite`, which replaces a symlinked target rather than its target.
+        target exists, unless `overwrite`, which replaces the directory entry, never writing through a link.
         """
         document, datasets, names = self._split(file_name)
         _check_file_names([*names, model_file_name])
@@ -590,12 +591,9 @@ class OssieSemanticModel(OssieDocument):
         existing = [str(target) for target in (*targets, model_path) if os.path.lexists(target)]
         if existing and not overwrite:
             raise FileExistsError(f"refusing to overwrite {', '.join(existing)}")
-        for target in (*targets, model_path):
-            if target.is_symlink():
-                target.unlink()
         for target, dataset in zip(targets, datasets, strict=True):
-            target.write_text(dataset.to_ossie_yaml(), encoding="utf-8")
-        model_path.write_text(document.to_ossie_yaml(), encoding="utf-8")
+            _replace_file(target, dataset.to_ossie_yaml())
+        _replace_file(model_path, document.to_ossie_yaml())
 
     def _split(
         self, file_name: Callable[[OssieDataset], str] | None
@@ -699,6 +697,27 @@ def _check_file_names(names: list[str]) -> None:
     clashes = [name for name in names if folded[name.casefold()] > 1]
     if clashes:
         raise ValueError(f"file names {', '.join(map(repr, clashes))} name one file on a case-insensitive file system")
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write text to a new file beside path, then move it over path's directory entry, keeping a regular file's mode."""
+    try:
+        existing = os.lstat(path).st_mode
+    except FileNotFoundError:
+        existing = 0
+    keep_mode = stat.S_ISREG(existing)
+    mode = stat.S_IMODE(existing) if keep_mode else 0o666
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            if keep_mode and os.chmod in os.supports_fd:
+                os.chmod(file.fileno(), mode)  # restore bits the umask cleared, before any content lands
+            file.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 class _UnreadableFile(Exception):

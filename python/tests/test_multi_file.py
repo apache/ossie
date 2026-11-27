@@ -18,6 +18,7 @@
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -676,6 +677,35 @@ def test_to_ossie_folder_overwrite_replaces_a_symlinked_target_not_its_target(tm
 
     assert outside.read_text(encoding="utf-8") == "keep"
     assert not (folder / existing).is_symlink()
+    assert OssieSemanticModel.from_ossie_path(folder / "m.yaml") == model
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_to_ossie_folder_overwrite_keeps_an_existing_file_mode(tmp_path: Path) -> None:
+    target = tmp_path / "orders.dataset.yaml"
+    target.write_text("keep", encoding="utf-8")
+    target.chmod(0o600)
+
+    _small_model("orders").to_ossie_folder(tmp_path, "m.yaml", overwrite=True)
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_to_ossie_folder_overwrite_leaves_a_hard_link_of_a_target_alone(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("keep", encoding="utf-8")
+    folder = tmp_path / "model"
+    folder.mkdir()
+    try:
+        os.link(outside, folder / "orders.dataset.yaml")
+    except OSError as e:
+        pytest.skip(f"hard links unavailable: {e}")
+    model = _small_model("orders")
+
+    model.to_ossie_folder(folder, "m.yaml", overwrite=True)
+
+    assert outside.read_text(encoding="utf-8") == "keep"
+    assert sorted(p.name for p in folder.iterdir()) == ["m.yaml", "orders.dataset.yaml"]
     assert OssieSemanticModel.from_ossie_path(folder / "m.yaml") == model
 
 
