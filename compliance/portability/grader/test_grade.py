@@ -818,7 +818,7 @@ def _m5_agg_finding(returned_expression, mutate=None):
     for document in (authored, returned):
         if mutate:
             mutate(document)
-    returned["metrics"][0]["expression"]["dialects"][0]["expression"] = returned_expression
+    returned["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = returned_expression
     return {f.name: f for f in grade.grade(authored, returned).findings}["avg_order_value"]
 
 
@@ -853,10 +853,16 @@ def _add_returns_dataset(document):
             "name": "returns",
             "source": "samples.sales.returns",
             "fields": [
-                {"name": "order_count", "expression": {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "n"}]}},
+                {
+                    "name": "order_count",
+                    "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "n"}]},
+                },
             ],
             "metrics": [
-                {"name": "total_amount", "expression": {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(n)"}]}},
+                {
+                    "name": "total_amount",
+                    "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(n)"}]},
+                },
             ],
         }
     )
@@ -887,7 +893,7 @@ def test_an_agg_argument_is_resolved_against_metrics_not_fields():
 
 def _agg_of_a_field(dataset):
     def mutate(document):
-        document["metrics"][0]["expression"]["dialects"][0]["expression"] = f"AGG({dataset}.amount)"
+        document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = f"AGG({dataset}.amount)"
 
     return mutate
 
@@ -929,7 +935,7 @@ def test_an_agg_argument_of_a_renamed_dataset_is_resolved():
     renamed = source.split(".")[-1]
     assert renamed != authored["datasets"][0]["name"]
     returned["datasets"][0]["name"] = renamed
-    returned["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    returned["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         f"AGG({renamed}.total_amount) / NULLIF(AGG({renamed}.order_count), 0)"
     )
     finding = {f.name: f for f in grade.grade(authored, returned).findings}["avg_order_value"]

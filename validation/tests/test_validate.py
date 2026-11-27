@@ -1233,7 +1233,7 @@ def test_rejected_portable_constructs_do_not_emit_secondary_scope_or_drift_diagn
                 "name": "distinct_metric",
                 "expression": {
                     "sql": "SUM(DISTINCT)",
-                    "dialects": [{"dialect": "POSTGRES", "expression": "SUM(DISTINCT customer_id)"}],
+                    "nonportable_dialects": [{"dialect": "POSTGRES", "expression": "SUM(DISTINCT customer_id)"}],
                 },
             },
         ],
