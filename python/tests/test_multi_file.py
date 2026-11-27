@@ -19,6 +19,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -38,7 +39,7 @@ _VERSION = "0.3.0.dev0"
 _FOLDER_RULE = "is not a file name in the model document's folder"
 
 
-def _orders(name: str = "orders") -> dict:
+def _orders(name: str = "orders") -> dict[str, Any]:
     return {
         "name": name,
         "source": "shop.public.orders",
@@ -46,19 +47,19 @@ def _orders(name: str = "orders") -> dict:
     }
 
 
-def _customers() -> dict:
+def _customers() -> dict[str, Any]:
     return {"name": "customers", "source": "shop.public.customers"}
 
 
-def _dataset_document(dataset: dict, version: str = _VERSION) -> dict:
+def _dataset_document(dataset: dict[str, Any], version: str = _VERSION) -> dict[str, Any]:
     return {"version": version, "dataset": dataset}
 
 
-def _ref(name: str = "orders", iri: str = "orders.dataset.yaml") -> dict:
+def _ref(name: str = "orders", iri: str = "orders.dataset.yaml") -> dict[str, Any]:
     return {"name": name, "iri": iri}
 
 
-def _split_model(*refs: dict, **properties) -> dict:
+def _split_model(*refs: dict[str, Any], **properties) -> dict[str, Any]:
     return {"version": _VERSION, "name": "shop", "dataset_refs": list(refs) or [_ref()], **properties}
 
 
@@ -66,14 +67,14 @@ def _yaml(document: object) -> str:
     return document if isinstance(document, str) else yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
 
 
-def _resolve(model: dict, documents: dict | None = None) -> OssieSemanticModel:
+def _resolve(model: dict[str, Any], documents: dict[str, Any] | None = None) -> OssieSemanticModel:
     """Resolve model in memory, documents mapping each iri to the document it loads."""
     documents = {"orders.dataset.yaml": _dataset_document(_orders())} if documents is None else documents
     texts = {iri: _yaml(document) for iri, document in documents.items()}
     return OssieSplitSemanticModel.from_ossie_yaml(_yaml(model)).resolve(texts.__getitem__, model_label="model.yaml")
 
 
-def _write_split(folder: Path, model: dict | None = None, documents: dict | None = None) -> Path:
+def _write_split(folder: Path, model: dict[str, Any] | None = None, documents: dict[str, Any] | None = None) -> Path:
     """Write a model document and its dataset documents, keyed by file name, and return the model's path."""
     documents = {"orders.dataset.yaml": _dataset_document(_orders())} if documents is None else documents
     for name, document in documents.items():
@@ -119,7 +120,7 @@ def test_a_dataset_reference_is_frozen() -> None:
         {"name": "orders", "iri": "orders.dataset.yaml", "version": _VERSION},
     ],
 )
-def test_a_dataset_reference_rejects(data: dict) -> None:
+def test_a_dataset_reference_rejects(data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         OssieDatasetReference.model_validate(data)
 
@@ -143,7 +144,7 @@ def test_a_dataset_document_round_trips() -> None:
         (_dataset_document(_customers() | {"source": None}), "set to null"),
     ],
 )
-def test_a_dataset_document_rejects(data: dict, match: str) -> None:
+def test_a_dataset_document_rejects(data: dict[str, Any], match: str) -> None:
     text = _yaml(data)
 
     with pytest.raises(ValueError, match=match):
@@ -181,7 +182,7 @@ def test_a_model_document_may_hold_inline_datasets() -> None:
         _split_model({"name": "orders"}),
     ],
 )
-def test_a_model_document_rejects(data: dict) -> None:
+def test_a_model_document_rejects(data: dict[str, Any]) -> None:
     text = _yaml(data)
 
     with pytest.raises(ValueError):
@@ -287,10 +288,14 @@ def test_resolve_names_the_model_by_a_default_label() -> None:
 )
 def test_resolve_rejects_an_iri_outside_the_folder_rule_before_load(iri: str) -> None:
     document = OssieSplitSemanticModel.from_ossie_yaml(_yaml(_split_model(_ref(iri=iri))))
-    calls = []
+    calls: list[str] = []
+
+    def load(name: str) -> str:
+        calls.append(name)
+        return ""
 
     with pytest.raises(ValueError, match=re.escape(f"model.yaml: dataset_refs -> 0 iri '{iri}' {_FOLDER_RULE}")):
-        document.resolve(calls.append, model_label="model.yaml")
+        document.resolve(load, model_label="model.yaml")
 
     assert calls == []
 
@@ -360,7 +365,9 @@ def test_resolve_reports_a_references_errors_in_order_schema_version_name() -> N
         (_split_model(_ref(), _ref()), None, ["orders.dataset.yaml"]),
     ],
 )
-def test_resolve_rejects_a_dataset_name_held_twice(model: dict, documents: dict | None, names: list[str]) -> None:
+def test_resolve_rejects_a_dataset_name_held_twice(
+    model: dict[str, Any], documents: dict[str, Any] | None, names: list[str]
+) -> None:
     with pytest.raises(ValueError, match="Duplicate dataset name 'orders'") as error:
         _resolve(model, documents)
 
@@ -522,7 +529,7 @@ def test_resolving_a_split_of_a_resolved_model_gives_it_back() -> None:
     assert _roundtrip(resolved) == resolved
 
 
-def test_resolving_a_split_of_the_document_fixture_gives_it_back(document_data: dict) -> None:
+def test_resolving_a_split_of_the_document_fixture_gives_it_back(document_data: dict[str, Any]) -> None:
     model = OssieSemanticModel.model_validate(document_data)
 
     assert _roundtrip(model) == model
@@ -654,6 +661,22 @@ def test_to_ossie_folder_refuses_an_existing_target_unless_told_to_overwrite(tmp
     model.to_ossie_folder(tmp_path, "m.yaml", overwrite=True)
 
     assert OssieSemanticModel.from_ossie_path(tmp_path / "m.yaml") == model
+
+
+@pytest.mark.parametrize("existing", ["orders.dataset.yaml", "m.yaml"])
+def test_to_ossie_folder_overwrite_replaces_a_symlinked_target_not_its_target(tmp_path: Path, existing: str) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("keep", encoding="utf-8")
+    folder = tmp_path / "model"
+    folder.mkdir()
+    _symlink(folder / existing, "../outside.yaml")
+    model = _small_model("orders")
+
+    model.to_ossie_folder(folder, "m.yaml", overwrite=True)
+
+    assert outside.read_text(encoding="utf-8") == "keep"
+    assert not (folder / existing).is_symlink()
+    assert OssieSemanticModel.from_ossie_path(folder / "m.yaml") == model
 
 
 # ---------------------------------------------------------------------------

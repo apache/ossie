@@ -580,7 +580,7 @@ class OssieSemanticModel(OssieDocument):
         """Write the split of this model into `folder` as YAML files.
 
         Every name is checked before anything is written. Raises `FileExistsError` if a
-        target exists, unless `overwrite`.
+        target exists, unless `overwrite`, which replaces a symlinked target rather than its target.
         """
         document, datasets, names = self._split(file_name)
         _check_file_names([*names, model_file_name])
@@ -590,6 +590,9 @@ class OssieSemanticModel(OssieDocument):
         existing = [str(target) for target in (*targets, model_path) if os.path.lexists(target)]
         if existing and not overwrite:
             raise FileExistsError(f"refusing to overwrite {', '.join(existing)}")
+        for target in (*targets, model_path):
+            if target.is_symlink():
+                target.unlink()
         for target, dataset in zip(targets, datasets, strict=True):
             target.write_text(dataset.to_ossie_yaml(), encoding="utf-8")
         model_path.write_text(document.to_ossie_yaml(), encoding="utf-8")
