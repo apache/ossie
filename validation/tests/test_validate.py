@@ -1041,6 +1041,25 @@ def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    "expression",
+    ["x::int", "?", ":start_date", "@start_date", "ARRAY[1, 2]", "x[1]", "{'a': 1}", "x LIKE 'a!%' ESCAPE '!'", "*", "t.*"],
+)
+def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str) -> None:
+    # Only OSSIE_SQL_2026 is held to the grammar; a dialect entry is free to use
+    # its engine's syntax.
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["COUNT(*)", "COUNT(source.*)", "a * b", "'a::b'", "x -- a::b"])
+def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) -> None:
+    # `*` as a function's argument is valid, and `::` inside a string or a
+    # comment is no cast.
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     ("expression", "detail"),
     [
         ("order_date + INTERVAL '7 days'", "INTERVAL is not part of OSSIE_SQL_2026"),
