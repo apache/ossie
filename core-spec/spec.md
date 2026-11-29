@@ -167,7 +167,7 @@ Logical datasets represent business entities or concepts (fact and dimension tab
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the dataset |
-| `source` | string/object | Yes | Legacy table/view/query string, or a structured file-backed source descriptor |
+| `source` | string/object | Yes | Table/view/query string form, or a structured file-backed source descriptor |
 | `primary_key` | array | No | Dataset fields that uniquely identify rows, each named once |
 | `unique_keys` | array of arrays | No | Array of unique key definitions, each a list of dataset fields naming each field once |
 | `description` | string | No | Human-readable description |
@@ -178,14 +178,18 @@ Logical datasets represent business entities or concepts (fact and dimension tab
 
 ### Source Forms
 
-Existing string sources remain valid and preserve current behavior:
+The string form remains valid and preserves current behavior:
 
 ```yaml
 source: sales.public.orders
 ```
 
-A structured file-backed source uses `kind: file`, a non-empty physical file
-format, and one or more non-empty locations:
+The structured file-backed form uses `kind: file`, a physical file format, and
+one or more file locations. `kind` identifies the source variant. The only
+supported file format is `parquet`; other formats may be added in future
+specification versions. Parquet carries its own schema; other formats such as
+CSV require read options that this form does not express. Iceberg, Delta and
+Hudi are table formats, not file formats, and are not represented by this kind:
 
 ```yaml
 source:
@@ -197,12 +201,38 @@ source:
 ```
 
 `Dataset.name` remains the logical Ossie dataset identity. The structured
-source describes its physical file scan targets. Locations are URI/path
-references and may represent individual files, prefixes, or globs using
-schemes such as `file:`, `s3:`, `gs:`, or HTTPS. Ossie does not imply
-that every consumer can access those locations; a consumer that cannot
-represent a structured file source must reject it explicitly rather than
-silently reinterpret or discard it.
+source describes its physical file scan targets.
+
+- Each location MUST be an absolute hierarchical URI with a scheme and a
+  non-empty file path, for example `file:///data/orders.parquet` or
+  `s3://bucket/orders/*.parquet`. Relative paths, directory prefixes
+  ending in a slash, URI queries, fragments and embedded credentials are
+  not supported. Reserved characters that are not permitted by the location
+  syntax must be percent-encoded when used literally in a file name.
+- The only portable glob operator is `*`, matching zero or more characters
+  within a single path segment. Recursive `**`, brace expansion, character
+  classes and `?` are not supported. Percent-encoded characters are literal,
+  not glob operators (use `%2A` for a literal asterisk). Consumers MUST NOT
+  implicitly expand directory prefixes or recursively discover files.
+- All locations together describe one relation containing the rows of every
+  distinct matched file, with each resolved file URI read once and without
+  deduplicating rows. Row order is not specified. Every location MUST resolve
+  to at least one file; all matched files MUST be Parquet files with the
+  same column names and types. A consumer MUST report an error if a location
+  cannot be resolved as specified or a matched file is not compatible; it MUST
+  NOT silently skip files (including marker files such as `_SUCCESS`).
+- Consumers MUST NOT infer columns from directory paths, including Hive-style
+  partition directories such as `year=2026/month=01/`. Credentials and storage
+  options such as region or endpoint belong to consumer configuration, not
+  the Ossie document.
+
+A file source is not a measure relation. Dataset-scoped metrics on it MUST
+NOT call `AGG` (see [Metric Scoping](#metric-scoping), rule 7).
+
+Ossie does not imply that every consumer can access these locations. A consumer
+that cannot represent a structured file source MUST reject the conversion with
+an error identifying the dataset and source kind, rather than reinterpret or
+discard the source or skip the dataset.
 
 ### Primary Key Examples
 
@@ -530,7 +560,7 @@ A metric may be defined on an individual dataset or at the model level. Both pla
 4. Within a dataset, declared field names and dataset-scoped metric names share one namespace and MUST all be unique across the two.
 5. A model-scoped metric's expression references fields by multi-part name, `dataset.field`, and MAY combine fields from more than one dataset. It cannot reference source columns.
 6. A model-scoped metric MAY evaluate a dataset-scoped metric with `AGG(dataset.metric)`: `AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)`. The argument MUST be a single reference to a dataset-scoped metric, written as `dataset.metric`, and the call MUST NOT have a `FILTER (WHERE ...)` clause. A model-scoped metric MUST NOT refer to a metric in any other way: a bare `orders.total_revenue`, `AGG` of a field, and `AGG` of a model-scoped metric are invalid.
-7. A dataset-scoped metric MAY evaluate a measure of the dataset's `source` with `AGG(source.measure)` if the `source` is a measure relation (see [Measure Relation as a `source`](#measure-relation-as-a-source)): `AGG(source.total_revenue) / COUNT(DISTINCT order_id)`. The argument MUST be a single reference to a measure of the `source`, written as `source.measure`, and the call MUST NOT have a `FILTER (WHERE ...)` clause. A dataset-scoped metric MUST NOT refer to a source measure in any other way, and MUST NOT call `AGG` in any other way: `SUM(source.total_revenue)`, `AGG` of a field, and `AGG` of a metric are invalid. If the `source` is not a measure relation, a dataset-scoped metric MUST NOT call `AGG`.
+7. A dataset-scoped metric MAY evaluate a measure of the dataset's `source` with `AGG(source.measure)` if the `source` is a measure relation (see [Measure Relation as a `source`](#measure-relation-as-a-source)): `AGG(source.total_revenue) / COUNT(DISTINCT order_id)`. The argument MUST be a single reference to a measure of the `source`, written as `source.measure`, and the call MUST NOT have a `FILTER (WHERE ...)` clause. A dataset-scoped metric MUST NOT refer to a source measure in any other way, and MUST NOT call `AGG` in any other way: `SUM(source.total_revenue)`, `AGG` of a field, and `AGG` of a metric are invalid. If the `source` is not a measure relation, a dataset-scoped metric MUST NOT call `AGG`. A structured file source (`kind: file`) is never a measure relation.
 8. A dataset-scoped metric that calls `AGG` is a derived measure ([Relational Query Interface](relational_semantics.md), Section 5.2), and its dataset remains a relation with the metric as a measure column. The `AGG(source.measure)` call composes the source measure into the metric and does not evaluate it where the metric is defined: the source measure is evaluated when a consuming query evaluates the metric, in that query's context. Each measure of the `source` keeps the rows that it aggregates and their row identity (Sections 3.2 and 3.3 of that document), also when the `source` has measures with different row identities. So the metric keeps the no-duplication guarantee of each source measure (Section 8.3 of that document), also when a model-scoped metric evaluates it with `AGG(dataset.metric)`. Its other aggregates, such as `COUNT(DISTINCT order_id)`, aggregate the dataset's rows.
 9. The Ossie document does not declare which source columns are measures, so document validation checks only the form of each `AGG` call. A consumer that generates SQL against the dataset's `source` MUST reject a metric or field that refers to a source measure outside `AGG`, and a metric that calls `AGG` on a column that is not a measure of the `source`, including when the `source` has no measures. It MUST NOT replace `AGG` with an ordinary aggregate, and MAY reject a `source` that it does not support.
 
@@ -959,7 +989,7 @@ including rationale and migration impact for consumers, see the
 
 - **0.3.0.dev0** (Unreleased): In-development next minor release. Schema is mutable; do not depend on this version in production.
   - Replaces `0.2.0.dev0`: there is no 0.2.0 release. Documents that declare `version: 0.2.0.dev0` must declare `0.3.0.dev0`.
-  - `source` may use a structured `kind: file` descriptor with a non-empty physical `format` and one or more non-empty `locations`. Existing non-empty string sources remain valid, and consumers must reject structured source kinds they cannot represent. See [Source Forms](#source-forms).
+  - `source` may use a structured `kind: file` descriptor with `format: parquet` and one or more absolute file URI locations. Existing non-empty string sources remain valid, and consumers must reject structured source kinds they cannot represent. See [Source Forms](#source-forms).
   - Breaking: `custom_extensions` is renamed to `nonportable_extensions`. The old name is not accepted. `data` is an object, not a JSON-encoded string. A date, a timestamp, or a non-finite float under `data` is a schema error. See [Non-portable Extensions](#non-portable-extensions).
   - Breaking: each standalone document contains one model directly at the root; the `semantic_model` array is removed.
   - Breaking: in `OSSIE_SQL_2026`, `ROUND(x, d)` breaks ties half away from zero and `/` is true division (`5 / 2` is `2.5`). Earlier versions did not specify either, and engines differ on both; an engine with another default must evaluate an equivalent expression. See [Numeric Semantics](expression_language.md#numeric-semantics).

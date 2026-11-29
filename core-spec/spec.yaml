@@ -101,7 +101,7 @@ datasets:
   - name: string
 
     # Required: Dataset source. Existing table/view/query strings remain valid.
-    # Legacy form:
+    # String form:
     # source: database_name.schema_name.table_name
     #
     # Structured file-backed form:
@@ -110,8 +110,10 @@ datasets:
     #   format: parquet
     #   locations:
     #     - s3://bucket/path/*.parquet
-    # Locations may be individual files, prefixes, or globs using URI/path
-    # schemes such as file:, s3:, gs:, or HTTPS.
+    # Only parquet is supported. Locations are absolute file URIs or
+    # single-segment * globs, not directory prefixes. All matched files
+    # form one relation with matching column names and types.
+    # See spec.md, Source Forms, for the full interpretation rules.
     source: string | FileSource
 
     # Optional: Dataset fields that uniquely identify rows

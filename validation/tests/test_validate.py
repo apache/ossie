@@ -174,6 +174,11 @@ def test_schema_accepts_structured_file_source(core_schema: dict) -> None:
 @pytest.mark.parametrize(
     "source",
     [
+        {"kind": "file", "format": "csv", "locations": ["s3://bucket/events.csv"]},
+        {"kind": "file", "format": "iceberg", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "delta", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "hudi", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "PARQUET", "locations": ["s3://bucket/events.parquet"]},
         {"kind": "file", "format": "parquet", "locations": []},
         {"kind": "file", "format": "", "locations": ["s3://bucket/events.parquet"]},
         {"kind": "file", "format": "parquet", "locations": [""]},
@@ -191,6 +196,47 @@ def test_schema_rejects_invalid_structured_file_source(core_schema: dict, source
 
     assert errors
     assert all(error.startswith("[Schema]") for error in errors)
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "events.parquet",
+        "/tmp/events.parquet",
+        "s3:events.parquet",
+        "s3:///events.parquet",
+        "s3://bucket",
+        "s3://bucket/orders/",
+        "s3://bucket/orders/**/*.parquet",
+        "s3://bucket/orders/{a,b}.parquet",
+        "s3://bucket/orders/[ab].parquet",
+        "s3://bucket/orders/part?.parquet",
+        "https://example.test/events.parquet?token=example",
+        "https://user:password@example.test/events.parquet",
+        "https://example.test/events.parquet#fragment",
+        "s3://bucket/orders/part 1.parquet",
+        "s3://bucket/orders/part%zz.parquet",
+        "s3://bucket/orders/part.parquet\n",
+    ],
+)
+def test_schema_rejects_invalid_file_location(core_schema: dict, location: str) -> None:
+    source = {"kind": "file", "format": "parquet", "locations": [location]}
+    assert _VALIDATE.validate_schema(_document([{"name": "events", "source": source}], []), core_schema)
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "file:///tmp/orders.parquet",
+        "s3://bucket/orders/year=*/part-*.parquet",
+        "gs://bucket/orders/part%20one.parquet",
+        "https://example.test:443/orders/part%2A.parquet",
+        "https://[::1]/orders/part.parquet",
+    ],
+)
+def test_schema_accepts_portable_file_location(core_schema: dict, location: str) -> None:
+    source = {"kind": "file", "format": "parquet", "locations": [location]}
+    assert _VALIDATE.validate_schema(_document([{"name": "events", "source": source}], []), core_schema) == []
 
 
 @pytest.fixture

@@ -200,7 +200,7 @@
       "additionalProperties": false
     },
     "Source": {
-      "description": "A non-empty legacy source string or a structured file-backed source. Structured source objects are identified by kind; consumers reject kinds they do not support.",
+      "description": "A non-empty source string or a structured file-backed source. Structured source objects are identified by kind; consumers reject kinds they do not support.",
       "type": ["string", "object"],
       "if": {
         "type": "string"
@@ -237,17 +237,17 @@
         },
         "format": {
           "type": "string",
-          "minLength": 1,
-          "description": "Physical file format such as parquet"
+          "enum": ["parquet"],
+          "description": "Physical file format"
         },
         "locations": {
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^(?:[Ff][Ii][Ll][Ee]://|[A-Za-z][A-Za-z0-9+.-]*://(?:[A-Za-z0-9._~-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?)/(?!.*\\*\\*)(?:[A-Za-z0-9._~!$&'()+,;=:@*/-]|%[0-9A-Fa-f]{2})*(?:[A-Za-z0-9._~!$&'()+,;=:@*-]|%[0-9A-Fa-f]{2})$(?![\\s\\S])"
           },
-          "description": "One or more file, prefix, or glob locations"
+          "description": "One or more absolute file URIs or URI path globs using single-segment * wildcards"
         }
       },
       "required": ["kind", "format", "locations"],

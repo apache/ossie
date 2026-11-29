@@ -566,7 +566,7 @@ def test_identifier_min_length_matches_core_schema() -> None:
                 checked += 1
 
     # Guards against the loop silently checking nothing if the schema moves.
-    assert checked == 14
+    assert checked == 13
 
 
 def test_unique_key_definitions_may_not_be_empty() -> None:
@@ -671,7 +671,7 @@ def test_empty_identifiers_are_rejected(build, label: str) -> None:
         build()
 
 
-def test_legacy_dataset_source_remains_a_string() -> None:
+def test_string_dataset_source_remains_a_string() -> None:
     dataset = OssieDataset(name="orders", source="db.s.orders")
 
     assert dataset.source == "db.s.orders"
@@ -713,7 +713,13 @@ def test_file_source_definition_matches_core_schema() -> None:
     assert source_schema["then"] == {"minLength": 1}
     assert source_schema["else"]["properties"]["kind"]["enum"] == ["file"]
     assert source_schema["else"]["then"] == {"$ref": "#/$defs/FileSource"}
-    assert schema["$defs"]["FileSource"]["required"] == [
+    file_schema = schema["$defs"]["FileSource"]
+    assert file_schema["properties"]["format"]["enum"] == ["parquet"]
+    assert (
+        file_schema["properties"]["locations"]["items"]["pattern"]
+        == (OssieFileSource.model_json_schema()["properties"]["locations"]["items"]["pattern"])
+    )
+    assert file_schema["required"] == [
         "kind",
         "format",
         "locations",
@@ -723,6 +729,11 @@ def test_file_source_definition_matches_core_schema() -> None:
 @pytest.mark.parametrize(
     "source",
     [
+        {"kind": "file", "format": "csv", "locations": ["s3://bucket/events.csv"]},
+        {"kind": "file", "format": "iceberg", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "delta", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "hudi", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "PARQUET", "locations": ["s3://bucket/events.parquet"]},
         {"kind": "file", "format": "parquet", "locations": []},
         {"kind": "file", "format": "", "locations": ["s3://bucket/events.parquet"]},
         {"kind": "file", "format": "parquet", "locations": [""]},
@@ -738,6 +749,47 @@ def test_file_source_definition_matches_core_schema() -> None:
 def test_invalid_file_dataset_source_is_rejected(source: dict) -> None:
     with pytest.raises(ValidationError):
         OssieDataset.model_validate({"name": "events", "source": source})
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "events.parquet",
+        "/tmp/events.parquet",
+        "s3:events.parquet",
+        "s3:///events.parquet",
+        "s3://bucket",
+        "s3://bucket/orders/",
+        "s3://bucket/orders/**/*.parquet",
+        "s3://bucket/orders/{a,b}.parquet",
+        "s3://bucket/orders/[ab].parquet",
+        "s3://bucket/orders/part?.parquet",
+        "https://example.test/events.parquet?token=example",
+        "https://user:password@example.test/events.parquet",
+        "https://example.test/events.parquet#fragment",
+        "s3://bucket/orders/part 1.parquet",
+        "s3://bucket/orders/part%zz.parquet",
+        "s3://bucket/orders/part.parquet\n",
+    ],
+)
+def test_invalid_file_location_is_rejected(location: str) -> None:
+    with pytest.raises(ValidationError):
+        OssieFileSource(kind="file", format="parquet", locations=[location])
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "file:///tmp/orders.parquet",
+        "s3://bucket/orders/year=*/part-*.parquet",
+        "gs://bucket/orders/part%20one.parquet",
+        "https://example.test:443/orders/part%2A.parquet",
+        "https://[::1]/orders/part.parquet",
+    ],
+)
+def test_portable_file_location_is_accepted(location: str) -> None:
+    source = OssieFileSource(kind="file", format="parquet", locations=[location])
+    assert source.locations == [location]
 
 
 def _expression() -> OssieExpression:
