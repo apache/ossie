@@ -371,7 +371,7 @@ def _binds_column(scope: Scope, column: exp.Column) -> bool:
             if column.table.lower() == name.lower():
                 return True
         elif isinstance(source, Scope):
-            names = source.outer_columns + source.expression.named_selects[len(source.outer_columns):]
+            names = source.outer_columns + source.expression.named_selects[len(source.outer_columns) :]
             if column.name.lower() in {name.lower() for name in names}:
                 return True
     return False
@@ -440,7 +440,7 @@ def _relation_columns(
         if output is None or "*" in output.columns:
             return None
         names = output.columns
-    names = aliases + names[len(aliases):]
+    names = aliases + names[len(aliases) :]
     return {name.lower() for name in names}
 
 

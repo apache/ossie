@@ -68,27 +68,20 @@ def test_join_without_measures_executes(catalog, connection):
     [
         "SELECT e.ename, d.dname FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno WHERE e.sal > 2900 ORDER BY e.ename",
-        "SELECT dname, COUNT(*) FROM scott_model.emp "
-        "JOIN scott_model.dept USING (deptno) GROUP BY dname",
-        "SELECT e.ename, e.sal + 10 FROM scott_model.emp e "
-        "LEFT JOIN scott_model.dept d ON e.deptno = d.deptno",
+        "SELECT dname, COUNT(*) FROM scott_model.emp JOIN scott_model.dept USING (deptno) GROUP BY dname",
+        "SELECT e.ename, e.sal + 10 FROM scott_model.emp e LEFT JOIN scott_model.dept d ON e.deptno = d.deptno",
         "WITH staff AS (SELECT e.ename FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno) SELECT COUNT(*) FROM staff",
-        "SELECT t.ename FROM (SELECT e.ename FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno) t",
-        "SELECT e.sal AS emp_count FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY emp_count",
-        "SELECT e.sal AS emp_count FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY EMP_COUNT",
+        "SELECT t.ename FROM (SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) t",
+        "SELECT e.sal AS emp_count FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY emp_count",
+        "SELECT e.sal AS emp_count FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY EMP_COUNT",
         "SELECT e.deptno, COUNT(*) AS emp_count FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno HAVING emp_count > 3",
         "SELECT d.* FROM scott_model.emp e JOIN scott.dept d ON e.deptno = d.deptno",
-        "SELECT DISTINCT e.deptno, d.dname FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno",
+        "SELECT DISTINCT e.deptno, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
         "WHERE EXISTS (SELECT 1 FROM scott_model.bonus b WHERE b.ename = e.ename)",
-        "SELECT 'sum_sal', e.ename FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno",
+        "SELECT 'sum_sal', e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
     ],
 )
 def test_field_only_joins_match_plain_sql(query, catalog, connection):
@@ -106,10 +99,7 @@ def test_measure_evaluation_in_scalar_subquery_is_independent(catalog, connectio
         "SELECT e.ename, (SELECT AGG(dept_count) FROM scott_model.dept) AS n "
         "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno"
     )
-    reference = (
-        "SELECT e.ename, (SELECT COUNT(*) FROM scott.dept) AS n "
-        "FROM scott.emp e JOIN scott.dept d ON e.deptno = d.deptno"
-    )
+    reference = "SELECT e.ename, (SELECT COUNT(*) FROM scott.dept) AS n FROM scott.emp e JOIN scott.dept d ON e.deptno = d.deptno"
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
 
@@ -141,10 +131,7 @@ def test_subquery_local_field_does_not_use_outer_measure(subquery, catalog, conn
     ],
 )
 def test_correlated_measure_in_subquery_stays_unsupported(subquery, catalog):
-    query = (
-        f"SELECT e.ename, ({subquery}) FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno"
-    )
+    query = f"SELECT e.ename, ({subquery}) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno"
     with pytest.raises(ValueError, match="does not support measures through a join"):
         expand(query, catalog)
 
@@ -158,23 +145,17 @@ def test_correlated_measure_in_subquery_stays_unsupported(subquery, catalog):
         "SELECT e.sum_sal + 1 FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT * FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.* FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
-        "SELECT AGG(sum_sal) FROM (SELECT e.sum_sal FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno) t",
-        "SELECT AGG(sum_sal) FROM (SELECT * FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno) t",
+        "SELECT AGG(sum_sal) FROM (SELECT e.sum_sal FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) t",
+        "SELECT AGG(sum_sal) FROM (SELECT * FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) t",
         "WITH staff AS (SELECT e.sum_sal FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno) SELECT AGG(sum_sal) FROM staff",
-        "SELECT e.ename FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno WHERE e.sum_sal > 0",
+        "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno WHERE e.sum_sal > 0",
         "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.sum_sal = d.deptno",
-        "SELECT e.ename FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY e.sum_sal",
-        "SELECT e.ename, (SELECT e.sum_sal) FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno",
+        "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY e.sum_sal",
+        "SELECT e.ename, (SELECT e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.deptno FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno HAVING sum_sal > 0",
-        "SELECT e.ename FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno QUALIFY sum_sal > 0",
+        "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno QUALIFY sum_sal > 0",
     ],
 )
 def test_join_using_unevaluated_measures_stays_unsupported(query, catalog):
@@ -188,8 +169,7 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
         "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY d.dname ORDER BY d.dname"
     )
     reference = (
-        "SELECT d.dname, SUM(e.sal) FROM scott.emp e "
-        "JOIN scott.dept d ON e.deptno = d.deptno GROUP BY d.dname ORDER BY d.dname"
+        "SELECT d.dname, SUM(e.sal) FROM scott.emp e JOIN scott.dept d ON e.deptno = d.deptno GROUP BY d.dname ORDER BY d.dname"
     )
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
@@ -222,15 +202,11 @@ def test_single_relation_queries_keep_their_results(query, reference, catalog, c
 def test_field_only_join_keeps_query_source_inside_derived_table(catalog, connection):
     model = catalog.models["scott_model"]
     datasets = [
-        dataset.model_copy(update={"source": "SELECT * FROM scott.emp WHERE sal > 2900"})
-        if dataset.name == "emp" else dataset
+        dataset.model_copy(update={"source": "SELECT * FROM scott.emp WHERE sal > 2900"}) if dataset.name == "emp" else dataset
         for dataset in model.datasets
     ]
     catalog.models["scott_model"] = model.model_copy(update={"datasets": datasets})
-    query = (
-        "SELECT e.ename, d.dname FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY e.ename"
-    )
+    query = "SELECT e.ename, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY e.ename"
     reference = (
         "SELECT e.ename, d.dname FROM (SELECT * FROM scott.emp WHERE sal > 2900) e "
         "JOIN scott.dept d ON e.deptno = d.deptno ORDER BY e.ename"
@@ -309,8 +285,7 @@ def test_implicit_field_join_keys_use_model_columns(join, implicit_join_catalog,
         "WITH b AS (SELECT 1 AS k) SELECT a.k FROM m.a a NATURAL JOIN b",
         "WITH b(k) AS (SELECT 1 AS other) SELECT a.k FROM m.a a NATURAL JOIN b",
         "SELECT a.k FROM m.a a NATURAL JOIN (SELECT 1 AS other) b",
-        "SELECT a.k FROM (SELECT 1 AS k, 10 AS m) a JOIN (SELECT 1 AS k, 10 AS m) b USING (m) "
-        "JOIN m.a c ON a.k = c.k",
+        "SELECT a.k FROM (SELECT 1 AS k, 10 AS m) a JOIN (SELECT 1 AS k, 10 AS m) b USING (m) JOIN m.a c ON a.k = c.k",
         "SELECT AGG(a.m) FROM m.a a NATURAL JOIN m.c c",
     ],
 )
@@ -328,8 +303,7 @@ def test_natural_join_with_unknown_source_columns_is_rejected(implicit_join_cata
 def test_natural_join_of_measure_free_inputs_uses_model_fields(join, measure_input, implicit_join_catalog, connection):
     model = implicit_join_catalog.models["m"]
     datasets = [
-        dataset.model_copy(update={"metrics": []}) if dataset.name in ("a", "b") else dataset
-        for dataset in model.datasets
+        dataset.model_copy(update={"metrics": []}) if dataset.name in ("a", "b") else dataset for dataset in model.datasets
     ]
     implicit_join_catalog.models["m"] = model.model_copy(update={"datasets": datasets})
     query = f"SELECT a.k, b.k FROM m.a a {join} m.b b"
@@ -347,8 +321,7 @@ def test_natural_join_of_measure_free_inputs_uses_model_fields(join, measure_inp
         "SELECT b.k FROM (SELECT m AS total FROM m.a) t NATURAL JOIN (SELECT 2 AS k) b",
         "WITH t AS (SELECT m AS total FROM m.a) SELECT b.k FROM t NATURAL JOIN (SELECT 2 AS k) b",
         "SELECT b.k FROM (SELECT m FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
-        "SELECT b.k FROM (SELECT m FROM m.a UNION ALL SELECT m FROM m.b) t "
-        "NATURAL JOIN (SELECT 2 AS k) b ORDER BY b.k",
+        "SELECT b.k FROM (SELECT m FROM m.a UNION ALL SELECT m FROM m.b) t NATURAL JOIN (SELECT 2 AS k) b ORDER BY b.k",
     ],
 )
 def test_natural_join_does_not_use_measure_backing_columns(query, implicit_join_catalog, connection):
@@ -360,8 +333,7 @@ def test_natural_join_does_not_use_measure_backing_columns(query, implicit_join_
     "query",
     [
         "SELECT b.k FROM (SELECT m FROM m.a) t NATURAL JOIN (SELECT 2 AS m, 2 AS k) b",
-        "WITH t AS (SELECT m AS total FROM m.a) SELECT b.k FROM t "
-        "NATURAL JOIN (SELECT 2 AS total, 2 AS k) b",
+        "WITH t AS (SELECT m AS total FROM m.a) SELECT b.k FROM t NATURAL JOIN (SELECT 2 AS total, 2 AS k) b",
     ],
 )
 def test_natural_join_still_rejects_logical_measure_keys(query, implicit_join_catalog):
