@@ -352,12 +352,12 @@ Ossie standardizes structural and logical semantics well, but there is limited s
 **Roadmap Deliverables:**
 
 - [Extended Metadata Proposal for Ossie](https://github.com/apache/ossie/issues/100) — optional, backward-compatible metadata fields (e.g., `measurement`, `display_format`, `semantic_type`, `default_aggregation`, `desired_direction`, `default_sort`, `semantic_mappings`)
-- Richer application-specific extension points beyond `custom_extensions`
+- Richer application-specific extension points beyond `nonportable_extensions`
 - Sample value annotations for documentation and AI grounding
 
 **Key Discussions:**
 
-- [Expand custom_extensions to be more suitable for application-specific metadata](https://github.com/apache/ossie/discussions/30)
+- [Expand custom_extensions to be more suitable for application-specific metadata](https://github.com/apache/ossie/discussions/30) (discussion title; the field is now `nonportable_extensions`)
 - [Sample values](https://github.com/apache/ossie/discussions/7)
 - [Governance metadata hooks](https://github.com/apache/ossie/discussions/13) *(also informs strategic governance work)*
 - [Optional "positive direction" on metrics](https://github.com/apache/ossie/discussions/41)
@@ -388,7 +388,7 @@ New adopters and tool authors need clearer documentation, real-world samples, an
 
 - [Core Specification (spec.md)](core-spec/spec.md) — the current Ossie spec document
 - [TPC-DS Example Model](examples/tpcds_semantic_model.yaml) — reference semantic model using the TPC-DS benchmark
-- [Converter Guide (converters/README.md)](converters/README.md) — hub-and-spoke converter architecture and authoring guide
+- [Converter Guide (apache/ossie-converters)](https://github.com/apache/ossie-converters/blob/main/README.md) — hub-and-spoke converter architecture and authoring guide
 
 ---
 
@@ -430,13 +430,9 @@ Broad ecosystem adoption depends on practical tools that let teams validate thei
 
 - [JSON Schema (ossie-schema.json)](core-spec/ossie-schema.json) — schema for structural validation
 - [Validation Script (validate.py)](validation/validate.py) — validates Ossie YAML against JSON Schema, unique names, references, and SQL syntax
-- [Snowflake Converter](converters/snowflake/) — Ossie → Snowflake Cortex Analyst YAML converter
-- [GoodData Converter](converters/gooddata/) — bidirectional Ossie ↔ GoodData LDM converter
-- [Salesforce Converter](converters/salesforce/) — Ossie ↔ Salesforce converter
-- [Apache Polaris Converter](converters/polaris/) — Ossie → Apache Polaris converter
-- [OrionBelt Converter](converters/orionbelt/) — bidirectional Ossie ↔ OrionBelt OBML converter
+- [Reference converters (apache/ossie-converters)](https://github.com/apache/ossie-converters) — Ossie ↔ vendor converters
 
 **Related Issues:**
 
 - [Issue #121 — Create converter/common module (for Java binding)](https://github.com/apache/ossie/issues/121)
-- [Issue #111 — Follow up on Ossie ai_context and custom_extensions mapping in Snowflake YAML](https://github.com/apache/ossie/issues/111)
+- [Issue #111 — Follow up on Ossie ai_context and custom_extensions mapping in Snowflake YAML](https://github.com/apache/ossie/issues/111) (issue title; the field is now `nonportable_extensions`)

@@ -16,45 +16,22 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Structured Dataset Source Examples
-
-version: 0.2.0.dev0
-semantic_model:
-  - name: structured_source_example
-    datasets:
-      - name: file_events
-        source:
-          kind: file
-          format: parquet
-          locations:
-            - s3://analytics-data/events/*.parquet
-        fields:
-          - name: event_id
-            expression:
-              dialects:
-                - dialect: ANSI_SQL
-                  expression: event_id
-
-      - name: catalog_orders
-        source:
-          kind: HIVE_CATALOG
-          format: table
-          identifier: analytics.sales.orders
-        fields:
-          - name: order_id
-            expression:
-              dialects:
-                - dialect: ANSI_SQL
-                  expression: order_id
-
-      - name: recent_orders
-        source:
-          kind: SNOWFLAKE_CATALOG
-          format: SQL_QUERY
-          query: SELECT * FROM analytics.sales.orders WHERE order_total > 10
-        fields:
-          - name: order_total
-            expression:
-              dialects:
-                - dialect: ANSI_SQL
-                  expression: order_total
+version: "0.3.0.dev0"
+name: structured_source_example
+description: Example semantic model backed directly by Parquet files
+datasets:
+  - name: file_events
+    description: Events stored as Parquet objects
+    source:
+      kind: file
+      format: parquet
+      locations:
+        - s3://analytics-data/events/2026-01/*.parquet
+        - s3://analytics-data/events/2026-02/*.parquet
+    primary_key: [event_id]
+    fields:
+      - name: event_id
+        description: Unique event identifier
+        expression:
+          sql: event_id
+        datatype: String

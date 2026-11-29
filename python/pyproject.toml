@@ -19,9 +19,14 @@
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
 [project]
 name = "apache-ossie"
-version = "0.2.0.dev0"
+version = "0.3.0.dev0"
 description = "Python types for the Apache Ossie semantic model specification"
 authors = [{ name = "Apache Software Foundation", email = "dev@ossie.apache.org" }]
 requires-python = ">=3.11"
@@ -45,3 +50,6 @@ packages = ["src/ossie"]
 
 [tool.uv]
 required-version = ">=0.9.0"
+default-groups = [
+    "dev"
+]

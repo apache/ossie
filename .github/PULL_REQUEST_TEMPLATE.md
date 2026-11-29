@@ -29,16 +29,16 @@
 
 ### Specification
 - [ ] Spec changes are included in `core-spec/` and follow the existing structure
-- [ ] Spec changes have been discussed on the mailing list or in a linked issue
+- [ ] Spec changes have a `[DISCUSS]` thread on `dev@` with a stated end date, and reach lazy consensus (or pass a `[VOTE]`) before merge
 - [ ] Breaking changes to the spec are clearly called out in the summary
+- [ ] For a material spec change, `docs/spec_changes.md` records rationale, compatibility and migration impact, or the PR explains why no entry is needed
 
 ### Ontology
 - [ ] Ontology changes in `ontology/` are consistent with spec changes
 - [ ] New or modified terms are defined and documented
 
 ### Converters
-- [ ] Converter logic in `converters/` is updated to reflect spec or ontology changes
-- [ ] New converters include tests under the converter's test directory
+- [ ] Spec or ontology changes that affect converters have a matching issue or PR in [apache/ossie-converters](https://github.com/apache/ossie-converters)
 
 ### Validation
 - [ ] Validation rules in `validation/` are updated if the spec changed
@@ -50,7 +50,7 @@
 - [ ] `CONTRIBUTING.md` is updated if the contribution process changed
 
 ### Examples
-- [ ] `examples/` are added or updated for any new spec constructs or converter support
+- [ ] `examples/` are added or updated for any new spec constructs
 
 ### Tests
 - [ ] All existing tests pass (`pytest` / CI green)
@@ -58,4 +58,5 @@
 
 ### Compliance
 - [ ] ASF license headers are present on all new source files
-- [ ] No third-party dependencies are added without PMC/IPMC approval
+- [ ] New third-party dependencies follow [Third-Party Dependencies](https://github.com/apache/ossie/blob/main/CONTRIBUTING.md#third-party-dependencies)
+- [ ] If third-party source code is vendored/copied (not just declared as a dependency), `NOTICE` and/or `LICENSE` have been updated per [ASF policy](https://infra.apache.org/licensing-howto.html)

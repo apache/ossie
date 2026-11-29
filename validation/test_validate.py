@@ -3,7 +3,7 @@
 # dependencies = [
 #     "jsonschema>=4.26.0",
 #     "pyyaml>=6.0.3",
-#     "sqlglot>=30.12.0",
+#     "sqlglot>=30.29.0",
 # ]
 # ///
 
@@ -23,6 +23,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,15 @@ from collections.abc import Hashable
 from pathlib import Path
 
 import yaml
+
 from validate import UniqueKeyLoader
+
+# chmod(0o000) makes a file unreadable only under POSIX permissions, and not
+# for root, which bypasses them. Elsewhere (notably Windows) chmod only toggles
+# the read-only flag and the file stays readable.
+_MODE_BLOCKS_READS = hasattr(os, "geteuid") and os.geteuid() != 0
+
+_MINIMAL_MODEL = "version: 0.3.0.dev0\nname: sales\ndatasets:\n  - name: orders\n    source: analytics.orders\n"
 
 
 class UniqueKeyLoaderTest(unittest.TestCase):
@@ -47,7 +56,7 @@ class UniqueKeyLoaderTest(unittest.TestCase):
 
     def test_rejects_duplicate_top_level_key(self):
         self.assert_duplicate_key(
-            "version: 0.1.0\nversion: 0.2.0.dev0\n",
+            "version: 0.1.0\nversion: 0.3.0.dev0\n",
             "version",
         )
 
@@ -89,36 +98,61 @@ class UniqueKeyLoaderTest(unittest.TestCase):
 
     def test_rejects_explicit_duplicate_after_merge(self):
         self.assert_duplicate_key(
-            "dataset:\n"
-            "  <<: &defaults\n"
-            "    source: staging.orders\n"
-            "  source: warehouse.orders\n"
-            "  source: production.orders\n",
+            "dataset:\n  <<: &defaults\n    source: staging.orders\n  source: warehouse.orders\n  source: production.orders\n",
             "source",
         )
 
-    def test_rejects_repeated_merge_key(self):
-        self.assert_duplicate_key(
-            "dataset:\n  <<: &first\n    source: staging.orders\n  <<: &second\n    name: orders\n",
-            "<<",
+    def test_allows_repeated_merge_keys(self):
+        content = (
+            "first: &first {source: staging.orders, name: orders}\n"
+            "second: &second {source: production.orders}\n"
+            "dataset: &dataset {<<: *first, <<: *second}\n"
+            "reused: *dataset\n"
         )
+        loaded = self.load(content)
+
+        self.assertEqual(loaded, yaml.safe_load(content))
+        self.assertEqual(loaded["dataset"], {"name": "orders", "source": "production.orders"})
+        self.assertIs(loaded["dataset"], loaded["reused"])
+
+    def test_preserves_merge_precedence(self):
+        for mapping, expected in (
+            ("{<<: {source: first}, <<: {source: second}}", "second"),
+            ("{<<: [{source: first}, {source: second}]}", "first"),
+            ("{source: local, <<: {source: first}, <<: {source: second}}", "local"),
+            ("{<<: {source: first}, source: local, <<: {source: second}}", "local"),
+            ("{<<: {source: first}, <<: {source: second}, source: local}", "local"),
+        ):
+            with self.subTest(mapping=mapping):
+                self.assertEqual(self.load(mapping), {"source": expected})
+
+    def test_rejects_explicit_duplicates_with_repeated_merges(self):
+        for content in (
+            "{<<: {source: a, source: b}, <<: {source: last}}",
+            "{<<: {source: first}, <<: {source: a, source: b}}",
+            "{source: first, <<: {}, <<: {}, source: last}",
+            "{<<: [{source: a, source: b}], <<: {source: last}}",
+        ):
+            with self.subTest(content=content):
+                self.assert_duplicate_key(content, "source")
+
+    def test_rejects_duplicate_literal_merge_keys(self):
+        self.assert_duplicate_key('{<<: {}, "<<": first, !!str <<: last}', "<<")
+
+    def test_preserves_value_keys(self):
+        self.assertEqual(self.load("{<<: {=: first}, =: second}"), {"=": "second"})
+        self.assert_duplicate_key('{=: first, "=": second}', "=")
 
     def test_allows_same_key_in_separate_mappings(self):
         loaded = self.load(
-            "datasets:\n"
-            "  - name: orders\n"
-            "    source: analytics.orders\n"
-            "  - name: customers\n"
-            "    source: analytics.customers\n"
+            "datasets:\n  - name: orders\n    source: analytics.orders\n  - name: customers\n    source: analytics.customers\n"
         )
 
         self.assertEqual(loaded["datasets"][0]["name"], "orders")
         self.assertEqual(loaded["datasets"][1]["name"], "customers")
 
     def test_allows_aliases(self):
-        loaded = self.load(
-            "primary: &source analytics.orders\nbackup: *source\n"
-        )
+        loaded = self.load("primary: &source analytics.orders\nbackup: *source\n")
 
         self.assertEqual(loaded["primary"], "analytics.orders")
         self.assertEqual(loaded["backup"], "analytics.orders")
@@ -131,9 +165,7 @@ class UniqueKeyLoaderTest(unittest.TestCase):
         self.assertEqual(loaded["dataset"]["source"], "production.orders")
 
     def test_distinguishes_merge_key_from_quoted_literal(self):
-        loaded = self.load(
-            'defaults: &defaults\n  source: staging.orders\ndataset:\n  <<: *defaults\n  "<<": literal\n'
-        )
+        loaded = self.load('defaults: &defaults\n  source: staging.orders\ndataset:\n  <<: *defaults\n  "<<": literal\n')
 
         self.assertEqual(loaded["dataset"]["source"], "staging.orders")
         self.assertEqual(loaded["dataset"]["<<"], "literal")
@@ -163,11 +195,7 @@ class UniqueKeyLoaderTest(unittest.TestCase):
 
     def test_rejects_duplicate_inside_anchored_merge_source(self):
         self.assert_duplicate_key(
-            "defaults: &defaults\n"
-            "  source: staging.orders\n"
-            "  source: production.orders\n"
-            "dataset:\n"
-            "  <<: *defaults\n",
+            "defaults: &defaults\n  source: staging.orders\n  source: production.orders\ndataset:\n  <<: *defaults\n",
             "source",
         )
 
@@ -268,9 +296,7 @@ class UniqueKeyLoaderTest(unittest.TestCase):
             )
 
     def test_allows_valid_multi_document_input(self):
-        loaded = list(
-            yaml.load_all("name: sales\n---\nname: finance\n", Loader=UniqueKeyLoader)
-        )
+        loaded = list(yaml.load_all("name: sales\n---\nname: finance\n", Loader=UniqueKeyLoader))
 
         self.assertEqual([document["name"] for document in loaded], ["sales", "finance"])
 
@@ -305,33 +331,385 @@ class ValidatorIntegrationTest(unittest.TestCase):
                 text=True,
             )
 
+    def test_invalid_document_roots_report_schema_errors(self):
+        for content in ("", "null\n", "[]\n", "42\n"):
+            with self.subTest(content=content):
+                result = self.run_validator(content)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Validation FAILED", result.stdout)
+                self.assertIn("[Schema]", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_wrapped_models_report_schema_errors(self):
+        model = {"name": "sales", "datasets": [{"name": "orders", "source": "orders"}]}
+        for wrapped in (model, [], [model], [model, model], None):
+            with self.subTest(semantic_model=wrapped):
+                content = yaml.safe_dump({"version": "0.3.0.dev0", "semantic_model": wrapped})
+                result = self.run_validator(content)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Validation FAILED", result.stdout)
+                self.assertIn("[Schema]", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_malformed_datasets_report_schema_errors(self):
+        for datasets in (None, {}, "orders", [None]):
+            with self.subTest(datasets=datasets):
+                content = yaml.safe_dump({"version": "0.3.0.dev0", "name": "sales", "datasets": datasets})
+                result = self.run_validator(content)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Validation FAILED", result.stdout)
+                self.assertIn("[Schema]", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_duplicate_key_exits_nonzero(self):
         result = self.run_validator(
-            "version: 0.2.0.dev0\n"
-            "semantic_model:\n"
-            "  - name: sales\n"
-            "    name: finance\n"
-            "    datasets:\n"
-            "      - name: orders\n"
-            "        source: analytics.orders\n"
+            "version: 0.3.0.dev0\nname: sales\nname: finance\ndatasets:\n  - name: orders\n    source: analytics.orders\n"
         )
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("Error: Invalid YAML", result.stdout)
         self.assertIn("found duplicate key 'name'", result.stdout)
 
+    def test_repeated_merge_keys_pass_validation(self):
+        result = self.run_validator(
+            "version: 0.3.0.dev0\nname: sales\ndatasets:\n"
+            "  - <<: {name: orders, source: staging.orders}\n"
+            "    <<: {source: production.orders}\n"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Validation PASSED", result.stdout)
+
+    def test_duplicate_in_repeated_merge_source_exits_nonzero(self):
+        result = self.run_validator(
+            "version: 0.3.0.dev0\nname: sales\ndatasets:\n"
+            "  - <<: {name: orders, source: staging.orders}\n"
+            "    <<: {source: first, source: second}\n"
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("found duplicate key 'source'", result.stdout)
+        self.assertIn("model.yaml", result.stdout)
+
+    def run_validator_args(self, *args) -> subprocess.CompletedProcess[str]:
+        """Run validate.py with arbitrary arguments, for bad-path cases."""
+        return subprocess.run(
+            [sys.executable, Path(__file__).with_name("validate.py"), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_directory_as_input_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = self.run_validator_args(temp_dir)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Error: Could not read", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    @unittest.skipUnless(
+        _MODE_BLOCKS_READS,
+        "chmod(0o000) only blocks reads for a non-root POSIX user",
+    )
+    def test_unreadable_input_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / "model.yaml"
+            model_path.write_text("version: 0.3.0.dev0\n")
+            model_path.chmod(0o000)
+            result = self.run_validator_args(model_path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Error: Could not read", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_directory_as_schema_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / "model.yaml"
+            model_path.write_text(_MINIMAL_MODEL)
+            result = self.run_validator_args(model_path, "--schema", temp_dir)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Error: Could not read schema", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_schema_that_is_not_json_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / "model.yaml"
+            model_path.write_text(_MINIMAL_MODEL)
+            schema_path = Path(temp_dir) / "schema.json"
+            schema_path.write_text("not json {{{\n")
+            result = self.run_validator_args(model_path, "--schema", schema_path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Error: Invalid JSON in schema", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    @unittest.skipUnless(
+        _MODE_BLOCKS_READS,
+        "chmod(0o000) only blocks reads for a non-root POSIX user",
+    )
+    def test_unreadable_schema_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / "model.yaml"
+            model_path.write_text(_MINIMAL_MODEL)
+            schema_path = Path(temp_dir) / "schema.json"
+            schema_path.write_text("{}")
+            schema_path.chmod(0o000)
+            result = self.run_validator_args(model_path, "--schema", schema_path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Error: Could not read schema", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_binary_input_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / "model.yaml"
+            model_path.write_bytes(b"\xff\xfe\x00binary")
+            result = self.run_validator_args(model_path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not valid UTF-8 text", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_binary_schema_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / "model.yaml"
+            model_path.write_text(_MINIMAL_MODEL)
+            schema_path = Path(temp_dir) / "schema.json"
+            schema_path.write_bytes(b"\xff\xfe\x00binary")
+            result = self.run_validator_args(model_path, "--schema", schema_path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not valid UTF-8 text", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_missing_input_is_still_reported_as_not_found(self):
+        """The existing guard keeps its own message, rather than the read error."""
+        result = self.run_validator_args("no-such-file.yaml")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Error: File not found", result.stdout)
+
     def test_valid_model_still_passes(self):
         result = self.run_validator(
-            "version: 0.2.0.dev0\n"
-            "semantic_model:\n"
-            "  - name: sales\n"
-            "    datasets:\n"
-            "      - name: orders\n"
-            "        source: analytics.orders\n"
+            "version: 0.3.0.dev0\nname: sales\ndatasets:\n  - name: orders\n    source: analytics.orders\n"
         )
 
         self.assertEqual(result.returncode, 0)
         self.assertIn("Validation PASSED", result.stdout)
+
+    def test_relationship_column_counts_are_checked_in_flat_documents(self):
+        cases = (
+            (["customer_id"], ["id"], 0),
+            (["customer_id", "region_id"], ["id"], 1),
+            (["customer_id"], ["id", "region_id"], 1),
+        )
+        for from_columns, to_columns, expected_code in cases:
+            with self.subTest(from_columns=from_columns, to_columns=to_columns):
+                document = {
+                    "version": "0.3.0.dev0",
+                    "name": "sales",
+                    "datasets": [
+                        {
+                            "name": "orders",
+                            "source": "analytics.orders",
+                            "fields": [
+                                {
+                                    "name": "customer_id",
+                                    "expression": {
+                                        "dialects": [
+                                            {
+                                                "dialect": "ANSI_SQL",
+                                                "expression": "customer_id",
+                                            }
+                                        ]
+                                    },
+                                },
+                                {
+                                    "name": "region_id",
+                                    "expression": {
+                                        "dialects": [
+                                            {
+                                                "dialect": "ANSI_SQL",
+                                                "expression": "region_id",
+                                            }
+                                        ]
+                                    },
+                                },
+                            ],
+                        },
+                        {
+                            "name": "customers",
+                            "source": "analytics.customers",
+                            "primary_key": ["id"],
+                            "fields": [
+                                {
+                                    "name": "id",
+                                    "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]},
+                                },
+                                {
+                                    "name": "region_id",
+                                    "expression": {
+                                        "dialects": [
+                                            {
+                                                "dialect": "ANSI_SQL",
+                                                "expression": "region_id",
+                                            }
+                                        ]
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                    "relationships": [
+                        {
+                            "name": "orders_to_customers",
+                            "from": "orders",
+                            "to": "customers",
+                            "from_columns": from_columns,
+                            "to_columns": to_columns,
+                        }
+                    ],
+                }
+                result = self.run_validator(yaml.safe_dump(document))
+
+                self.assertEqual(result.returncode, expected_code)
+                self.assertNotIn("Traceback", result.stderr)
+                if expected_code:
+                    self.assertIn("Validation FAILED", result.stdout)
+                    self.assertIn("[Arity]", result.stdout)
+                    self.assertIn("must have the same number of columns", result.stdout)
+                else:
+                    self.assertIn("Validation PASSED", result.stdout)
+
+    def test_root_dialects_and_vendors_are_rejected(self):
+        # Dialects and vendors belong under expression.dialects and nonportable_extensions,
+        # not alongside the model properties at the document root.
+        result = self.run_validator(
+            "version: 0.3.0.dev0\n"
+            "dialects: [ANSI_SQL]\n"
+            "vendors: [DBT]\n"
+            "name: sales\n"
+            "datasets:\n"
+            "  - name: orders\n"
+            "    source: analytics.orders\n"
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("'dialects', 'vendors' were unexpected", result.stdout)
+
+    def test_deeply_nested_yaml_fails_cleanly(self):
+        # Deeply nested flow collections exhaust the recursion limit during
+        # composition, surfacing as RecursionError rather than YAMLError. The
+        # validator must exit with a diagnostic, never a raw traceback.
+        result = self.run_validator("[" * 3000 + "]" * 3000 + "\n")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("too deeply nested", result.stdout)
+
+    def test_empty_relationship_endpoint_is_rejected_by_schema(self):
+        # An empty relationship endpoint ("") is invalid data; the schema
+        # (minLength: 1) rejects it end-to-end before semantic checks run,
+        # rather than the model silently passing.
+        result = self.run_validator(
+            "version: 0.3.0.dev0\n"
+            "name: sales\n"
+            "datasets:\n"
+            "  - name: orders\n"
+            "    source: analytics.orders\n"
+            "relationships:\n"
+            "  - name: orders_to_missing\n"
+            "    from: orders\n"
+            "    to: ''\n"
+            "    from_columns: [customer_id]\n"
+            "    to_columns: [id]\n"
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("Validation FAILED", result.stdout)
+        self.assertIn("[Schema] relationships -> 0 -> to: '' should be non-empty", result.stdout)
+
+    def test_yaml_diagnostics_name_the_file_and_show_the_line(self):
+        # A parser mark is only actionable if it names the model: a str source
+        # is otherwise reported as "<unicode string>". Parsing a str also gets
+        # the offending line quoted under the mark, which a stream source does
+        # not record, so assert the caret wherever PyYAML produces one.
+        cases = (
+            ("name: x\n  bad: [\n", "mapping values are not allowed here", True),
+            (
+                "version: 0.3.0.dev0\nname: sales\nname: finance\n",
+                "found duplicate key 'name'",
+                True,
+            ),
+            # Raised while the loader is constructed, before it can be named,
+            # and carrying a position rather than a mark with a snippet.
+            ("version: 0.3.0.dev0\nname: sa\x00les\n", "special characters are not allowed", False),
+        )
+        for content, detail, has_snippet in cases:
+            with self.subTest(detail=detail):
+                result = self.run_validator(content)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Error: Invalid YAML", result.stdout)
+                self.assertIn(detail, result.stdout)
+                self.assertIn('in "', result.stdout)
+                self.assertIn("model.yaml", result.stdout)
+                self.assertNotIn("<unicode string>", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                if has_snippet:
+                    self.assertIn("^", result.stdout)
+
+    def test_schema_that_is_not_an_object_is_reported(self):
+        """A schema may be an object or a boolean; any other JSON value is rejected."""
+        for schema_text in ("[]", '"a string"', "3", "null", "[{}]"):
+            with self.subTest(schema=schema_text):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    model_path = Path(temp_dir) / "model.yaml"
+                    model_path.write_text(_MINIMAL_MODEL)
+                    schema_path = Path(temp_dir) / "schema.json"
+                    schema_path.write_text(schema_text)
+                    result = self.run_validator_args(model_path, "--schema", schema_path)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Error: Invalid schema", result.stdout)
+                self.assertIn("is not of type 'object', 'boolean'", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_schema_with_a_malformed_keyword_is_reported(self):
+        """`required` taking a string used to make the validator demand its characters."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / "model.yaml"
+            model_path.write_text(_MINIMAL_MODEL)
+            schema_path = Path(temp_dir) / "schema.json"
+            schema_path.write_text('{"type": "object", "required": "name"}')
+            result = self.run_validator_args(model_path, "--schema", schema_path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Error: Invalid schema", result.stdout)
+        self.assertIn("required", result.stdout)
+        self.assertNotIn("'a' is a required property", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_boolean_schemas_are_still_accepted(self):
+        """`true` and `false` are legal schemas, so the new check must let them through."""
+        for schema_text, expected_code in (("true", 0), ("false", 1)):
+            with self.subTest(schema=schema_text):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    model_path = Path(temp_dir) / "model.yaml"
+                    model_path.write_text(_MINIMAL_MODEL)
+                    schema_path = Path(temp_dir) / "schema.json"
+                    schema_path.write_text(schema_text)
+                    result = self.run_validator_args(model_path, "--schema", schema_path)
+
+                self.assertEqual(result.returncode, expected_code)
+                self.assertNotIn("Error: Invalid schema", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":
