@@ -415,7 +415,6 @@ def _expression_with_first_token_quoted(sql: str, dialect: object) -> object | N
 
 
 # Concepts every ontology includes implicitly (ontology.md, "Built-in concepts")
-BUILT_IN_CONCEPTS = {"Any", "Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String"}
 BUILT_IN_CONCEPT_KINDS = {
     "Any": "EntityType",
     "Boolean": "ValueType",
@@ -426,9 +425,8 @@ BUILT_IN_CONCEPT_KINDS = {
     "Integer": "ValueType",
     "String": "ValueType",
 }
-BUILT_IN_VALUE_TYPES = frozenset(
-    name for name, kind in BUILT_IN_CONCEPT_KINDS.items() if kind == "ValueType"
-)
+BUILT_IN_CONCEPTS = set(BUILT_IN_CONCEPT_KINDS)
+BUILT_IN_VALUE_TYPES = frozenset(name for name, kind in BUILT_IN_CONCEPT_KINDS.items() if kind == "ValueType")
 
 
 class ValidationWarning(str):
@@ -2704,17 +2702,19 @@ def validate_ontology(data: dict) -> list[str]:
             pending.extend(supertypes.get(current, []))
         return names
 
-    def reaches_built_in_value_type(concept: str) -> bool:
-        pending, seen = list(supertypes.get(concept, [])), {concept}
-        while pending:
-            current = pending.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            if current in BUILT_IN_VALUE_TYPES:
-                return True
-            pending.extend(supertypes.get(current, []))
-        return False
+    subtypes: dict[str, list[str]] = {}
+    for concept_name, parents in supertypes.items():
+        for parent in parents:
+            subtypes.setdefault(parent, []).append(concept_name)
+
+    reaches_built_in_vt = set(BUILT_IN_VALUE_TYPES)
+    pending = list(BUILT_IN_VALUE_TYPES)
+    while pending:
+        current = pending.pop()
+        for child in subtypes.get(current, ()):
+            if child not in reaches_built_in_vt:
+                reaches_built_in_vt.add(child)
+                pending.append(child)
 
     for component in components:
         concept = component.get("concept", "<unnamed>")
@@ -2740,7 +2740,7 @@ def validate_ontology(data: dict) -> list[str]:
                     f"[Reference] Value type '{concept}' cannot extend entity type '{supertype}'"
                 )
 
-        if concept_kind == "ValueType" and isinstance(concept, str) and not reaches_built_in_value_type(concept):
+        if concept_kind == "ValueType" and isinstance(concept, str) and concept not in reaches_built_in_vt:
             errors.append(
                 f"[Reference] Value type '{concept}' does not extend a built-in value type"
             )
