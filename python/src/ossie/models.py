@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterator
 from enum import Enum
 from typing import Annotated, Any, Literal, Self
@@ -372,13 +373,34 @@ def _distinct(names: list[str]) -> list[str]:
     return names
 
 
+# Keep this pattern aligned with FileSource.locations.items in the core schema.
+_FILE_LOCATION_PATTERN = re.compile(
+    r"^(?:[Ff][Ii][Ll][Ee]://|[A-Za-z][A-Za-z0-9+.-]*://(?:[A-Za-z0-9._~-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?)/"
+    r"(?!.*\*\*)(?:[A-Za-z0-9._~!$&'()+,;=:@*/-]|%[0-9A-Fa-f]{2})*"
+    r"(?:[A-Za-z0-9._~!$&'()+,;=:@*-]|%[0-9A-Fa-f]{2})$(?![\s\S])"
+)
+
+
+class OssieFileSource(BaseModel):
+    """Structured descriptor for a file-backed dataset source."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["file"]
+    format: Literal["parquet"]
+    locations: list[Annotated[str, Field(pattern=_FILE_LOCATION_PATTERN)]] = Field(..., min_length=1)
+
+
+OssieSource = Annotated[str, Field(min_length=1)] | OssieFileSource
+
+
 class OssieDataset(BaseModel):
     """Logical dataset representing a business entity (fact or dimension table)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(..., min_length=1)
-    source: str = Field(..., min_length=1)
+    source: OssieSource
     # The schema gives both `minItems: 1`, as it does the relationship column arrays.
     # An empty key names nothing, and `Field` mirrors minItems as `min_length` here.
     # Each key is also `uniqueItems`: one that names a field twice declares fewer

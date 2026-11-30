@@ -100,9 +100,21 @@ datasets:
   # Required: Unique identifier for the logical dataset
   - name: string
 
-    # Required: Reference to the underlying physical table/view or query
-    # Format should be either database_name.schema_name.table_name or query
-    source: string
+    # Required: Dataset source. Existing table/view/query strings remain valid.
+    # String form:
+    # source: database_name.schema_name.table_name
+    #
+    # Structured file-backed form:
+    # source:
+    #   kind: file
+    #   format: parquet
+    #   locations:
+    #     - s3://bucket/path/*.parquet
+    # Only parquet is supported. Locations are absolute file URIs or
+    # single-segment * globs, not directory prefixes. All matched files
+    # form one relation with matching column names and types.
+    # See spec.md, Source Forms, for the full interpretation rules.
+    source: string | FileSource
 
     # Optional: Dataset fields that uniquely identify rows
     # These are fields declared in the dataset, not columns of its source

@@ -52,7 +52,7 @@ The Ossie core specification (current version: **0.3.0.dev0**, latest released: 
 | Construct | Description |
 |-----------|-------------|
 | **Semantic Model** | The top-level container representing a complete semantic model, including datasets, relationships, and metrics. |
-| **Datasets** | Logical datasets representing business entities (fact and dimension tables), with fields, primary keys, and unique keys. |
+| **Datasets** | Logical datasets representing business entities, with fields and keys. A dataset source can be a table/view/query string or a structured file-backed descriptor. |
 | **Fields** | Row-level attributes for grouping, filtering, and metric expressions. Fields support multiple SQL dialects for cross-platform compatibility. |
 | **Relationships** | Foreign key connections between datasets, supporting both simple and composite keys. |
 | **Metrics** | Quantitative measures (sums, averages, ratios, etc.). A model-scoped metric's expression may combine fields from several datasets; a dataset-scoped metric is defined on one dataset's relation: it aggregates the dataset's rows, or derives from measures of the dataset's `source`. |
@@ -61,7 +61,7 @@ The Ossie core specification (current version: **0.3.0.dev0**, latest released: 
 
 An expression carries a primary, portable form in `OSSIE_SQL_2026` and may also carry vendor-specific variants. The `dialect` label is a free-form string, so expressions can be tailored to any platform while maintaining a common model structure.
 
-For the full specification, see [core-spec/spec.md](../core-spec/spec.md). For validation tooling, see [validation/validate.py](../validation/validate.py). For a complete example, see the [TPC-DS semantic model](../examples/tpcds_semantic_model.yaml).
+For the full specification, see [core-spec/spec.md](../core-spec/spec.md). For validation tooling, see [validation/validate.py](../validation/validate.py). See the [structured file-source example](../examples/structured_source_semantic_model.yaml) and the [TPC-DS semantic model](../examples/tpcds_semantic_model.yaml).
 
 ### Documentation map
 

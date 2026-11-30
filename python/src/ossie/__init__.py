@@ -36,6 +36,7 @@ from ossie.models import (
     OssieDocument,
     OssieExpression,
     OssieField,
+    OssieFileSource,
     OssieLinkMapping,
     OssieMetric,
     OssieMultiplicity,
@@ -48,6 +49,7 @@ from ossie.models import (
     OssieRelationship,
     OssieRole,
     OssieSemanticModel,
+    OssieSource,
     OssieVendor,
     OssieVersion,
 )
@@ -67,6 +69,7 @@ __all__ = [
     "OssieDocument",
     "OssieExpression",
     "OssieField",
+    "OssieFileSource",
     "OssieLinkMapping",
     "OssieMetric",
     "OssieMultiplicity",
@@ -78,6 +81,7 @@ __all__ = [
     "OssieRelationship",
     "OssieRole",
     "OssieSemanticModel",
+    "OssieSource",
     "OssieVendor",
     "OssieVersion",
 ]

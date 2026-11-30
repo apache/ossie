@@ -528,13 +528,17 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> None:
 def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.Expression:
     """Return the table or derived table named by ``dataset.source``.
 
-    ``source`` is a table, a view, or a query (core-spec/spec.md,
+    A string ``source`` is a table, a view, or a query (core-spec/spec.md,
     Dataset schema). A query is wrapped as a derived table and always
     given an alias, so references still use the dataset's name.
     Parentheses with nothing after them are dropped first; any other
     query, such as ``(...) LIMIT 3``, is wrapped whole, so its LIMIT
     and ORDER BY stay inside the derived table.
     """
+    if not isinstance(dataset.source, str):
+        kind = getattr(dataset.source, "kind", type(dataset.source).__name__)
+        raise ValueError(f"dataset {dataset.name}: structured source kind {kind!r} is not supported by OST expansion")
+
     tree = parse_error = None
     try:
         tree = sqlglot.parse_one(dataset.source, read=Sql)

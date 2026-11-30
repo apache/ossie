@@ -115,6 +115,30 @@ def test_distinct_allows_fields_and_evaluated_measures():
     assert "SUM(sal)" in expand("select distinct agg(sum_sal) from m.staff", staff_catalog())
 
 
+def test_file_source_is_rejected_explicitly() -> None:
+    catalog = Catalog()
+    catalog.add_model(
+        "q",
+        """
+version: 0.3.0.dev0
+name: q
+datasets:
+  - name: events
+    source:
+      kind: file
+      format: parquet
+      locations:
+        - s3://analytics/events/*.parquet
+""",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"dataset events: structured source kind 'file' is not supported by OST expansion",
+    ):
+        expand("select * from q.events", catalog)
+
+
 def _query_source_catalog(source: str) -> Catalog:
     catalog = Catalog()
     catalog.add_model(

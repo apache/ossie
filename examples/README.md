@@ -27,6 +27,7 @@ Semantic models are standalone documents. `version` and the model properties are
 
 - [`minimal.yaml`](minimal.yaml) and [`minimal.json`](minimal.json) contain the same small semantic model in YAML and JSON. The model has one dataset, one field, one primary key, and one model-scoped metric.
 - [`tpcds_semantic_model.yaml`](tpcds_semantic_model.yaml) is a complete semantic model for TPC-DS.
+- [`structured_source_semantic_model.yaml`](structured_source_semantic_model.yaml) shows a dataset backed directly by Parquet files using a structured `source`.
 - [`renamed_fields.yaml`](renamed_fields.yaml) shows a field whose semantic name differs from its source column name. Keys, relationships, and metric expressions use the field name.
 
 ## Ontology and mappings
