@@ -1593,11 +1593,11 @@ def test_validate_file_resolves_mapping_references_from_the_file_location(offlin
 
 
 def _split_sales_model(tmp_path) -> dict:
-    """Write the orders dataset of _sales_model() as a dataset document and return the model that lists it."""
+    """Write the orders dataset of _sales_model() as a dataset document and return the model that references it."""
     model = _sales_model()
-    dataset = model.pop("datasets")[0]
+    dataset = model["datasets"][0]
     (tmp_path / "orders.dataset.yaml").write_text(yaml.safe_dump({"version": "0.3.0.dev0", "dataset": dataset}))
-    model["dataset_refs"] = [{"name": "orders", "iri": "orders.dataset.yaml"}]
+    model["datasets"][0] = {"name": "orders", "iri": "orders.dataset.yaml"}
     return model
 
 
@@ -1626,7 +1626,7 @@ def test_mapping_reports_a_split_models_resolution_error_against_semantic_model_
     errors = _cross_check(tmp_path, mapping_schema, mapping)
 
     assert errors == [
-        f"[Reference] semantic_model_ref: {tmp_path / 'sales.semantic_model.yaml'}: dataset_refs -> 0 "
+        f"[Reference] semantic_model_ref: {tmp_path / 'sales.semantic_model.yaml'}: datasets -> 0 "
         "iri 'orders.dataset.yaml' does not resolve: no such file in the model document's folder"
     ]
 

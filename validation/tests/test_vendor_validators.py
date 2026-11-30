@@ -611,11 +611,10 @@ def test_cli_hands_over_the_entries_of_a_split_models_dataset_documents(
     seen = []
     _register(monkeypatch, ACME=lambda payload, site: seen.append((site, payload["at"])))
     model = _model()
-    model["dataset_refs"] = []
-    for dataset in model.pop("datasets"):
+    for index, dataset in enumerate(model["datasets"]):
         name = f"{dataset['name']}.dataset.yaml"
         (tmp_path / name).write_text(yaml.safe_dump({"version": "0.3.0.dev0", "dataset": dataset}), encoding="utf-8")
-        model["dataset_refs"].append({"name": dataset["name"], "iri": name})
+        model["datasets"][index] = {"name": dataset["name"], "iri": name}
 
     code, output = _run_main(monkeypatch, capsys, "--vendor", "ACME", str(_write(tmp_path, model)))
 

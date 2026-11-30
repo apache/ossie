@@ -60,8 +60,14 @@ def _ref(name: str = "orders", iri: str = "orders.dataset.yaml") -> dict[str, An
     return {"name": name, "iri": iri}
 
 
-def _split_model(*refs: dict[str, Any], **properties) -> dict[str, Any]:
-    return {"version": _VERSION, "name": "shop", "dataset_refs": list(refs) or [_ref()], **properties}
+def _split_model(*entries: dict[str, Any], **properties) -> dict[str, Any]:
+    return {"version": _VERSION, "name": "shop", "datasets": list(entries) or [_ref()], **properties}
+
+
+def _references(document: OssieSplitSemanticModel) -> list[OssieDatasetReference]:
+    references = [entry for entry in document.datasets if isinstance(entry, OssieDatasetReference)]
+    assert len(references) == len(document.datasets)
+    return references
 
 
 def _yaml(document: object) -> str:
@@ -157,8 +163,7 @@ def test_a_model_document_round_trips() -> None:
 
     document = OssieSplitSemanticModel.from_ossie_yaml(text)
 
-    assert document.datasets is None
-    assert document.dataset_refs == [
+    assert document.datasets == [
         OssieDatasetReference(name="orders", iri="orders.dataset.yaml"),
         OssieDatasetReference(name="customers", iri="customers.dataset.yaml"),
     ]
@@ -166,21 +171,31 @@ def test_a_model_document_round_trips() -> None:
 
 
 def test_a_model_document_may_hold_inline_datasets() -> None:
-    document = OssieSplitSemanticModel.from_ossie_yaml(_yaml(_split_model(datasets=[_customers()])))
+    text = _yaml(_split_model(_customers(), _ref(), _orders("payments")))
 
-    assert [d.name for d in document.datasets or []] == ["customers"]
+    document = OssieSplitSemanticModel.from_ossie_yaml(text)
+
+    assert [type(entry) for entry in document.datasets] == [OssieDataset, OssieDatasetReference, OssieDataset]
+    assert yaml.safe_load(document.to_ossie_yaml()) == yaml.safe_load(text)
+
+
+def test_a_model_document_without_a_reference_is_valid() -> None:
+    document = OssieSplitSemanticModel.from_ossie_yaml(_yaml(_split_model(_customers())))
+
+    assert document.datasets == [OssieDataset.model_validate(_customers())]
 
 
 @pytest.mark.parametrize(
     "data",
     [
-        {"version": _VERSION, "name": "shop", "datasets": [_customers()]},
-        {"version": _VERSION, "dataset_refs": [_ref()]},
-        _split_model(dataset_refs=[]),
-        _split_model(datasets=[]),
+        {"version": _VERSION, "datasets": [_ref()]},
+        {"version": _VERSION, "name": "shop"},
+        {"version": _VERSION, "name": "shop", "datasets": []},
+        _split_model(dataset_refs=[_ref()]),
         _split_model(owner="finance"),
         _split_model(dataset=_customers()),
         _split_model({"name": "orders"}),
+        _split_model(dict(_ref(), source="shop.public.orders")),
     ],
 )
 def test_a_model_document_rejects(data: dict[str, Any]) -> None:
@@ -190,8 +205,8 @@ def test_a_model_document_rejects(data: dict[str, Any]) -> None:
         OssieSplitSemanticModel.from_ossie_yaml(text)
 
 
-def test_a_semantic_model_still_rejects_dataset_refs() -> None:
-    data = {"version": _VERSION, "name": "shop", "datasets": [_customers()], "dataset_refs": [_ref()]}
+def test_a_semantic_model_rejects_a_reference_entry() -> None:
+    data = {"version": _VERSION, "name": "shop", "datasets": [_ref()]}
 
     text = _yaml(data)
 
@@ -204,8 +219,8 @@ def test_a_semantic_model_still_rejects_dataset_refs() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_puts_referenced_datasets_after_the_inline_ones_in_reference_order() -> None:
-    model = _split_model(_ref(), _ref("payments", "payments.dataset.yaml"), datasets=[_customers()], description="d")
+def test_resolve_replaces_each_reference_in_place() -> None:
+    model = _split_model(_ref(), _customers(), _ref("payments", "payments.dataset.yaml"), description="d")
     documents = {
         "orders.dataset.yaml": _dataset_document(_orders()),
         "payments.dataset.yaml": _dataset_document(_orders("payments")),
@@ -214,7 +229,7 @@ def test_resolve_puts_referenced_datasets_after_the_inline_ones_in_reference_ord
     resolved = _resolve(model, documents)
 
     assert resolved == OssieSemanticModel.model_validate(
-        {"name": "shop", "description": "d", "datasets": [_customers(), _orders(), _orders("payments")]}
+        {"name": "shop", "description": "d", "datasets": [_orders(), _customers(), _orders("payments")]}
     )
 
 
@@ -255,7 +270,7 @@ def test_resolve_names_the_model_by_a_default_label() -> None:
 
     text = _yaml(_dataset_document(_orders("order_lines")))
 
-    with pytest.raises(ValueError, match=re.escape("<model document>: dataset_refs -> 0 names 'orders'")):
+    with pytest.raises(ValueError, match=re.escape("<model document>: datasets -> 0 names 'orders'")):
         document.resolve(lambda iri: text)
 
 
@@ -295,7 +310,7 @@ def test_resolve_rejects_an_iri_outside_the_folder_rule_before_load(iri: str) ->
         calls.append(name)
         return ""
 
-    with pytest.raises(ValueError, match=re.escape(f"model.yaml: dataset_refs -> 0 iri '{iri}' {_FOLDER_RULE}")):
+    with pytest.raises(ValueError, match=re.escape(f"model.yaml: datasets -> 0 iri '{iri}' {_FOLDER_RULE}")):
         document.resolve(load, model_label="model.yaml")
 
     assert calls == []
@@ -315,7 +330,7 @@ def test_resolve_rejects_an_iri_outside_the_folder_rule_before_load(iri: str) ->
         ),
         (
             _dataset_document(_orders("order_lines")),
-            "model.yaml: dataset_refs -> 0 names 'orders' but iri 'orders.dataset.yaml' declares dataset 'order_lines'",
+            "model.yaml: datasets -> 0 names 'orders' but iri 'orders.dataset.yaml' declares dataset 'order_lines'",
         ),
     ],
 )
@@ -355,25 +370,39 @@ def test_resolve_reports_a_references_errors_in_order_schema_version_name() -> N
 
 
 @pytest.mark.parametrize(
-    ("model", "documents", "names"),
+    ("model", "documents"),
     [
         (
             _split_model(_ref(iri="a.dataset.yaml"), _ref(iri="b.dataset.yaml")),
             {"a.dataset.yaml": _dataset_document(_orders()), "b.dataset.yaml": _dataset_document(_orders())},
-            ["a.dataset.yaml", "b.dataset.yaml"],
         ),
-        (_split_model(datasets=[_orders()]), None, ["model.yaml", "orders.dataset.yaml"]),
-        (_split_model(_ref(), _ref()), None, ["orders.dataset.yaml"]),
+        (_split_model(_orders(), _ref()), None),
+        (_split_model(_ref(), _ref()), None),
     ],
 )
-def test_resolve_rejects_a_dataset_name_held_twice(
-    model: dict[str, Any], documents: dict[str, Any] | None, names: list[str]
-) -> None:
-    with pytest.raises(ValueError, match="Duplicate dataset name 'orders'") as error:
-        _resolve(model, documents)
+def test_resolve_leaves_duplicate_dataset_names_to_the_validator(model: dict[str, Any], documents: dict[str, Any] | None) -> None:
+    resolved = _resolve(model, documents)
 
-    # Every document holding the name, each once.
-    assert all(str(error.value).count(name) == 1 for name in names)
+    assert [d.name for d in resolved.datasets] == ["orders", "orders"]
+
+
+def test_resolve_uses_a_dataset_document_under_its_own_name_only() -> None:
+    model = _split_model(_ref("sold_date", "date_dim.dataset.yaml"), _ref("returned_date", "date_dim.dataset.yaml"))
+
+    with pytest.raises(ValueError) as error:
+        _resolve(model, {"date_dim.dataset.yaml": _dataset_document(_orders("date_dim"))})
+
+    message = str(error.value)
+    declared = "but iri 'date_dim.dataset.yaml' declares dataset 'date_dim'"
+    assert f"model.yaml: datasets -> 0 names 'sold_date' {declared}" in message
+    assert f"model.yaml: datasets -> 1 names 'returned_date' {declared}" in message
+
+
+def test_resolve_counts_inline_entries_in_a_references_index() -> None:
+    model = _split_model(_customers(), _ref(iri="missing.dataset.yaml"))
+
+    with pytest.raises(ValueError, match=re.escape("model.yaml: datasets -> 1 iri 'missing.dataset.yaml' could not be loaded")):
+        _resolve(model, {})
 
 
 def test_resolve_reports_every_reference_error_at_once() -> None:
@@ -407,6 +436,18 @@ def test_from_ossie_path_reads_a_plain_document() -> None:
     assert OssieSemanticModel.from_ossie_path(path) == OssieSemanticModel.from_ossie_yaml(path.read_text())
 
 
+def test_from_ossie_path_reads_a_model_without_references_as_ordinary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_resolution(*args: object, **kwargs: object) -> None:
+        pytest.fail("A model with no reference entry must not be resolved")
+
+    monkeypatch.setattr(OssieSplitSemanticModel, "resolve", no_resolution)
+    path = _write_split(tmp_path, _split_model(_orders(), _customers()), {})
+
+    assert OssieSemanticModel.from_ossie_path(path) == OssieSemanticModel.model_validate(
+        {"name": "shop", "datasets": [_orders(), _customers()]}
+    )
+
+
 @pytest.mark.parametrize(
     ("iri", "file_name"),
     [
@@ -424,11 +465,17 @@ def test_from_ossie_path_resolves_a_split_model_from_its_folder(tmp_path: Path, 
     assert OssieSemanticModel.from_ossie_path(path).datasets == [OssieDataset.model_validate(_orders())]
 
 
+def test_from_ossie_path_resolves_a_reference_after_an_inline_dataset(tmp_path: Path) -> None:
+    path = _write_split(tmp_path, _split_model(_customers(), _ref()))
+
+    assert [d.name for d in OssieSemanticModel.from_ossie_path(path).datasets] == ["customers", "orders"]
+
+
 @pytest.mark.parametrize("iri", ["missing.dataset.yaml", "Orders.dataset.yaml"])
 def test_from_ossie_path_matches_directory_entries_exactly(tmp_path: Path, iri: str) -> None:
     path = _write_split(tmp_path, _split_model(_ref(iri=iri)))
 
-    with pytest.raises(ValueError, match=re.escape(f"{path}: dataset_refs -> 0 iri '{iri}' does not resolve: no such file")):
+    with pytest.raises(ValueError, match=re.escape(f"{path}: datasets -> 0 iri '{iri}' does not resolve: no such file")):
         OssieSemanticModel.from_ossie_path(path)
 
 
@@ -484,7 +531,7 @@ def test_from_ossie_path_rejects_an_entry_that_is_not_a_readable_file_in_the_fol
     path = _write_split(folder, _split_model(_ref(iri="link.dataset.yaml")), {})
     expected = arrange(folder)
 
-    with pytest.raises(ValueError, match=re.escape(f"{path}: dataset_refs -> 0 iri 'link.dataset.yaml' {expected}")):
+    with pytest.raises(ValueError, match=re.escape(f"{path}: datasets -> 0 iri 'link.dataset.yaml' {expected}")):
         OssieSemanticModel.from_ossie_path(path)
 
 
@@ -500,7 +547,7 @@ def _small_model(*names: str, **properties: object) -> OssieSemanticModel:
 
 def _roundtrip(model: OssieSemanticModel) -> OssieSemanticModel:
     document, datasets = model.split()
-    texts = {ref.iri: d.to_ossie_yaml() for ref, d in zip(document.dataset_refs, datasets, strict=True)}
+    texts = {ref.iri: d.to_ossie_yaml() for ref, d in zip(_references(document), datasets, strict=True)}
     return OssieSplitSemanticModel.from_ossie_yaml(document.to_ossie_yaml()).resolve(texts.__getitem__)
 
 
@@ -525,7 +572,7 @@ def test_resolving_a_split_gives_back_the_model(model: OssieSemanticModel) -> No
 
 
 def test_resolving_a_split_of_a_resolved_model_gives_it_back() -> None:
-    resolved = _resolve(_split_model(datasets=[_customers()]))
+    resolved = _resolve(_split_model(_customers(), _ref()))
 
     assert _roundtrip(resolved) == resolved
 
@@ -551,7 +598,7 @@ def test_split_moves_every_dataset_into_its_own_document() -> None:
         {
             "name": "small",
             "description": "d",
-            "dataset_refs": [_ref(), _ref("customers", "customers.dataset.yaml")],
+            "datasets": [_ref(), _ref("customers", "customers.dataset.yaml")],
             "metrics": [{"name": "n", "expression": {"sql": "1"}}],
         }
     )
@@ -561,7 +608,7 @@ def test_split_moves_every_dataset_into_its_own_document() -> None:
 def test_split_names_files_after_their_datasets() -> None:
     document, _ = _small_model("orders", "order lines", "café").split()
 
-    assert [r.iri for r in document.dataset_refs] == [
+    assert [r.iri for r in _references(document)] == [
         "orders.dataset.yaml",
         "order%20lines.dataset.yaml",
         "caf%C3%A9.dataset.yaml",
@@ -571,7 +618,7 @@ def test_split_names_files_after_their_datasets() -> None:
 def test_split_takes_file_names_from_the_caller() -> None:
     document, _ = _small_model("a/b", "c").split(file_name=lambda d: f"{d.name.replace('/', '_')}.yaml")
 
-    assert [r.iri for r in document.dataset_refs] == ["a_b.yaml", "c.yaml"]
+    assert [r.iri for r in _references(document)] == ["a_b.yaml", "c.yaml"]
 
 
 def test_split_percent_encodes_the_callers_file_names(tmp_path: Path) -> None:
@@ -581,7 +628,7 @@ def test_split_percent_encodes_the_callers_file_names(tmp_path: Path) -> None:
     document, _ = model.split(file_name=lambda d: names[d.name])
     model.to_ossie_folder(tmp_path, "m.yaml", file_name=lambda d: names[d.name])
 
-    assert [r.iri for r in document.dataset_refs] == ["order%20lines.yaml", "caf%C3%A9.yaml"]
+    assert [r.iri for r in _references(document)] == ["order%20lines.yaml", "caf%C3%A9.yaml"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["café.yaml", "m.yaml", "order lines.yaml"]
 
 

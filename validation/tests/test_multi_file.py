@@ -82,8 +82,8 @@ def _ref(name: str = "orders", iri: str = "orders.dataset.yaml") -> dict:
     return {"name": name, "iri": iri}
 
 
-def _split_model(*refs: dict, **properties) -> dict:
-    return {"version": _VERSION, "name": "shop", "dataset_refs": list(refs) or [_ref()], **properties}
+def _split_model(*entries: dict, **properties) -> dict:
+    return {"version": _VERSION, "name": "shop", "datasets": list(entries) or [_ref()], **properties}
 
 
 def _write(path: Path, content: object) -> Path:
@@ -124,8 +124,8 @@ def _symlink(link: Path, target: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_referenced_datasets_follow_the_inline_ones_in_reference_order(tmp_path):
-    model = _split_model(_ref(), _ref("payments", "payments.dataset.yaml"), datasets=[_customers()])
+def test_each_reference_is_replaced_in_place(tmp_path):
+    model = _split_model(_ref(), _customers(), _ref("payments", "payments.dataset.yaml"))
     documents = {
         "orders.dataset.yaml": _dataset_document(_orders()),
         "payments.dataset.yaml": _dataset_document(_orders("payments")),
@@ -137,33 +137,39 @@ def test_referenced_datasets_follow_the_inline_ones_in_reference_order(tmp_path)
     assert resolved == {
         "version": _VERSION,
         "name": "shop",
-        "datasets": [_customers(), _orders(), _orders("payments")],
+        "datasets": [_orders(), _customers(), _orders("payments")],
     }
+
+
+def test_resolved_key_order_is_the_model_documents(tmp_path):
+    metrics = [{"name": "n", "expression": _expression("COUNT(*)")}]
+    model = {"version": _VERSION, "name": "shop", "metrics": metrics, "datasets": [_ref()]}
+
+    resolved, errors = _resolve(_write_split(tmp_path, model))
+
+    assert errors == []
+    assert list(resolved) == ["version", "name", "metrics", "datasets"]
 
 
 @pytest.mark.parametrize(
-    "keys, expected",
+    "data, expected",
     [
-        (["version", "name", "dataset_refs", "metrics"], ["version", "name", "datasets", "metrics"]),
-        (["dataset_refs", "version", "name"], ["datasets", "version", "name"]),
-        # An inline datasets key keeps its place, before or after dataset_refs.
-        (["version", "datasets", "name", "dataset_refs"], ["version", "datasets", "name"]),
-        (["version", "name", "dataset_refs", "datasets"], ["version", "name", "datasets"]),
+        ({"datasets": [_ref()]}, True),
+        ({"datasets": [_customers(), _ref()]}, True),
+        # Any entry with an iri, even one the split schema rejects.
+        ({"datasets": [{"iri": "orders.dataset.yaml"}]}, True),
+        ({"datasets": [dict(_ref(), source="shop.public.orders")]}, True),
+        ({"datasets": [_customers()]}, False),
+        ({"datasets": []}, False),
+        ({"datasets": "orders.dataset.yaml"}, False),
+        ({"datasets": ["orders.dataset.yaml"]}, False),
+        ({"dataset_refs": [_ref()]}, False),
+        ({"dataset": _orders()}, False),
+        ([_ref()], False),
     ],
 )
-def test_resolved_key_order(tmp_path, keys, expected):
-    values = {
-        "version": _VERSION,
-        "name": "shop",
-        "dataset_refs": [_ref()],
-        "datasets": [_customers()],
-        "metrics": [{"name": "n", "expression": _expression("COUNT(*)")}],
-    }
-
-    resolved, errors = _resolve(_write_split(tmp_path, {key: values[key] for key in keys}))
-
-    assert errors == []
-    assert list(resolved) == expected
+def test_has_dataset_reference(data, expected):
+    assert _VALIDATE.has_dataset_reference(data) is expected
 
 
 def test_a_json_dataset_document_is_read(tmp_path):
@@ -229,7 +235,7 @@ def test_an_iri_naming_a_file_in_the_folder_is_followed(tmp_path, iri, file_name
 def test_an_iri_outside_the_folder_rule_is_an_error(tmp_path, iri):
     path = _write_split(tmp_path, _split_model(_ref(iri=iri)))
 
-    assert _errors(path) == [f"[Reference] {path}: dataset_refs -> 0 iri '{iri}' {_FOLDER_RULE}"]
+    assert _errors(path) == [f"[Reference] {path}: datasets -> 0 iri '{iri}' {_FOLDER_RULE}"]
 
 
 @pytest.mark.parametrize(
@@ -243,7 +249,7 @@ def test_an_iri_outside_the_folder_rule_is_an_error(tmp_path, iri):
 def test_an_iri_naming_no_entry_of_the_folder_is_an_error(tmp_path, iri):
     path = _write_split(tmp_path, _split_model(_ref(iri=iri)))
 
-    assert _errors(path) == [f"[Reference] {path}: dataset_refs -> 0 iri '{iri}' {_NO_SUCH_FILE}"]
+    assert _errors(path) == [f"[Reference] {path}: datasets -> 0 iri '{iri}' {_NO_SUCH_FILE}"]
 
 
 def test_a_symlink_to_a_sibling_file_is_followed(tmp_path):
@@ -304,7 +310,7 @@ def test_an_entry_that_is_not_a_readable_file_in_the_folder_is_an_error(tmp_path
     path = _write_split(folder, _split_model(_ref(iri="link.dataset.yaml")))
     expected = arrange(folder)
 
-    assert _errors(path) == [f"[Reference] {path}: dataset_refs -> 0 iri 'link.dataset.yaml' {expected}"]
+    assert _errors(path) == [f"[Reference] {path}: datasets -> 0 iri 'link.dataset.yaml' {expected}"]
 
 
 @pytest.mark.parametrize(
@@ -324,7 +330,7 @@ def test_a_referenced_file_that_is_not_a_dataset_document_is_an_error(tmp_path, 
     errors = _errors(path)
 
     assert len(errors) == 1
-    assert errors[0].startswith(f"[Reference] {path}: dataset_refs -> 0 iri 'orders.dataset.yaml' {expected}")
+    assert errors[0].startswith(f"[Reference] {path}: datasets -> 0 iri 'orders.dataset.yaml' {expected}")
     # A parser error keeps only its first line.
     assert "\n" not in errors[0]
 
@@ -363,8 +369,7 @@ def test_a_reference_must_name_the_dataset_it_resolves_to(tmp_path):
     path = _write_split(tmp_path, documents={"orders.dataset.yaml": _dataset_document(_orders("order_lines"))})
 
     assert _errors(path) == [
-        f"[Reference] {path}: dataset_refs -> 0 names 'orders' but "
-        f"{tmp_path / 'orders.dataset.yaml'} declares dataset 'order_lines'"
+        f"[Reference] {path}: datasets -> 0 names 'orders' but {tmp_path / 'orders.dataset.yaml'} declares dataset 'order_lines'"
     ]
 
 
@@ -376,8 +381,28 @@ def test_a_references_errors_come_in_order_schema_version_name(tmp_path):
     assert _errors(path) == [
         f"[Schema] {dataset_path}: dataset: 'source' is a required property",
         f"[Reference] {dataset_path} declares version '0.2.0' but {path} declares version '{_VERSION}'",
-        f"[Reference] {path}: dataset_refs -> 0 names 'orders' but {dataset_path} declares dataset 'order_lines'",
+        f"[Reference] {path}: datasets -> 0 names 'orders' but {dataset_path} declares dataset 'order_lines'",
     ]
+
+
+def test_a_dataset_document_is_used_under_its_own_name_only(tmp_path):
+    model = _split_model(_ref("sold_date", "date_dim.dataset.yaml"), _ref("returned_date", "date_dim.dataset.yaml"))
+    path = _write_split(tmp_path, model, {"date_dim.dataset.yaml": _dataset_document(_orders("date_dim"))})
+    dataset_path = tmp_path / "date_dim.dataset.yaml"
+
+    assert _errors(path) == [
+        f"[Reference] {path}: datasets -> 0 names 'sold_date' but {dataset_path} declares dataset 'date_dim'",
+        f"[Reference] {path}: datasets -> 1 names 'returned_date' but {dataset_path} declares dataset 'date_dim'",
+    ]
+
+
+def _unique_name_errors(path: Path) -> list[str]:
+    resolved, errors = _resolve(path)
+    assert errors == []
+    return _VALIDATE.validate_unique_names(resolved)
+
+
+_DUPLICATE_ORDERS = "[Unique] Duplicate dataset name 'orders' in model 'shop'"
 
 
 def test_a_dataset_named_twice_across_references_is_an_error(tmp_path):
@@ -386,36 +411,54 @@ def test_a_dataset_named_twice_across_references_is_an_error(tmp_path):
 
     path = _write_split(tmp_path, model, documents)
 
-    assert _errors(path) == [
-        f"[Unique] Duplicate dataset name 'orders' in {tmp_path / 'a.dataset.yaml'}, {tmp_path / 'b.dataset.yaml'}"
-    ]
+    assert _unique_name_errors(path) == [_DUPLICATE_ORDERS]
 
 
 def test_a_dataset_both_inline_and_referenced_is_an_error(tmp_path):
-    path = _write_split(tmp_path, _split_model(datasets=[_orders()]))
+    path = _write_split(tmp_path, _split_model(_orders(), _ref()))
 
-    assert _errors(path) == [f"[Unique] Duplicate dataset name 'orders' in {path}, {tmp_path / 'orders.dataset.yaml'}"]
+    assert _unique_name_errors(path) == [_DUPLICATE_ORDERS]
 
 
 def test_two_references_to_one_file_are_a_duplicate_dataset(tmp_path):
     path = _write_split(tmp_path, _split_model(_ref(), _ref()))
 
-    assert _errors(path) == [f"[Unique] Duplicate dataset name 'orders' in {tmp_path / 'orders.dataset.yaml'}"]
+    assert _unique_name_errors(path) == [_DUPLICATE_ORDERS]
 
 
 @pytest.mark.parametrize(
-    "properties, expected",
+    "model, expected",
     [
-        # dataset belongs to a dataset document; a document with dataset_refs is a model document.
-        ({"dataset": _customers()}, "(root): Additional properties are not allowed ('dataset' was unexpected)"),
-        ({"owner": "finance"}, "(root): Additional properties are not allowed ('owner' was unexpected)"),
-        ({"datasets": []}, "datasets: [] should be non-empty"),
+        # dataset belongs to a dataset document; a document with a reference is a model document.
+        (_split_model(dataset=_customers()), "(root): Additional properties are not allowed ('dataset' was unexpected)"),
+        (_split_model(owner="finance"), "(root): Additional properties are not allowed ('owner' was unexpected)"),
+        (_split_model(dataset_refs=[_ref()]), "(root): Additional properties are not allowed ('dataset_refs' was unexpected)"),
     ],
 )
-def test_a_model_documents_schema_errors_name_it_and_stop_resolution(offline, tmp_path, properties, expected):
-    path = _write_split(tmp_path, _split_model(**properties))
+def test_a_model_documents_schema_errors_name_it_and_stop_resolution(offline, tmp_path, model, expected):
+    path = _write_split(tmp_path, model)
 
     assert _errors(path) == [f"[Schema] {path}: {expected}"]
+
+
+@pytest.mark.parametrize("extra", [{"source": "shop.public.orders"}, {"fields": []}])
+def test_a_reference_entry_may_not_declare_dataset_properties(offline, tmp_path, extra):
+    entry = {**_ref(), **extra}
+    path = _write_split(tmp_path, _split_model(entry))
+
+    assert _errors(path) == [f"[Schema] {path}: datasets -> 0: {entry!r} is not valid under any of the given schemas"]
+
+
+def test_an_invalid_inline_entry_fails_at_its_index(offline, tmp_path):
+    path = _write_split(tmp_path, _split_model(_ref(), _without_source()))
+
+    assert _errors(path) == [f"[Schema] {path}: datasets -> 1: {_without_source()!r} is not valid under any of the given schemas"]
+
+
+def test_a_references_index_counts_the_inline_entries(tmp_path):
+    path = _write_split(tmp_path, _split_model(_customers(), _ref(iri="missing.dataset.yaml")))
+
+    assert _errors(path) == [f"[Reference] {path}: datasets -> 1 iri 'missing.dataset.yaml' {_NO_SUCH_FILE}"]
 
 
 def test_every_reference_error_is_reported(tmp_path):
@@ -425,8 +468,8 @@ def test_every_reference_error_is_reported(tmp_path):
     path = _write_split(tmp_path, model, documents)
 
     assert _errors(path) == [
-        f"[Reference] {path}: dataset_refs -> 0 iri 'missing.dataset.yaml' {_NO_SUCH_FILE}",
-        f"[Reference] {path}: dataset_refs -> 1 names 'customers' but "
+        f"[Reference] {path}: datasets -> 0 iri 'missing.dataset.yaml' {_NO_SUCH_FILE}",
+        f"[Reference] {path}: datasets -> 1 names 'customers' but "
         f"{tmp_path / 'customers.dataset.yaml'} declares dataset 'clients'",
     ]
 
@@ -463,8 +506,16 @@ def test_the_dataset_schema_reuses_the_core_dataset_definition(dataset_schema):
 def test_the_split_model_schema_reuses_every_core_root_property(split_model_schema, core_schema):
     properties = split_model_schema["properties"]
 
-    assert set(properties) == set(core_schema["properties"]) | {"dataset_refs"}
-    assert all("$ref" in properties[name] for name in core_schema["properties"])
+    assert set(properties) == set(core_schema["properties"])
+    assert all("$ref" in properties[name] for name in core_schema["properties"] if name != "datasets")
+
+
+def test_the_split_model_schema_reads_inline_entries_as_core_datasets(split_model_schema):
+    branches = [branch["$ref"] for branch in split_model_schema["properties"]["datasets"]["items"]["oneOf"]]
+
+    assert len(branches) == 2
+    assert any(ref.endswith("ossie-schema.json#/$defs/Dataset") for ref in branches)
+    assert "#/$defs/DatasetReference" in branches
 
 
 def test_a_dataset_document_validates(offline, dataset_schema):
@@ -491,7 +542,9 @@ def test_the_dataset_schema_rejects(offline, dataset_schema, document):
     "document",
     [
         _split_model(),
-        _split_model(datasets=[_customers()]),
+        # An ordinary model document is valid as authored too.
+        _split_model(_customers()),
+        _split_model(_ref(), _customers(), _ref("payments", "payments.dataset.yaml")),
         _split_model(
             description="d",
             ai_context={"instructions": "i"},
@@ -507,11 +560,11 @@ def test_the_split_model_schema_accepts(offline, split_model_schema, document):
 @pytest.mark.parametrize(
     "document",
     [
-        {"version": _VERSION, "name": "shop", "datasets": [_customers()]},
-        {"version": _VERSION, "dataset_refs": [_ref()]},
-        {"name": "shop", "dataset_refs": [_ref()]},
-        _split_model(dataset_refs=[]),
-        _split_model(datasets=[]),
+        {"version": _VERSION, "datasets": [_ref()]},
+        {"name": "shop", "datasets": [_ref()]},
+        {"version": _VERSION, "name": "shop"},
+        {"version": _VERSION, "name": "shop", "datasets": []},
+        _split_model(dataset_refs=[_ref()]),
         _split_model(owner="finance"),
         _split_model(dataset=_customers()),
         _split_model({"name": "orders"}),
@@ -519,17 +572,19 @@ def test_the_split_model_schema_accepts(offline, split_model_schema, document):
         _split_model(_ref(iri="")),
         _split_model(_ref(name="")),
         _split_model(dict(_ref(), version=_VERSION)),
+        _split_model(dict(_ref(), source="shop.public.orders")),
     ],
 )
 def test_the_split_model_schema_rejects(offline, split_model_schema, document):
     assert _VALIDATE.validate_schema(document, split_model_schema)
 
 
-def test_the_core_schema_still_rejects_dataset_refs(offline, core_schema):
-    document = {"version": _VERSION, "name": "shop", "datasets": [_customers()], "dataset_refs": [_ref()]}
+def test_the_core_schema_rejects_a_reference_entry(offline, core_schema):
+    document = {"version": _VERSION, "name": "shop", "datasets": [_ref()]}
 
     assert _VALIDATE.validate_schema(document, core_schema) == [
-        "[Schema] (root): Additional properties are not allowed ('dataset_refs' was unexpected)"
+        "[Schema] datasets -> 0: 'source' is a required property",
+        "[Schema] datasets -> 0: Additional properties are not allowed ('iri' was unexpected)",
     ]
 
 
@@ -561,7 +616,7 @@ def test_cli_reports_a_resolution_error(tmp_path, monkeypatch, capsys, offline):
 
     assert code == 1
     assert "Validation FAILED with 1 error(s)" in output
-    assert f"[Reference] {path}: dataset_refs -> 0 iri 'missing.dataset.yaml' {_NO_SUCH_FILE}" in output
+    assert f"[Reference] {path}: datasets -> 0 iri 'missing.dataset.yaml' {_NO_SUCH_FILE}" in output
 
 
 def test_cli_checks_the_resolved_document(tmp_path, monkeypatch, capsys, offline):
@@ -597,8 +652,21 @@ def test_cli_rejects_a_dataset_document_on_its_own(tmp_path, monkeypatch, capsys
     code, output = _run_cli(monkeypatch, capsys, path)
 
     assert code == 1
-    assert f"[Reference] {path} is a dataset document; validate a model document that lists it in dataset_refs" in output
+    assert f"[Reference] {path} is a dataset document; validate a model document that references it in datasets" in output
     assert "[Schema]" not in output
+
+
+def test_cli_reads_a_model_without_references_as_an_ordinary_document(tmp_path, monkeypatch, capsys, offline):
+    def no_resolution(data, path):
+        pytest.fail("A model with no reference entry must not be resolved")
+
+    monkeypatch.setattr(_VALIDATE, "resolve_split_model", no_resolution)
+    path = _write(tmp_path / "model.yaml", _split_model(_orders(), _customers()))
+
+    code, output = _run_cli(monkeypatch, capsys, path)
+
+    assert code == 0
+    assert "Validation PASSED: model.yaml" in output
 
 
 def _other_schema(tmp_path: Path) -> Path:
@@ -625,7 +693,7 @@ def test_cli_resolves_under_a_copy_of_the_core_schema(tmp_path, monkeypatch, cap
     code, output = _run_cli(monkeypatch, capsys, "--schema", copied, path)
 
     assert code == 1
-    assert f"[Reference] {path}: dataset_refs -> 0 iri 'missing.dataset.yaml' {_NO_SUCH_FILE}" in output
+    assert f"[Reference] {path}: datasets -> 0 iri 'missing.dataset.yaml' {_NO_SUCH_FILE}" in output
 
 
 # ---------------------------------------------------------------------------

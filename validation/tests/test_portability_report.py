@@ -414,11 +414,10 @@ def test_cli_reports_on_a_split_model_as_on_the_model_it_resolves_to(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     model = _model()
-    model["dataset_refs"] = []
-    for dataset in model.pop("datasets"):
+    for index, dataset in enumerate(model["datasets"]):
         name = f"{dataset['name']}.dataset.yaml"
         _write(tmp_path, {"version": "0.3.0.dev0", "dataset": dataset}, name)
-        model["dataset_refs"].append({"name": dataset["name"], "iri": name})
+        model["datasets"][index] = {"name": dataset["name"], "iri": name}
 
     code, output = _run_main(monkeypatch, capsys, "--report", str(_write(tmp_path, model)))
 
