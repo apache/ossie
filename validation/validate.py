@@ -1814,7 +1814,9 @@ def validate_dataset_sources(data: dict) -> list[str]:
             statements = sqlglot.parse(source)
         except (ParseError, TokenError, RecursionError) as e:
             warnings.append(
-                ValidationWarning(f"[SQL] Warning: {context}: source query does not parse: {str(e).split(chr(10))[0]}")
+                ValidationWarning(
+                    f"[SQL] Warning: {context}: source query does not parse with the default reader: {str(e).split(chr(10))[0]}"
+                )
             )
             continue
         if len(_statements(statements)) != 1:

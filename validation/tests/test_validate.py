@@ -5281,6 +5281,15 @@ def test_a_query_source_that_does_not_parse_is_a_warning() -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_vendor_query_the_default_reader_cannot_read_names_the_reader() -> None:
+    """Name the reader, so a BigQuery query reported here is not taken for a broken one."""
+    result = _VALIDATE.validate_dataset_sources(_source_document("select * from `ecommerce`.`users`"))
+    assert len(result) == 1
+    assert isinstance(result[0], _VALIDATE.ValidationWarning)
+    assert "source query does not parse with the default reader" in result[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_a_query_source_behind_a_leading_comment_is_still_checked() -> None:
     result = _VALIDATE.validate_dataset_sources(_source_document("-- note\nSELECT customer_id FROM WHERE ((("))
     assert len(result) == 1
