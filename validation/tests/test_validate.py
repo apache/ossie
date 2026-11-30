@@ -2813,6 +2813,12 @@ def test_cli_version_exits_zero(monkeypatch, capsys):
     assert output.strip() == f"Ossie Semantic Model Validator {_VALIDATE.VERSION}"
 
 
+def test_version_matches_the_core_schema_const(core_schema):
+    # Read from the schema rather than restated, so bumping the spec version there
+    # fails here instead of leaving --version on the old one.
+    assert core_schema["properties"]["version"]["const"] == _VALIDATE.VERSION
+
+
 def test_validate_document_stops_at_schema_errors(core_schema, offline):
     document = _document([_CUSTOMERS, _CUSTOMERS], [])
     document["version"] = "0.1.0"
