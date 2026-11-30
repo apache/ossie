@@ -1253,8 +1253,9 @@ def test_rejected_portable_constructs_do_not_emit_secondary_scope_or_drift_diagn
         "SUM(orders.price) AS total",
         "a b",
         "a AS b",
+        "a IS",
     ],
-    ids=["juxtaposition", "trailing-name", "explicit-as", "a-b", "a-as-b"],
+    ids=["juxtaposition", "trailing-name", "explicit-as", "a-b", "a-as-b", "a-is"],
 )
 @pytest.mark.parametrize(
     "dialect",
@@ -1269,9 +1270,10 @@ def test_rejects_an_alias_root_in_every_dialect(expression: str, dialect: str) -
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["CAST(price AS DECIMAL)", "a IS NULL"], ids=["cast", "is-null"])
 @pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "ANSI_SQL"])
-def test_cast_is_not_an_alias_root(dialect: str) -> None:
-    assert _VALIDATE.validate_sql_expression("CAST(price AS DECIMAL)", dialect, "ctx") is None
+def test_cast_and_is_null_are_not_an_alias_root(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1282,19 +1284,13 @@ def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
         "fields": [
             {
                 "name": "line_total",
-                "expression": {
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "price quantity"}]
-                },
+                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "price quantity"}]},
             }
         ],
         "metrics": [
             {
                 "name": "total_price",
-                "expression": {
-                    "dialects": [
-                        {"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}
-                    ]
-                },
+                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
             }
         ],
     }
@@ -1302,21 +1298,14 @@ def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
     document["metrics"] = [
         {
             "name": "order_total",
-            "expression": {
-                "dialects": [
-                    {"dialect": "ANSI_SQL", "expression": "SUM(orders.price) AS total"}
-                ]
-            },
+            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.price) AS total"}]},
         }
     ]
 
     assert _VALIDATE.validate_sql(document) == [
-        "[SQL] Field 'orders.line_total' in model 'm' (ANSI_SQL): "
-        "expected an expression, found an alias",
-        "[SQL] Metric 'orders.total_price' in model 'm' (ANSI_SQL): "
-        "expected an expression, found an alias",
-        "[SQL] Metric 'order_total' in model 'm' (ANSI_SQL): "
-        "expected an expression, found an alias",
+        "[SQL] Field 'orders.line_total' in model 'm' (ANSI_SQL): expected an expression, found an alias",
+        "[SQL] Metric 'orders.total_price' in model 'm' (ANSI_SQL): expected an expression, found an alias",
+        "[SQL] Metric 'order_total' in model 'm' (ANSI_SQL): expected an expression, found an alias",
     ]
 
 
@@ -1329,19 +1318,14 @@ def test_alias_root_does_not_report_the_alias_as_an_undeclared_field() -> None:
         "metrics": [
             {
                 "name": "total_price",
-                "expression": {
-                    "dialects": [
-                        {"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}
-                    ]
-                },
+                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
             }
         ],
     }
     document = _document([dataset], [])
 
     assert _VALIDATE.validate_sql(document) == [
-        "[SQL] Metric 'orders.total_price' in model 'm' (ANSI_SQL): "
-        "expected an expression, found an alias",
+        "[SQL] Metric 'orders.total_price' in model 'm' (ANSI_SQL): expected an expression, found an alias",
     ]
     assert _VALIDATE.validate_metric_scoping(document) == []
 
