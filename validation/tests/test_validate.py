@@ -1284,13 +1284,13 @@ def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
         "fields": [
             {
                 "name": "line_total",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "price quantity"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "price quantity"}]},
             }
         ],
         "metrics": [
             {
                 "name": "total_price",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
             }
         ],
     }
@@ -1298,7 +1298,7 @@ def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
     document["metrics"] = [
         {
             "name": "order_total",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.price) AS total"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.price) AS total"}]},
         }
     ]
 
@@ -1318,7 +1318,7 @@ def test_alias_root_does_not_report_the_alias_as_an_undeclared_field() -> None:
         "metrics": [
             {
                 "name": "total_price",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
             }
         ],
     }
