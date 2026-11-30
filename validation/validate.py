@@ -1564,9 +1564,6 @@ def _is_windowed(call: object) -> bool:
 _NON_PORTABLE_NODES = (
     ("Placeholder", "a '?' or ':name' parameter"),
     ("Parameter", "an '@name' parameter"),
-    ("Array", "an array literal"),
-    ("Bracket", "a '[...]' subscript"),
-    ("Struct", "a '{...}' struct literal"),
     ("Escape", "LIKE ... ESCAPE"),
 )
 
@@ -1588,10 +1585,12 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
-    and `x[i]` subscripts, `{...}` struct literals, `LIKE ... ESCAPE`, and a
-    `*` or `t.*` outside a function call, so `COUNT(*)` stays valid while a bare
-    `*` or `t.*` expression does not. sqlglot reads `::` as
-    the same Cast as `CAST(x AS type)`, so that one is found in *text*'s tokens.
+    and `x[i]` subscripts, `{...}` literals, `LIKE ... ESCAPE`, and a `*` or
+    `t.*` outside a function call, so `COUNT(*)` stays valid while a bare `*` or
+    `t.*` expression does not. sqlglot parses `x::type` to the same Cast as
+    `CAST(x AS type)`, `ARRAY[1]` to the same Array as `ARRAY(1)` and `{...}` to
+    the same Struct as `STRUCT(...)`, and the grammar accepts the function-call
+    forms as `name(args)`, so `::`, `[` and `{` are found in *text*'s tokens.
     """
     if not SQLGLOT_AVAILABLE or not hasattr(tree, "find_all"):
         return None
@@ -1601,8 +1600,13 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             tokens = sqlglot.tokenize(text)
         except (TokenError, RecursionError):
             tokens = []
-        if any(token.token_type == TokenType.DCOLON for token in tokens):
+        token_types = {token.token_type for token in tokens}
+        if TokenType.DCOLON in token_types:
             return f"[SQL] {context}: '::' casts are not part of OSSIE_SQL_2026; write CAST(x AS type)"
+        if TokenType.L_BRACKET in token_types:
+            return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
+        if TokenType.L_BRACE in token_types:
+            return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
 
     for name, construct in _NON_PORTABLE_NODES:
         node_cls = getattr(exp, name, None)

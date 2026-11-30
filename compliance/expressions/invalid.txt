@@ -39,7 +39,7 @@ DATE_ADD(d, INTERVAL 7 DAY)
 SUM(DISTINCT)
 COUNT(DISTINCT)
 
-# Vendor syntax the language has no token or rule for
+# Constructs the grammar has no token or rule for
 x::int
 ?
 :start_date

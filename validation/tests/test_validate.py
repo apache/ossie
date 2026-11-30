@@ -1041,20 +1041,36 @@ def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
-    "expression",
-    ["x::int", "?", ":start_date", "@start_date", "ARRAY[1, 2]", "x[1]", "{'a': 1}", "x LIKE 'a!%' ESCAPE '!'", "*", "t.*"],
+    ("expression", "dialect"),
+    [
+        ("x::int", "POSTGRES"),
+        ("?", "POSTGRES"),
+        (":start_date", "POSTGRES"),
+        # POSTGRES reads @start_date as ABS(start_date); SNOWFLAKE keeps it a parameter.
+        ("@start_date", "SNOWFLAKE"),
+        ("ARRAY[1, 2]", "POSTGRES"),
+        ("x[1]", "POSTGRES"),
+        ("{'a': 1}", "POSTGRES"),
+        ("x LIKE 'a!%' ESCAPE '!'", "POSTGRES"),
+        ("*", "POSTGRES"),
+        ("t.*", "POSTGRES"),
+    ],
 )
-def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str) -> None:
+def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str, dialect: str) -> None:
     # Only OSSIE_SQL_2026 is held to the grammar; a dialect entry is free to use
     # its engine's syntax.
-    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize("expression", ["COUNT(*)", "COUNT(source.*)", "a * b", "'a::b'", "x -- a::b"])
+@pytest.mark.parametrize(
+    "expression",
+    ["COUNT(*)", "COUNT(source.*)", "a * b", "'a::b'", "x -- a::b", "ARRAY(1, 2)", "STRUCT(1, 2)", "'[a]'", '"a[b]"'],
+)
 def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) -> None:
-    # `*` as a function's argument is valid, and `::` inside a string or a
-    # comment is no cast.
+    # `*` as a function's argument is valid, `::` or `[` inside a string, a
+    # quoted name or a comment is no vendor syntax, and the grammar reads
+    # ARRAY(...) and STRUCT(...) as ordinary calls.
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
