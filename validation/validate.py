@@ -1457,7 +1457,7 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
 
     def accept(node: object) -> tuple[object | None, str | None]:
         if dialect == PORTABLE_DIALECT:
-            portable_error = _portable_sql_construct_error(node, context)
+            portable_error = _portable_sql_construct_error(node, context, expr)
             if portable_error:
                 return None, portable_error
         return node, None
@@ -1560,7 +1560,17 @@ def _is_windowed(call: object) -> bool:
     return isinstance(node.parent, exp.Window) and node.arg_key == "this"
 
 
-def _portable_sql_construct_error(tree: object, context: str) -> str | None:
+# sqlglot node classes for vendor syntax that the OSSIE_SQL_2026 grammar
+# (core-spec/grammar/OssieExpression.g4) has no token or rule for, with the
+# construct each error names.
+_NON_PORTABLE_NODES = (
+    ("Placeholder", "a '?' or ':name' parameter"),
+    ("Parameter", "an '@name' parameter"),
+    ("Escape", "LIKE ... ESCAPE"),
+)
+
+
+def _portable_sql_construct_error(tree: object, context: str, text: str | None = None) -> str | None:
     """Reject OSSIE_SQL_2026 constructs sqlglot parses that the language does not.
 
     compliance/expressions/invalid.txt is the must-reject list for a parser of
@@ -1574,9 +1584,44 @@ def _portable_sql_construct_error(tree: object, context: str) -> str | None:
     A ranking or offset function without an OVER clause is rejected too. The
     grammar reads it as an ordinary function call, since it does not know
     function names, so the rule is not in the parser fixture.
+
+    Vendor syntax the grammar has no token or rule for is rejected as well:
+    `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
+    and `x[i]` subscripts, `{...}` literals, `LIKE ... ESCAPE`, and a `*` or
+    `t.*` outside a function call, so `COUNT(*)` stays valid while a bare `*` or
+    `t.*` expression does not. sqlglot parses `x::type` to the same Cast as
+    `CAST(x AS type)`, `ARRAY[1]` to the same Array as `ARRAY(1)` and `{...}` to
+    the same Struct as `STRUCT(...)`, and the grammar accepts the function-call
+    forms as `name(args)`, so `::`, `[` and `{` are found in *text*'s tokens.
     """
     if not SQLGLOT_AVAILABLE or not hasattr(tree, "find_all"):
         return None
+
+    if text is not None:
+        try:
+            tokens = sqlglot.tokenize(text)
+        except (TokenError, RecursionError):
+            tokens = []
+        token_types = {token.token_type for token in tokens}
+        if TokenType.DCOLON in token_types:
+            return f"[SQL] {context}: '::' casts are not part of OSSIE_SQL_2026; write CAST(x AS type)"
+        if TokenType.L_BRACKET in token_types:
+            return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
+        if TokenType.L_BRACE in token_types:
+            return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+
+    for name, construct in _NON_PORTABLE_NODES:
+        node_cls = getattr(exp, name, None)
+        if node_cls is not None and next(tree.find_all(node_cls), None) is not None:
+            return f"[SQL] {context}: {construct} is not part of OSSIE_SQL_2026"
+
+    star_cls = getattr(exp, "Star", None)
+    if star_cls is not None:
+        for star in tree.find_all(star_cls):
+            # `t.*` is a Column holding the Star; judge the Column's place.
+            node = star.parent if isinstance(star.parent, exp.Column) else star
+            if not isinstance(node.parent, exp.Func):
+                return f"[SQL] {context}: '*' is only valid as the argument of a function call, as in COUNT(*)"
 
     interval_cls = getattr(exp, "Interval", None)
     if interval_cls is not None and next(tree.find_all(interval_cls), None) is not None:
