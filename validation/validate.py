@@ -78,6 +78,8 @@ beside it. The result and the exit status are unchanged.
 
 Usage:
     python validation/validate.py [--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]
+    python validation/validate.py --help
+    python validation/validate.py --version
     python validation/validate.py <file> --schema ontology/ontology.json
     python validation/validate.py examples/tpcds_semantic_model.yaml
     uv run --with <package> validation/validate.py --vendor THOUGHTSPOT <file>
@@ -3461,7 +3463,11 @@ def format_portability_report(report: PortabilityReport) -> list[str]:
     return lines
 
 
-USAGE = "Usage: python validation/validate.py [--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]"
+VERSION = "0.3.0.dev0"
+USAGE = (
+    "Usage: python validation/validate.py [--help] [--version] "
+    "[--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]"
+)
 
 
 def read_text_or_report(path: Path, description: str) -> str | None:
@@ -3653,7 +3659,13 @@ def main():
     args = sys.argv[1:]
     while args:
         arg = args.pop(0)
-        if arg == "--schema":
+        if arg == "--help":
+            print(__doc__)
+            sys.exit(0)
+        elif arg == "--version":
+            print(f"Ossie Semantic Model Validator {VERSION}")
+            sys.exit(0)
+        elif arg == "--schema":
             if not args or schema_arg is not None:
                 print(USAGE)
                 sys.exit(1)

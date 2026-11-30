@@ -2799,6 +2799,21 @@ def test_cli_rejects_malformed_arguments(monkeypatch, capsys, argv):
     assert output.startswith("Usage:")
 
 
+def test_cli_help_exits_zero(monkeypatch, capsys):
+    code, output = _run_cli(monkeypatch, capsys, "--help")
+
+    assert code == 0
+    assert output.lstrip().startswith("Ossie Semantic Model Validator.")
+    assert "Usage:" in output
+
+
+def test_cli_version_exits_zero(monkeypatch, capsys):
+    code, output = _run_cli(monkeypatch, capsys, "--version")
+
+    assert code == 0
+    assert output.strip() == f"Ossie Semantic Model Validator {_VALIDATE.VERSION}"
+
+
 def test_validate_document_stops_at_schema_errors(core_schema, offline):
     document = _document([_CUSTOMERS, _CUSTOMERS], [])
     document["version"] = "0.1.0"
