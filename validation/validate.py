@@ -1631,9 +1631,10 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     INTERVAL or BigQuery DATE_ADD(..., INTERVAL ...) dialect entry still
     passes. getattr skips names a given sqlglot version does not ship.
 
-    A ranking or offset function without an OVER clause is rejected too. The
-    grammar reads it as an ordinary function call, since it does not know
-    function names, so the rule is not in the parser fixture.
+    A ranking or offset function without an OVER clause is rejected too, and so
+    is a call to METRIC, which expression_language.md reserves for metric
+    definition. The grammar reads either as an ordinary function call, since it
+    does not know function names, so neither rule is in the parser fixture.
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
@@ -1704,6 +1705,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
+        # expression_language.md, Metric Definition: METRIC marks an aggregate
+        # expression as a measure, which a metrics entry already does, so an
+        # expression has nothing to say with it and must not call it. The name
+        # is reserved in every capitalization; _function_name upper-cases it.
+        if name == "METRIC":
+            return (
+                f"[SQL] {context}: METRIC is reserved for metric definition and cannot be called. "
+                f"A metrics entry already marks its expression as a measure, so a metric is "
+                f"written as SUM(amount), not METRIC(SUM(amount))"
+            )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
     return None
