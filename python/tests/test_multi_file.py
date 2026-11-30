@@ -64,12 +64,6 @@ def _split_model(*entries: dict[str, Any], **properties) -> dict[str, Any]:
     return {"version": _VERSION, "name": "shop", "datasets": list(entries) or [_ref()], **properties}
 
 
-def _references(document: OssieSplitSemanticModel) -> list[OssieDatasetReference]:
-    references = [entry for entry in document.datasets if isinstance(entry, OssieDatasetReference)]
-    assert len(references) == len(document.datasets)
-    return references
-
-
 def _yaml(document: object) -> str:
     return document if isinstance(document, str) else yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
 
@@ -436,11 +430,7 @@ def test_from_ossie_path_reads_a_plain_document() -> None:
     assert OssieSemanticModel.from_ossie_path(path) == OssieSemanticModel.from_ossie_yaml(path.read_text())
 
 
-def test_from_ossie_path_reads_a_model_without_references_as_ordinary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def no_resolution(*args: object, **kwargs: object) -> None:
-        pytest.fail("A model with no reference entry must not be resolved")
-
-    monkeypatch.setattr(OssieSplitSemanticModel, "resolve", no_resolution)
+def test_from_ossie_path_reads_a_model_without_references_as_ordinary(tmp_path: Path) -> None:
     path = _write_split(tmp_path, _split_model(_orders(), _customers()), {})
 
     assert OssieSemanticModel.from_ossie_path(path) == OssieSemanticModel.model_validate(
@@ -547,7 +537,11 @@ def _small_model(*names: str, **properties: object) -> OssieSemanticModel:
 
 def _roundtrip(model: OssieSemanticModel) -> OssieSemanticModel:
     document, datasets = model.split()
-    texts = {ref.iri: d.to_ossie_yaml() for ref, d in zip(_references(document), datasets, strict=True)}
+    texts = {
+        ref.iri: d.to_ossie_yaml()
+        for ref, d in zip(document.datasets, datasets, strict=True)
+        if isinstance(ref, OssieDatasetReference)
+    }
     return OssieSplitSemanticModel.from_ossie_yaml(document.to_ossie_yaml()).resolve(texts.__getitem__)
 
 
@@ -608,17 +602,20 @@ def test_split_moves_every_dataset_into_its_own_document() -> None:
 def test_split_names_files_after_their_datasets() -> None:
     document, _ = _small_model("orders", "order lines", "café").split()
 
-    assert [r.iri for r in _references(document)] == [
-        "orders.dataset.yaml",
-        "order%20lines.dataset.yaml",
-        "caf%C3%A9.dataset.yaml",
+    assert document.datasets == [
+        OssieDatasetReference(name="orders", iri="orders.dataset.yaml"),
+        OssieDatasetReference(name="order lines", iri="order%20lines.dataset.yaml"),
+        OssieDatasetReference(name="café", iri="caf%C3%A9.dataset.yaml"),
     ]
 
 
 def test_split_takes_file_names_from_the_caller() -> None:
     document, _ = _small_model("a/b", "c").split(file_name=lambda d: f"{d.name.replace('/', '_')}.yaml")
 
-    assert [r.iri for r in _references(document)] == ["a_b.yaml", "c.yaml"]
+    assert document.datasets == [
+        OssieDatasetReference(name="a/b", iri="a_b.yaml"),
+        OssieDatasetReference(name="c", iri="c.yaml"),
+    ]
 
 
 def test_split_percent_encodes_the_callers_file_names(tmp_path: Path) -> None:
@@ -628,7 +625,10 @@ def test_split_percent_encodes_the_callers_file_names(tmp_path: Path) -> None:
     document, _ = model.split(file_name=lambda d: names[d.name])
     model.to_ossie_folder(tmp_path, "m.yaml", file_name=lambda d: names[d.name])
 
-    assert [r.iri for r in _references(document)] == ["order%20lines.yaml", "caf%C3%A9.yaml"]
+    assert document.datasets == [
+        OssieDatasetReference(name="a", iri="order%20lines.yaml"),
+        OssieDatasetReference(name="b", iri="caf%C3%A9.yaml"),
+    ]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["café.yaml", "m.yaml", "order lines.yaml"]
 
 

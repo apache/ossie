@@ -167,8 +167,21 @@ def test_resolved_key_order_is_the_model_documents(tmp_path):
         ({"dataset": _orders()}, False),
         ([_ref()], False),
     ],
+    ids=[
+        "a-reference",
+        "a-reference-after-an-inline-dataset",
+        "an-iri-without-a-name",
+        "an-iri-beside-dataset-properties",
+        "inline-datasets-only",
+        "no-datasets",
+        "datasets-not-a-list",
+        "entries-not-objects",
+        "the-old-dataset-refs-key",
+        "a-dataset-document",
+        "not-an-object",
+    ],
 )
-def test_has_dataset_reference(data, expected):
+def test_has_dataset_reference_looks_for_an_entry_with_an_iri(data, expected):
     assert _VALIDATE.has_dataset_reference(data) is expected
 
 
