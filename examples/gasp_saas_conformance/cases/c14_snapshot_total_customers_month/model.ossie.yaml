@@ -64,10 +64,10 @@ datasets:
       - name: customer_status
         expression:
           sql: customer_status
-        description: Customer lifecycle status; active means at least one active subscription and pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once
+        description: Customer lifecycle status; active means at least one active subscription, pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once, and fixed_term an account whose only paid contracts are fixed-term revenue (under 12 months with no renewal) and which buys no usage
         datatype: String
         ai_context:
-          instructions: One of trial, active, pay_as_you_go, churned, dormant
+          instructions: One of trial, active, pay_as_you_go, fixed_term, churned, dormant
       - name: last_active_date
         expression:
           sql: last_active_date

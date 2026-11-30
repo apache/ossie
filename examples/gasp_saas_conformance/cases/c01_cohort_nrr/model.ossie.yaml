@@ -31,7 +31,7 @@ datasets:
       - name: change_nature
         expression:
           sql: change_nature
-        description: permanent, temporary or scheduled_reversal (Adjusted NRR/GRR, CARR net of known churn)
+        description: "permanent, temporary or scheduled_reversal. temporary marks revenue with an end date the contract states and no renewal: a contract or add-on of 12 months or more with no renewal, a discount with an end date. scheduled_reversal marks its end (Adjusted NRR/GRR, CARR net of known churn)"
         datatype: String
         ai_context:
           instructions: One of permanent, temporary, scheduled_reversal
@@ -67,10 +67,10 @@ datasets:
       - name: expansion_classification
         expression:
           sql: expansion_classification
-        description: ATL expansion tag; read by ARR-O, NRR-O and NRR-M
+        description: ATL expansion tag; read by ARR-O and NRR-O
         datatype: String
         ai_context:
-          instructions: One of same_product, new_module, new_buying_centre, pricing_adjustment, recontracting, usage_realisation
+          instructions: One of same_product, new_module, new_buying_centre, pricing_adjustment, recontracting
       - name: lifecycle_attribution
         expression:
           sql: lifecycle_attribution
@@ -150,10 +150,10 @@ datasets:
       - name: customer_status
         expression:
           sql: customer_status
-        description: Customer lifecycle status; active means at least one active subscription and pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once
+        description: Customer lifecycle status; active means at least one active subscription, pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once, and fixed_term an account whose only paid contracts are fixed-term revenue (under 12 months with no renewal) and which buys no usage
         datatype: String
         ai_context:
-          instructions: One of trial, active, pay_as_you_go, churned, dormant
+          instructions: One of trial, active, pay_as_you_go, fixed_term, churned, dormant
       - name: last_active_date
         expression:
           sql: last_active_date
@@ -238,7 +238,7 @@ datasets:
       - name: mrr
         expression:
           sql: mrr
-        description: Monthly recurring revenue of the subscription
+        description: "Monthly recurring revenue of the subscription. The dataset holds the contracts that count in MRR: a term of 12 months or more, or a shorter one that renews. A contract under 12 months with no renewal is fixed-term revenue and has no row"
         datatype: Decimal
       - name: mrr_end
         expression:
@@ -275,6 +275,11 @@ datasets:
           sql: renewed
         description: Renewed at the most recent term end
         datatype: Boolean
+      - name: renewable
+        expression:
+          sql: renewable
+        description: "The contract carries a renewal provision (it renews unless cancelled, or the customer holds an option to renew) or is itself the renewal of an earlier term, one that follows the term before with no break in access. A contract with neither that runs under 12 months is fixed-term revenue: it has no subscription row and its contract event carries no acv"
+        datatype: Boolean
       - name: segment
         expression:
           sql: segment
@@ -295,7 +300,7 @@ datasets:
       - name: subscription_status
         expression:
           sql: subscription_status
-        description: Subscription status
+        description: Subscription status. A subscription with a payment overdue stays active until it is cancelled
         datatype: String
         ai_context:
           instructions: One of active, cancelled, expired, paused
