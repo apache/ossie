@@ -2527,6 +2527,14 @@ def _path_prefix_errors(errors: list[str], path: str) -> list[str]:
     return prefixed
 
 
+def embedded_semantic_models(document: dict) -> Iterator[tuple[str, dict]]:
+    """Yield (path, model) for each semantic model under the ontology_mappings of a document."""
+    for index, mapping in enumerate(as_list(document.get("ontology_mappings"))):
+        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
+        if isinstance(model, dict):
+            yield f"ontology_mappings -> {index} -> semantic_model", model
+
+
 def validate_semantic_model(data: dict) -> list[str]:
     """Run the core checks that apply to one semantic model document."""
     if not isinstance(data, dict) or "datasets" not in data:
@@ -2630,13 +2638,8 @@ def validate_ontology(data: dict) -> list[str]:
     for cycle in find_extends_cycles(supertypes):
         errors.append(f"[Reference] Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}")
 
-    mappings = data.get("ontology_mappings")
-    if isinstance(mappings, list):
-        for index, mapping in enumerate(mappings):
-            if not isinstance(mapping, dict):
-                continue
-            path = f"ontology_mappings -> {index} -> semantic_model"
-            errors.extend(_path_prefix_errors(validate_semantic_model(mapping.get("semantic_model")), path))
+    for path, model in embedded_semantic_models(data):
+        errors.extend(_path_prefix_errors(validate_semantic_model(model), path))
 
     return errors
 
@@ -3240,10 +3243,8 @@ def iter_nonportable_extensions(document: dict) -> Iterator[tuple[ExtensionSite,
     if "datasets" in document:
         yield from model_entries(document)
         return
-    for mapping in as_list(document.get("ontology_mappings")):
-        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
-        if isinstance(model, dict):
-            yield from model_entries(model)
+    for _, model in embedded_semantic_models(document):
+        yield from model_entries(model)
 
 
 def without_extensions(owner: dict) -> dict:
@@ -3292,11 +3293,8 @@ def _vendor_extension_documents(document: dict) -> Iterator[tuple[str, dict]]:
     """
     if "concept_mappings" in document or "datasets" in document:
         yield "", document
-        return
-    for index, mapping in enumerate(as_list(document.get("ontology_mappings"))):
-        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
-        if isinstance(model, dict):
-            yield f"ontology_mappings -> {index} -> semantic_model", model
+    else:
+        yield from embedded_semantic_models(document)
 
 
 def validate_vendor_extensions(document: dict, validators: Mapping[str, VendorValidator]) -> list[str]:
@@ -3314,12 +3312,12 @@ def validate_vendor_extensions(document: dict, validators: Mapping[str, VendorVa
     """
     errors: list[str] = []
     for path, target in _vendor_extension_documents(document):
-        findings = _validate_vendor_entries(target, validators)
-        errors.extend(_path_prefix_errors(findings, path) if path else findings)
+        errors.extend(_validate_vendor_entries(target, validators, path))
     return errors
 
 
-def _validate_vendor_entries(document: dict, validators: Mapping[str, VendorValidator]) -> list[str]:
+def _validate_vendor_entries(document: dict, validators: Mapping[str, VendorValidator], path: str) -> list[str]:
+    """Hand over the entries of one document, with path, unless it is empty, before each site."""
     errors: list[str] = []
     document_name = document_name_of(document)
     for site, owner, entry in iter_nonportable_extensions(document):
@@ -3328,6 +3326,8 @@ def _validate_vendor_entries(document: dict, validators: Mapping[str, VendorVali
         if validator is None:
             continue
         label = site_label(site, document_name)
+        if path:
+            label = f"{path}: {label}"
         prefix = f"[Vendor {vendor}] {label}"
         # data that is not an object fails the schema first; a direct call on an unvetted
         # document still gets a report, and the validator still gets an object.
