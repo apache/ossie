@@ -256,9 +256,7 @@ fields:
     # Optional: Label for categorization (e.g., "filter")
     label: string
 
-    # Optional: Human-readable name for UI and AI interaction
-    # A presentation string, not an identifier: expressions and queries
-    # reference the field by name
+    # Optional: Name shown to users; not an identifier (references use name)
     display_name: string
 
     # Optional: Human-readable description of the field
@@ -276,25 +274,20 @@ fields:
     # Helps LLMs understand the field meaning and generate better queries
     ai_context: {}  # see AIContext in ossie-schema.json
 
-    # Optional: Aggregation a consumer should suggest when this field is used as a measure
-    # A hint: it never changes query results
+    # Optional: Aggregation to suggest when used as a measure
     # Values: sum, avg, min, max, count, count_distinct, median, stddev, variance, none
-    # median/stddev/variance match MEDIAN/STDDEV/VARIANCE (sample statistics)
-    # none: do not aggregate implicitly (e.g. a numeric ID); omit for no preference
+    # none: do not aggregate implicitly; omitted: no preference
     default_aggregation: string
 
-    # Optional: Time bucket a consumer should suggest for a temporal field
-    # A hint: it never changes query results
+    # Optional: Time bucket to suggest for a time dimension
     # Values: day, week, month, quarter, year, auto
-    # auto: the consumer picks the bucket from the query's time range; omit for no preference
+    # auto: the consumer chooses from the query's time range; omitted: no preference
     default_time_granularity: string
 
-    # Optional: Presentation hint; when true, consumers leave the field out of
-    # field lists. It can still be queried and referenced by name. Not access control.
+    # Optional: When true, omit from field lists; still queryable, not access control
     hidden: boolean
 
-    # Optional: Organizational groups for UI presentation (e.g., folders)
-    # A field may belong to more than one group. Does not create a hierarchy.
+    # Optional: UI groups, such as folders; not a hierarchy
     group_labels:
       - string  # e.g., "Revenue", "Financial Metrics"
 
@@ -348,20 +341,17 @@ metrics:
     # Helps LLMs understand the metric meaning and suggest it appropriately
     ai_context: {}  # see AIContext in ossie-schema.json
 
-    # Optional: Human-readable name for UI and AI interaction
-    # A presentation string, not an identifier
+    # Optional: Name shown to users; not an identifier (references use name)
     display_name: string
 
-    # Optional: KPI polarity for scorecards and AI summarization
+    # Optional: Whether higher is better
     # Values: higher_is_better, lower_is_better, neutral
     desired_direction: string
 
-    # Optional: Presentation hint; when true, consumers leave the metric out of
-    # field lists. It can still be queried and referenced by name. Not access control.
+    # Optional: When true, omit from field lists; still queryable, not access control
     hidden: boolean
 
-    # Optional: Organizational groups for UI presentation (e.g., folders)
-    # A metric may belong to more than one group. Does not create a hierarchy.
+    # Optional: UI groups, such as folders; not a hierarchy
     group_labels:
       - string  # e.g., "Revenue", "Financial Metrics"
 

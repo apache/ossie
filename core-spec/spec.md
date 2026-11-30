@@ -297,14 +297,14 @@ Within a dataset, field names and dataset-scoped metric names share one namespac
 | `expression` | object | Yes | Expression definition with dialect support |
 | `dimension` | object | No | Dimension metadata (e.g., `is_time` flag) |
 | `label` | string | No | Label for categorization |
-| `display_name` | string | No | Human-readable name for UI and AI interaction. See [Presentation Metadata](#presentation-metadata). |
+| `display_name` | string | No | Name shown to users. See [Presentation Metadata](#presentation-metadata). |
 | `description` | string | No | Human-readable description |
 | `datatype` | string (enum) | No | Logical data type for this field. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
-| `default_aggregation` | string (enum) | No | Aggregation to suggest when the field is used as a measure. See [Presentation Metadata](#presentation-metadata). |
-| `default_time_granularity` | string (enum) | No | Time bucket to suggest for a temporal field. See [Presentation Metadata](#presentation-metadata). |
-| `hidden` | boolean | No | Leave the field out of field lists; it stays queryable. See [Presentation Metadata](#presentation-metadata). |
-| `group_labels` | array of strings | No | Organizational groups (folders) for UI presentation. See [Presentation Metadata](#presentation-metadata). |
+| `default_aggregation` | string (enum) | No | Aggregation to suggest when used as a measure. See [Presentation Metadata](#presentation-metadata). |
+| `default_time_granularity` | string (enum) | No | Time bucket to suggest. See [Presentation Metadata](#presentation-metadata). |
+| `hidden` | boolean | No | Omit from field lists; still queryable. See [Presentation Metadata](#presentation-metadata). |
+| `group_labels` | array of strings | No | UI groups, such as folders. See [Presentation Metadata](#presentation-metadata). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
@@ -441,10 +441,10 @@ Model-scoped metric expressions refer to dataset fields. Dataset-scoped metric e
 | `description` | string | No | Human-readable description of what the metric measures |
 | `datatype` | string (enum) | No | Logical data type for this metric. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
-| `display_name` | string | No | Human-readable name for UI and AI interaction. See [Presentation Metadata](#presentation-metadata). |
-| `desired_direction` | string (enum) | No | KPI polarity: `higher_is_better`, `lower_is_better`, `neutral`. See [Presentation Metadata](#presentation-metadata). |
-| `hidden` | boolean | No | Leave the metric out of field lists; it stays queryable. See [Presentation Metadata](#presentation-metadata). |
-| `group_labels` | array of strings | No | Organizational groups (folders) for UI presentation. See [Presentation Metadata](#presentation-metadata). |
+| `display_name` | string | No | Name shown to users. See [Presentation Metadata](#presentation-metadata). |
+| `desired_direction` | string (enum) | No | Whether higher is better: `higher_is_better`, `lower_is_better`, `neutral`. See [Presentation Metadata](#presentation-metadata). |
+| `hidden` | boolean | No | Omit from field lists; still queryable. See [Presentation Metadata](#presentation-metadata). |
+| `group_labels` | array of strings | No | UI groups, such as folders. See [Presentation Metadata](#presentation-metadata). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
@@ -614,7 +614,7 @@ The relation of an Ossie dataset that has dataset-scoped metrics is a measure re
 
 ## Presentation Metadata
 
-Fields and metrics may carry optional metadata that tells consumers (BI tools, AI agents, developers) how to present them. All of it is **non-executional**: an implementation MUST NOT change query results because a presentation property is set. Omitting every property leaves a field or metric exactly as it is without them.
+Optional properties that tell consumers how to present fields and metrics. They are non-executional: an implementation MUST NOT change query results because one is set. Rationale: [Extended Metadata](extended_metadata.md).
 
 | Property | Applies to | Type |
 |----------|------------|------|
@@ -625,58 +625,51 @@ Fields and metrics may carry optional metadata that tells consumers (BI tools, A
 | `default_aggregation` | field | string (enum) |
 | `default_time_granularity` | field | string (enum) |
 
-The design rationale and prior art for each property are in [Extended Metadata](extended_metadata.md).
-
 ### Display name
 
-`display_name` is the human-readable name shown in place of `name`, for example `Total Sales` for `total_sales`. It is a presentation string, not an identifier: expressions, keys, relationships and queries reference a field or metric by `name` only, and a `display_name` need not be unique. It is distinct from `label`, which categorizes, and from `ai_context` synonyms.
+The name shown in place of `name`, for example `Total Sales` for `total_sales`. It is not an identifier: expressions, keys, relationships and queries use `name`. It is distinct from `label`, which categorizes.
 
 ### Group labels
 
-`group_labels` places a field or metric in one or more organizational groups for UI presentation, such as folders in a field list (`Revenue`, `Financial Metrics`). A field or metric may belong to more than one group. Groups do not create a hierarchy or a drill path, and the strings are presentation text, not names.
+One or more groups, such as field-list folders (`Revenue`, `Financial Metrics`). Groups do not form a hierarchy or a drill path.
 
 ### Hidden
 
-`hidden: true` asks consumers to leave the field or metric out of field lists, for example a helper field that exists only to build other fields or metrics. It is a presentation hint and nothing more:
-
-- A hidden field or metric can still be queried by name and referenced from other expressions.
-- `hidden` is **not access control**. It does not restrict who can query the value, and consumers MUST NOT rely on it to protect data.
-
-Omitting `hidden` means the field or metric is shown. Removing a field or metric from what consumers may query at all is an access concern, not presentation metadata, and is outside this section.
+`hidden: true` asks consumers to leave the field or metric out of field lists. A hidden field or metric can still be queried and referenced by name. `hidden` is not access control; consumers MUST NOT rely on it to protect data.
 
 ### Desired direction
 
-`desired_direction` states whether a higher value of a metric is a better outcome, for scorecards and written summaries. It describes the reported metric, so the same field can back two metrics with opposite directions, such as revenue and refunds.
+Whether a higher value of the metric is better. It is set on the metric, not the field, because one field can back metrics with opposite directions, such as revenue and refunds.
 
 | Value | Meaning |
 |-------|---------|
-| `higher_is_better` | An increase is a better outcome |
-| `lower_is_better` | A decrease is a better outcome |
+| `higher_is_better` | An increase is better |
+| `lower_is_better` | A decrease is better |
 | `neutral` | Neither direction is better |
 
 ### Default aggregation
 
-`default_aggregation` is the aggregation a consumer should suggest when it builds a query that uses the field as a measure. It is a hint: Ossie does not apply it, and a query that names a different aggregation, or none, is unaffected.
+The aggregation a consumer should suggest when the field is used as a measure.
 
 | Value | Meaning |
 |-------|---------|
 | `sum`, `avg`, `min`, `max`, `count`, `count_distinct` | The corresponding aggregate |
-| `median` | `MEDIAN` in the expression language |
-| `stddev`, `variance` | `STDDEV` and `VARIANCE` in the expression language: the sample statistics |
+| `median` | `MEDIAN` |
+| `stddev`, `variance` | `STDDEV`, `VARIANCE` (sample statistics) |
 | `none` | Do not aggregate implicitly |
 
-**`none` vs. omitted.** Omitting `default_aggregation` means the author states no preference, and a consumer applies its own default. `none` means the field should not be aggregated implicitly, as for a numeric identifier such as `customer_id`: a consumer SHOULD NOT add an aggregate when the field is placed in a query, but MAY still apply one the user explicitly requests.
+Omitting the property means no preference, and the consumer applies its own default. `none`, for example on a numeric identifier such as `customer_id`, means a consumer SHOULD NOT add an aggregate unless the user requests one.
 
 ### Default time granularity
 
-`default_time_granularity` is the time bucket a consumer should suggest for a temporal field. It is a hint: Ossie does not bucket the field when it runs a query. It is meaningful only for a field that is a time dimension (see [Dimension Object](#dimension-object)).
+The time bucket a consumer should suggest for a time dimension (see [Dimension Object](#dimension-object)).
 
 | Value | Meaning |
 |-------|---------|
 | `day`, `week`, `month`, `quarter`, `year` | Suggest that bucket |
-| `auto` | The consumer chooses the bucket from the time range of the query, for example months for a five-year range and days for one week |
+| `auto` | The consumer chooses the bucket from the query's time range |
 
-**`auto` vs. omitted.** Omitting the property means no preference was configured. `auto` is an explicit request for range-based bucketing. A consumer that does not support `auto` falls back to its own default.
+Omitting the property means no preference. A consumer that does not support `auto` uses its own default.
 
 ### Example
 
@@ -705,7 +698,6 @@ fields:
     expression:
       sql: raw_cost * adjustment_factor
     hidden: true
-    description: Helper used by the margin metrics
 metrics:
   - name: total_refunds
     expression:
@@ -1054,7 +1046,7 @@ including rationale and migration impact for consumers, see the
   - Model-scoped metric expressions may evaluate a dataset-scoped metric with `AGG(dataset.metric)`. See [Metric Scoping](#metric-scoping).
   - Breaking: a key names each field once. `primary_key` and each `unique_keys` definition may no longer repeat a field, and because field names resolve case-insensitively, `[email, EMAIL]` repeats one. Documents that named a field twice declared fewer columns than they appeared to and now fail validation. A `unique_keys` definition that restates another remains valid and is reported as a warning. See [Datasets](#datasets).
   - Dataset-scoped metric expressions may evaluate a measure of the dataset's `source` with `AGG(source.measure)` when the `source` is a measure relation. A field expression must not refer to a measure column. See [Metric Scoping](#metric-scoping).
-  - Fields and metrics may carry optional presentation metadata: `display_name`, `group_labels`, `hidden`, `desired_direction` (metrics), `default_aggregation` and `default_time_granularity` (fields). It never changes query results. See [Presentation Metadata](#presentation-metadata).
+  - Fields and metrics may carry optional presentation metadata: `display_name`, `group_labels`, `hidden`, `desired_direction` (metrics), `default_aggregation` and `default_time_granularity` (fields). It does not change query results. See [Presentation Metadata](#presentation-metadata).
 - **0.1.1** (2025-12-11): Initial release
   - Core semantic model structure
   - Support for datasets, relationships, fields, and metrics

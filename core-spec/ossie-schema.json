@@ -152,17 +152,17 @@
     "DesiredDirection": {
       "type": "string",
       "enum": ["higher_is_better", "lower_is_better", "neutral"],
-      "description": "KPI polarity: whether a higher value of the metric is a better outcome"
+      "description": "Whether a higher value of the metric is better"
     },
     "DefaultAggregation": {
       "type": "string",
       "enum": ["sum", "avg", "min", "max", "count", "count_distinct", "median", "stddev", "variance", "none"],
-      "description": "Aggregation a consumer should suggest when this field is used as a measure. `median`, `stddev` and `variance` correspond to MEDIAN, STDDEV and VARIANCE in the expression language (`stddev` and `variance` are the sample statistics). `none` means do not aggregate implicitly (e.g. a numeric identifier); omitting the property means no preference."
+      "description": "Aggregation to suggest when the field is used as a measure. `stddev` and `variance` are sample statistics. `none`: do not aggregate implicitly. Omitted: no preference."
     },
     "DefaultTimeGranularity": {
       "type": "string",
       "enum": ["day", "week", "month", "quarter", "year", "auto"],
-      "description": "Time bucket a consumer should suggest for a temporal field. `auto` means the consumer chooses the bucket from the time range of the query; omitting the property means no preference."
+      "description": "Time bucket to suggest for a time dimension. `auto`: the consumer chooses from the query's time range. Omitted: no preference."
     },
     "Dimension": {
       "type": "object",
@@ -196,7 +196,7 @@
         },
         "display_name": {
           "type": "string",
-          "description": "Human-readable name for UI and AI interaction. A presentation string, not an identifier: expressions and queries reference the field by name."
+          "description": "Name shown to users. Not an identifier; references use `name`."
         },
         "description": {
           "type": "string",
@@ -216,14 +216,14 @@
         },
         "hidden": {
           "type": "boolean",
-          "description": "Presentation hint: when true, consumers leave the field out of field lists. The field can still be queried and referenced by name. Not access control."
+          "description": "When true, omit from field lists. Still queryable; not access control."
         },
         "group_labels": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Organizational groups for UI presentation, such as folders. A field may belong to more than one group. Does not create a hierarchy."
+          "description": "UI groups, such as folders. Not a hierarchy."
         },
         "nonportable_extensions": {
           "type": "array",
@@ -374,21 +374,21 @@
         },
         "display_name": {
           "type": "string",
-          "description": "Human-readable name for UI and AI interaction. A presentation string, not an identifier: expressions and queries reference the metric by name."
+          "description": "Name shown to users. Not an identifier; references use `name`."
         },
         "desired_direction": {
           "$ref": "#/$defs/DesiredDirection"
         },
         "hidden": {
           "type": "boolean",
-          "description": "Presentation hint: when true, consumers leave the metric out of field lists. The metric can still be queried and referenced by name. Not access control."
+          "description": "When true, omit from field lists. Still queryable; not access control."
         },
         "group_labels": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Organizational groups for UI presentation, such as folders. A metric may belong to more than one group. Does not create a hierarchy."
+          "description": "UI groups, such as folders. Not a hierarchy."
         },
         "nonportable_extensions": {
           "type": "array",
