@@ -3237,7 +3237,7 @@ def site_label(site: ExtensionSite, document_name: str) -> str:
 
 
 def _vendor_extension_documents(document: dict) -> Iterator[tuple[str, dict]]:
-    """The documents whose entries a vendor validator should see, with a path prefix.
+    """Yield the documents whose entries a vendor validator should see, with a path prefix.
 
     A semantic model or a mapping document is itself. An ontology document has
     no entries on the ontology; each ontology_mappings semantic_model is one

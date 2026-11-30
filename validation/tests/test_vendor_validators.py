@@ -354,14 +354,11 @@ def test_embedded_model_entries_are_handed_over(ontology_schema: dict) -> None:
         calls.append(site)
         return [f"saw {payload['at']}"]
 
-    errors = _VALIDATE.validate_document(
-        _ontology_with_embedded_model(_model()), ontology_schema, vendors={"ACME": check}
-    )
+    errors = _VALIDATE.validate_document(_ontology_with_embedded_model(_model()), ontology_schema, vendors={"ACME": check})
 
     assert calls == [site for site, _, _ in _EXPECTED]
     assert errors == [
-        f"[Vendor ACME] ontology_mappings -> 0 -> semantic_model: {label}: saw {tag}"
-        for _, label, tag in _EXPECTED
+        f"[Vendor ACME] ontology_mappings -> 0 -> semantic_model: {label}: saw {tag}" for _, label, tag in _EXPECTED
     ]
 
 
@@ -380,16 +377,11 @@ def test_embedded_model_vendor_errors_name_their_mapping_index() -> None:
 def test_iter_nonportable_extensions_walks_an_embedded_model() -> None:
     model = _model()
     embedded = [
-        (site, owner, entry)
-        for site, owner, entry in _VALIDATE.iter_nonportable_extensions(
-            _ontology_with_embedded_model(model)
-        )
+        (site, owner, entry) for site, owner, entry in _VALIDATE.iter_nonportable_extensions(_ontology_with_embedded_model(model))
     ]
     standalone = list(_VALIDATE.iter_nonportable_extensions(model))
 
-    assert [(site, entry) for site, _, entry in embedded] == [
-        (site, entry) for site, _, entry in standalone
-    ]
+    assert [(site, entry) for site, _, entry in embedded] == [(site, entry) for site, _, entry in standalone]
 
 
 def _mapping() -> dict:
