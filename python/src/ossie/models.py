@@ -555,7 +555,7 @@ class OssieSemanticModel(OssieDocument):
     def from_ossie_path(cls, path: str | os.PathLike[str]) -> OssieSemanticModel:
         """Read a semantic model file, resolving a split model document from the dataset documents in its folder."""
         path = Path(path)
-        data: object = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+        data = cast(object, yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader))
         if _has_dataset_reference(data):
             return OssieSplitSemanticModel._from_document(data).resolve(_folder_loader(path.parent), model_label=str(path))
         return cls._from_document(data)
@@ -778,17 +778,18 @@ def _referenced_dataset(
     except Exception as e:  # noqa: BLE001 - whatever the caller's loader raises is reported
         return None, [f"{where} could not be loaded: {e}"]
     try:
-        data = yaml.load(text, Loader=UniqueKeyLoader)
+        loaded = cast(object, yaml.load(text, Loader=UniqueKeyLoader))
     except yaml.YAMLError as e:
         return None, [f"{where} is not valid YAML: {str(e).splitlines()[0]}"]
     except RecursionError:
         return None, [f"{where} is too deeply nested to parse"]
-    if not isinstance(data, dict):
+    if not isinstance(loaded, dict):
         return None, [f"{where} does not hold a document"]
+    data = cast(dict[str, object], loaded)
     if "dataset" not in data:
         return None, [f"{where} is not a dataset document"]
 
-    errors = []
+    errors: list[str] = []
     document = None
     # A mismatch is reported once, naming both documents, not also as a schema error.
     mismatch = "version" in data and data["version"] != version
@@ -799,8 +800,10 @@ def _referenced_dataset(
     if mismatch:
         errors.append(f"{where} declares version '{data['version']}' but {model_label} declares version '{version}'")
     dataset = data["dataset"]
-    if isinstance(dataset, dict) and "name" in dataset and dataset["name"] != reference.name:
-        errors.append(f"{label} names '{reference.name}' but iri '{iri}' declares dataset '{dataset['name']}'")
+    if isinstance(dataset, dict) and "name" in dataset:
+        name = cast(dict[str, object], dataset)["name"]
+        if name != reference.name:
+            errors.append(f"{label} names '{reference.name}' but iri '{iri}' declares dataset '{name}'")
     if errors or document is None:
         return None, errors
     return document.dataset, []
