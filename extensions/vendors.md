@@ -48,7 +48,8 @@ Quoted and unquoted values under `data` are shown in
 
 `validation/validate.py` does not interpret `data` unless a vendor is named. With
 `--vendor THOUGHTSPOT` it hands the `data` object of every `THOUGHTSPOT` entry in
-a semantic model or a mapping document to the validator the vendor's own package
+a semantic model, a mapping document, or each `ontology_mappings` semantic model
+to the validator the vendor's own package
 registers under the entry point group `ossie.vendor_validators`, with the token
 from the table below as the entry point name. The validator is a callable
 `check(payload, site)`: `payload` is a copy of the `data` object, and `site` has
