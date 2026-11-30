@@ -338,6 +338,52 @@ def test_an_ontology_document_has_no_entries_to_hand_over() -> None:
     assert list(_VALIDATE.iter_nonportable_extensions(ontology)) == []
 
 
+def _ontology_with_embedded_model(model: dict) -> dict:
+    return {
+        "version": "0.3.0.dev0",
+        "name": "sales_ont",
+        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
+    }
+
+
+def test_embedded_model_entries_are_handed_over(ontology_schema: dict) -> None:
+    calls: list[object] = []
+
+    def check(payload: dict, site: object) -> list[str]:
+        calls.append(site)
+        return [f"saw {payload['at']}"]
+
+    errors = _VALIDATE.validate_document(_ontology_with_embedded_model(_model()), ontology_schema, vendors={"ACME": check})
+
+    assert calls == [site for site, _, _ in _EXPECTED]
+    assert errors == [
+        f"[Vendor ACME] ontology_mappings -> 0 -> semantic_model: {label}: saw {tag}" for _, label, tag in _EXPECTED
+    ]
+
+
+def test_embedded_model_vendor_errors_name_their_mapping_index() -> None:
+    model = _model()
+    document = _ontology_with_embedded_model({"version": "0.3.0.dev0", "name": "empty", "datasets": []})
+    document["ontology_mappings"].append({"semantic_model": model, "concept_mappings": []})
+
+    errors = _VALIDATE.validate_vendor_extensions(document, {"ACME": lambda p, s: ["always"]})
+
+    assert all("ontology_mappings -> 1 -> semantic_model" in error for error in errors)
+    assert any("Model 'sales'" in error for error in errors)
+    assert not any("ontology_mappings -> 0 -> semantic_model" in error for error in errors)
+
+
+def test_iter_nonportable_extensions_walks_an_embedded_model() -> None:
+    model = _model()
+    embedded = [
+        (site, owner, entry) for site, owner, entry in _VALIDATE.iter_nonportable_extensions(_ontology_with_embedded_model(model))
+    ]
+    standalone = list(_VALIDATE.iter_nonportable_extensions(model))
+
+    assert [(site, entry) for site, _, entry in embedded] == [(site, entry) for site, _, entry in standalone]
+
+
 def _mapping() -> dict:
     return {
         "version": "0.3.0.dev0",
@@ -352,6 +398,12 @@ def _mapping() -> dict:
 @pytest.fixture
 def mapping_schema() -> dict:
     schema_path = Path(__file__).parents[2] / "ontology" / "mapping.json"
+    return json.loads(schema_path.read_text())
+
+
+@pytest.fixture
+def ontology_schema() -> dict:
+    schema_path = Path(__file__).parents[2] / "ontology" / "ontology.json"
     return json.loads(schema_path.read_text())
 
 
