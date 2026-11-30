@@ -36,7 +36,7 @@
         "$ref": "#/$defs/OntologyComponent"
       },
       "minItems": 1,
-      "description": "Components that define the entity types of this ontology and the relationships where each plays the first role"
+      "description": "Entity types of this ontology, each with the relationships where it plays the first role"
     },
     "value_types": {
       "type": "array",
@@ -44,7 +44,7 @@
         "$ref": "#/$defs/OntologyComponent"
       },
       "minItems": 1,
-      "description": "Components that define the value types of this ontology and the relationships where each plays the first role"
+      "description": "Value types of this ontology, each with the relationships where it plays the first role"
     },
     "ontology_mappings": {
       "type": "array",

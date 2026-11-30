@@ -86,11 +86,10 @@ the first one does not already say.
 | `ontology_mappings` | list | No | Deprecated; accepted only so existing documents continue to validate. Write mappings as [mapping documents](#mapping-documents) instead |
 | `annotations` | object | No | Open set of annotations for data not covered by this spec (see [Annotations](#annotations)) |
 
-Each component of an ontology declares a concept and lists the relationships where that
-concept plays the first role. The concept's name is the value of the `name` field, and
-the concept's remaining fields are declared alongside it. An ontology declares at least one
-concept: components that declare entity types are listed under `entities`, and components
-that declare value types under `value_types`.
+Each entity or value type declares its name in the `name` field and lists the relationships
+where it plays the first role; its remaining fields are declared alongside them. An ontology
+document declares at least one entity or value type. Entities are listed under `entities`, and
+value types are listed under `value_types`.
 
 ### Concepts
 
@@ -102,7 +101,7 @@ Ontologies distinguish two kinds of concepts, and list each kind separately:
 
 - An **entity type** is a concept that represents real-world objects that must be referenced using
   other information. For instance, a person might be referenced by their social security number or
-  private e-mail address. In some modeling languages these are called either entities or object types.
+  private e-mail address. In some modeling languages these are called entities, object types, or classes.
   Entity types are listed under `entities`.
 - A **value type** is a concept that represents instances of some data type (i.e SQL types like
   Integer or String) with additional semantics. For instance, a social-security number is a string or
