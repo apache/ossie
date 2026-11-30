@@ -792,6 +792,14 @@ def test_relationship_columns_min_length() -> None:
         OssieRelationship(name="rel", from_dataset="a", to="b", from_columns=["id"], to_columns=[])
 
 
+def test_relationship_columns_equal_length() -> None:
+    _relationship(from_columns=["a", "b"], to_columns=["x", "y"])
+    with pytest.raises(ValidationError, match="must have the same number of columns"):
+        _relationship(from_columns=["a", "b"], to_columns=["x"])
+    with pytest.raises(ValidationError, match="must have the same number of columns"):
+        _relationship(from_columns=["a"], to_columns=["x", "y"])
+
+
 def test_semantic_model_datasets_min_length() -> None:
     with pytest.raises(ValidationError):
         OssieSemanticModel(name="model", datasets=[])
