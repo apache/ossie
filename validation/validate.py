@@ -2820,7 +2820,9 @@ class OntologyRelationships:
         """Return whether one expression can identify an object of this concept."""
         if concept in self._value_types:
             return True
-        identifiers = self._identifiers.get(concept, [])
+        # The nearest identify_by up the extends chain: a subtype without its own
+        # preferred identifier is referenced the way its supertype is.
+        identifiers = next((self._identifiers[c] for c in self.ancestors(concept) if self._identifiers.get(c)), [])
         if len(identifiers) != 1:
             return False
         relationship = self.find(concept, identifiers[0])
