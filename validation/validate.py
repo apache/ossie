@@ -58,14 +58,15 @@ its own schema first.
 
 nonportable_extensions payloads are not interpreted unless a vendor is named.
 With --vendor NAME the entries of a semantic model or a mapping document carrying
-that vendor_name go to the vendor's own validator: the script hands a copy of
-each data object, and a copy of the object it sits on without any entries, to
-the callable the vendor's package registers under the entry point group
-ossie.vendor_validators with the vendor token as its name. A finding the
-validator marks as a warning is printed and does not fail the file. Only the
-entries of the file being validated are handed over, not those of a document it
-references. Entries of other vendors are not handed to anyone, and naming a
-vendor whose validator is not installed is an error.
+that vendor_name go to the vendor's own validator, and so do the entries of each
+ontology_mappings semantic_model, with that mapping path on every diagnostic.
+The script hands a copy of each data object, and a copy of the object it sits on
+without any entries, to the callable the vendor's package registers under the
+entry point group ossie.vendor_validators with the vendor token as its name. A
+finding the validator marks as a warning is printed and does not fail the file.
+Only the entries of the file being validated are handed over, not those of a
+document it references. Entries of other vendors are not handed to anyone, and
+naming a vendor whose validator is not installed is an error.
 
 With --report a semantic model that passes the schema gets a portability report
 after its result: how many fields and metrics have a top-level sql or an
@@ -3198,9 +3199,10 @@ def iter_nonportable_extensions(document: dict) -> Iterator[tuple[ExtensionSite,
 
     The schema places nonportable_extensions on a semantic model, its datasets,
     their fields and dataset-scoped metrics, the model-scoped metrics and the
-    relationships. A mapping document carries them at its top level only, and an
-    ontology document has none. owner is the object the entry sits on, as it is
-    in the document, and the site has no node.
+    relationships. A mapping document carries them at its top level only. An
+    ontology document has none on the ontology itself; each ontology_mappings
+    semantic_model is walked as a core document. owner is the object the entry
+    sits on, as it is in the document, and the site has no node.
     """
 
     def entries(owner: dict, site: ExtensionSite) -> Iterator[tuple[ExtensionSite, dict, dict]]:
@@ -3212,30 +3214,36 @@ def iter_nonportable_extensions(document: dict) -> Iterator[tuple[ExtensionSite,
         name = node.get("name")
         return name if isinstance(name, str) else f"#{index}"
 
+    def model_entries(model: dict) -> Iterator[tuple[ExtensionSite, dict, dict]]:
+        yield from entries(model, ExtensionSite("model", document_name_of(model)))
+        for i, dataset in enumerate(as_list(model.get("datasets"))):
+            if not isinstance(dataset, dict):
+                continue
+            dataset_name = name_of(dataset, i)
+            yield from entries(dataset, ExtensionSite("dataset", dataset_name))
+            for j, field in enumerate(as_list(dataset.get("fields"))):
+                if isinstance(field, dict):
+                    yield from entries(field, ExtensionSite("field", name_of(field, j), dataset_name))
+            for j, metric in enumerate(as_list(dataset.get("metrics"))):
+                if isinstance(metric, dict):
+                    yield from entries(metric, ExtensionSite("metric", name_of(metric, j), dataset_name))
+        for i, metric in enumerate(as_list(model.get("metrics"))):
+            if isinstance(metric, dict):
+                yield from entries(metric, ExtensionSite("metric", name_of(metric, i)))
+        for i, relationship in enumerate(as_list(model.get("relationships"))):
+            if isinstance(relationship, dict):
+                yield from entries(relationship, ExtensionSite("relationship", name_of(relationship, i)))
+
     if "concept_mappings" in document:
         yield from entries(document, ExtensionSite("mapping", document_name_of(document)))
         return
-    if "datasets" not in document:
+    if "datasets" in document:
+        yield from model_entries(document)
         return
-    model = document
-    yield from entries(model, ExtensionSite("model", document_name_of(model)))
-    for i, dataset in enumerate(as_list(model.get("datasets"))):
-        if not isinstance(dataset, dict):
-            continue
-        dataset_name = name_of(dataset, i)
-        yield from entries(dataset, ExtensionSite("dataset", dataset_name))
-        for j, field in enumerate(as_list(dataset.get("fields"))):
-            if isinstance(field, dict):
-                yield from entries(field, ExtensionSite("field", name_of(field, j), dataset_name))
-        for j, metric in enumerate(as_list(dataset.get("metrics"))):
-            if isinstance(metric, dict):
-                yield from entries(metric, ExtensionSite("metric", name_of(metric, j), dataset_name))
-    for i, metric in enumerate(as_list(model.get("metrics"))):
-        if isinstance(metric, dict):
-            yield from entries(metric, ExtensionSite("metric", name_of(metric, i)))
-    for i, relationship in enumerate(as_list(model.get("relationships"))):
-        if isinstance(relationship, dict):
-            yield from entries(relationship, ExtensionSite("relationship", name_of(relationship, i)))
+    for mapping in as_list(document.get("ontology_mappings")):
+        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
+        if isinstance(model, dict):
+            yield from model_entries(model)
 
 
 def without_extensions(owner: dict) -> dict:
@@ -3275,6 +3283,22 @@ def site_label(site: ExtensionSite, document_name: str) -> str:
     return f"{site.kind.capitalize()} '{name}' in model '{document_name}'"
 
 
+def _vendor_extension_documents(document: dict) -> Iterator[tuple[str, dict]]:
+    """Yield the documents whose entries a vendor validator should see, with a path prefix.
+
+    A semantic model or a mapping document is itself. An ontology document has
+    no entries on the ontology; each ontology_mappings semantic_model is one
+    document, prefixed ontology_mappings -> i -> semantic_model.
+    """
+    if "concept_mappings" in document or "datasets" in document:
+        yield "", document
+        return
+    for index, mapping in enumerate(as_list(document.get("ontology_mappings"))):
+        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
+        if isinstance(model, dict):
+            yield f"ontology_mappings -> {index} -> semantic_model", model
+
+
 def validate_vendor_extensions(document: dict, validators: Mapping[str, VendorValidator]) -> list[str]:
     """Hand each named vendor's nonportable_extensions payloads to that vendor's validator.
 
@@ -3285,8 +3309,17 @@ def validate_vendor_extensions(document: dict, validators: Mapping[str, VendorVa
     the severity "warning" is returned as a ValidationWarning; every other
     finding is an error. A validator that raises, or exits, is reported against
     its vendor instead of ending the file's report, with the traceback on stderr
-    like a built-in check that raises.
+    like a built-in check that raises. Ontology documents hand over each
+    ontology_mappings semantic_model, with that mapping path on every diagnostic.
     """
+    errors: list[str] = []
+    for path, target in _vendor_extension_documents(document):
+        findings = _validate_vendor_entries(target, validators)
+        errors.extend(_path_prefix_errors(findings, path) if path else findings)
+    return errors
+
+
+def _validate_vendor_entries(document: dict, validators: Mapping[str, VendorValidator]) -> list[str]:
     errors: list[str] = []
     document_name = document_name_of(document)
     for site, owner, entry in iter_nonportable_extensions(document):
