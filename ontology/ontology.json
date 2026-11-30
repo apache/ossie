@@ -30,13 +30,21 @@
       "uniqueItems": true,
       "description": "Expressions that constrain the population of this ontology"
     },
-    "ontology": {
+    "entities": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/OntologyComponent"
       },
       "minItems": 1,
-      "description": "Components that define the concepts and relationships in this ontology"
+      "description": "Components that define the entity types of this ontology and the relationships where each plays the first role"
+    },
+    "value_types": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OntologyComponent"
+      },
+      "minItems": 1,
+      "description": "Components that define the value types of this ontology and the relationships where each plays the first role"
     },
     "ontology_mappings": {
       "type": "array",
@@ -59,7 +67,8 @@
       }
     }
   },
-  "required": ["version", "name", "ontology"],
+  "required": ["version", "name"],
+  "anyOf": [{ "required": ["entities"] }, { "required": ["value_types"] }],
   "additionalProperties": false,
   "$defs": {
     "Annotations": {
@@ -69,15 +78,12 @@
     },
     "OntologyComponent": {
       "type": "object",
-      "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept",
+      "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept. Whether the concept is an entity type or a value type follows from the list that holds it: entities or value_types",
       "properties": {
-        "concept": {
+        "name": {
           "type": "string",
           "minLength": 1,
           "description": "Unique name of the concept defined by this component"
-        },
-        "type": {
-          "$ref": "#/$defs/ConceptType"
         },
         "description": {
           "type": "string",
@@ -133,7 +139,7 @@
           "description": "Optional global identifier for this concept, expressed as a full IRI or as a QName (prefix:local) resolved against the ontology-level 'prefixes' map."
         }
       },
-      "required": ["concept", "type"],
+      "required": ["name"],
       "additionalProperties": false
     },
     "Expression": {
@@ -230,11 +236,6 @@
       "required": ["concept"],
       "anyOf": [{ "required": ["object_mappings"] }, { "required": ["link_mappings"] }],
       "additionalProperties": false
-    },
-    "ConceptType": {
-      "type": "string",
-      "enum": [ "EntityType", "ValueType" ],
-      "description": "A concept is either an entity type or a value type"
     },
     "ReferentMapping": {
       "type": "object",

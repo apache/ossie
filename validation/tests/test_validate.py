@@ -2196,7 +2196,7 @@ def test_ontology_cli_validates_embedded_documents_offline(run_validator, offlin
         "version": "0.3.0.dev0",
         "name": "sales",
         "ai_context": {"instructions": "Use for sales analysis"},
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "entities": [{"name": "Order"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
     }
 
@@ -2214,7 +2214,7 @@ def _ontology_with_embedded_model(model: dict) -> dict:
         "version": "0.3.0.dev0",
         "name": "sales",
         "ai_context": {"instructions": "Use for sales analysis"},
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "entities": [{"name": "Order"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
     }
 
@@ -2501,11 +2501,11 @@ _ONTOLOGY_SCHEMA = Path(__file__).parents[2] / "ontology/ontology.json"
 
 
 def _ontology(components: list[dict], **extra) -> dict:
-    return {"version": "0.3.0.dev0", "name": "o", "ontology": components, **extra}
+    return {"version": "0.3.0.dev0", "name": "o", "entities": components, **extra}
 
 
 def _concept(name: str, **fields) -> dict:
-    return {"concept": name, "type": "EntityType", **fields}
+    return {"name": name, **fields}
 
 
 def _ontology_relationship(name: str, role: str, **fields) -> dict:
@@ -2523,7 +2523,18 @@ def test_ontology_checks_accept_the_flights_example() -> None:
     assert validate_ontology(flights) == []
 
 
-@pytest.mark.parametrize("data", [None, [], {}, {"datasets": []}, {"ontology": {"concept": "A"}}])
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        [],
+        {},
+        {"datasets": []},
+        {"entities": {"name": "A"}},
+        # The former shape declares no concepts the checks read.
+        {"ontology": [{"concept": "A", "type": "EntityType", "extends": ["Ghost"]}]},
+    ],
+)
 def test_ontology_checks_skip_non_ontology_payloads(data: object) -> None:
     assert validate_ontology(data) == []
 
@@ -2532,6 +2543,29 @@ def test_duplicate_concepts_are_reported_once_per_repeat() -> None:
     errors = validate_ontology(_ontology([_concept("Order"), _concept("Order"), _concept("Item")]))
 
     assert errors == ["[Unique] Duplicate concept 'Order' in ontology 'o'"]
+
+
+def test_a_concept_cannot_be_both_an_entity_type_and_a_value_type() -> None:
+    errors = validate_ontology(_ontology([_concept("Amount")], value_types=[_concept("Amount", extends=["Decimal"])]))
+
+    assert errors == ["[Unique] Duplicate concept 'Amount' in ontology 'o'"]
+
+
+def test_value_types_get_the_same_reference_checks() -> None:
+    amount = _concept("Amount", extends=["Ghost"], relationships=[_ontology_relationship("in", "Nobody")])
+
+    errors = validate_ontology({"version": "0.3.0.dev0", "name": "o", "value_types": [amount]})
+
+    assert errors == [
+        "[Reference] Concept 'Amount' extends unknown concept 'Ghost'",
+        "[Reference] Relationship 'Amount.in' has a role played by unknown concept 'Nobody'",
+    ]
+
+
+def test_entity_types_resolve_value_types_declared_in_the_other_list() -> None:
+    order = _concept("Order", relationships=[_ontology_relationship("total", "Amount")])
+
+    assert validate_ontology(_ontology([order], value_types=[_concept("Amount", extends=["Decimal"])])) == []
 
 
 def test_a_duplicate_concept_does_not_repeat_its_reference_errors() -> None:
@@ -2585,14 +2619,14 @@ def test_dangling_ontology_references_are_reported(component: dict, expected: st
 
 
 def test_built_in_concepts_resolve_without_being_declared() -> None:
-    amount = {"concept": "Amount", "type": "ValueType", "extends": ["Decimal"]}
+    amount = _concept("Amount", extends=["Decimal"])
     order = _concept(
         "Order",
         extends=["Any"],
         relationships=[_ontology_relationship("total", "Amount"), _ontology_relationship("placed_on", "DateTime")],
     )
 
-    assert validate_ontology(_ontology([amount, order])) == []
+    assert validate_ontology(_ontology([order], value_types=[amount])) == []
 
 
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
@@ -2658,7 +2692,7 @@ def test_long_extends_chain_does_not_exceed_recursion_limit() -> None:
 
 def test_cycle_closing_a_long_extends_chain_is_reported_once() -> None:
     ontology = _long_ontology_chain(_LONG_CHAIN)
-    ontology["ontology"][-1]["extends"] = ["Concept0"]
+    ontology["entities"][-1]["extends"] = ["Concept0"]
     cycle = [f"Concept{i}" for i in range(_LONG_CHAIN + 1)] + ["Concept0"]
 
     assert validate_ontology(ontology) == [f"[Reference] Concept 'Concept0' extends itself: {' -> '.join(cycle)}"]
@@ -2758,7 +2792,8 @@ def test_ontology_cli_reports_dangling_references(run_validator, offline) -> Non
 
 
 def test_ontology_cli_skips_semantic_checks_when_the_schema_fails(run_validator, offline) -> None:
-    document = _ontology([{"concept": "Order", "extends": ["Ghost"]}])  # missing required type
+    # `type` is no longer a concept property, so the schema rejects the concept.
+    document = _ontology([{"name": "Order", "type": "EntityType", "extends": ["Ghost"]}])
 
     exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
 

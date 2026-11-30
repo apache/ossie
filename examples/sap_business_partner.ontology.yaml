@@ -50,12 +50,10 @@ description: >
   partners, the customer role derived from them, and the customer master data
   maintained per sales area.
 
-ontology:
+value_types:
+  # Value types carrying DDIC domain semantics.
 
-  # ---- Value types carrying DDIC domain semantics -------------------------
-
-  - concept: BusinessPartnerNumber
-    type: ValueType
+  - name: BusinessPartnerNumber
     description: >
       Identifier of a business partner. Technical origin: DDIC domain BU_PARTNER
       (CHAR 10, ALPHA conversion). The leading-zero conversion routine is a
@@ -64,8 +62,7 @@ ontology:
     requires:
       - "LENGTH(BusinessPartnerNumber) <= 10"
 
-  - concept: BusinessPartnerCategory
-    type: ValueType
+  - name: BusinessPartnerCategory
     description: >
       Category of a business partner. Technical origin: DDIC domain BU_TYPE with
       fixed values — 1 = person, 2 = organization, 3 = group. The fixed values
@@ -74,8 +71,7 @@ ontology:
     requires:
       - "BusinessPartnerCategory == '1' OR BusinessPartnerCategory == '2' OR BusinessPartnerCategory == '3'"
 
-  - concept: CustomerNumber
-    type: ValueType
+  - name: CustomerNumber
     description: >
       Identifier of a business partner in its customer role. Technical origin:
       DDIC domain KUNNR (CHAR 10, ALPHA).
@@ -83,8 +79,7 @@ ontology:
     requires:
       - "LENGTH(CustomerNumber) <= 10"
 
-  - concept: CountryCode
-    type: ValueType
+  - name: CountryCode
     description: >
       Country key. Technical origin: DDIC domain LAND1 (CHAR 3); values are
       commonly ISO 3166-1 alpha-2. The value is carried through from
@@ -95,36 +90,30 @@ ontology:
     requires:
       - "LENGTH(CountryCode) <= 3"
 
-  - concept: SalesOrganization
-    type: ValueType
+  - name: SalesOrganization
     description: "Sales organization. DDIC domain VKORG (CHAR 4, check table TVKO)."
     extends: [ String ]
     requires:
       - "LENGTH(SalesOrganization) <= 4"
 
-  - concept: DistributionChannel
-    type: ValueType
+  - name: DistributionChannel
     description: "Distribution channel. DDIC domain VTWEG (CHAR 2, check table TVTW)."
     extends: [ String ]
     requires:
       - "LENGTH(DistributionChannel) <= 2"
 
-  - concept: Division
-    type: ValueType
+  - name: Division
     description: "Division. DDIC domain SPART (CHAR 2, check table TSPA)."
     extends: [ String ]
     requires:
       - "LENGTH(Division) <= 2"
 
-  - concept: PartnerName
-    type: ValueType
+  - name: PartnerName
     description: "Full name of the business partner (BUT000 name fields, concatenated business view)."
     extends: [ String ]
 
-  # ---- Entity types -------------------------------------------------------
-
-  - concept: BusinessPartner
-    type: EntityType
+entities:
+  - name: BusinessPartner
     description: >
       A person, organization, or group with which the company has a business
       interest. Source entity: BusinessPartner (BUT000-class). Identity is
@@ -175,8 +164,7 @@ ontology:
         verbalizes:
           - "{BusinessPartner} acts as customer {CustomerNumber}"
 
-  - concept: Customer
-    type: EntityType
+  - name: Customer
     description: >
       A business partner in its customer role. Source entity: Customer
       (I_Customer). Modeled as a derived subtype: rather than asserting its
@@ -189,8 +177,7 @@ ontology:
     derived_by:
       - "EXISTS ( BusinessPartner.customer_nr )"
 
-  - concept: CustomerSalesArea
-    type: EntityType
+  - name: CustomerSalesArea
     description: >
       Customer master data per sales area. Source entity: CustomerSalesArea
       (KNVV-class), key = Customer + SalesOrganization + DistributionChannel +

@@ -32,9 +32,8 @@ prefixes:
   vs: "http://www.w3.org/2003/06/sw-vocab-status/ns#"
 annotations:
   dc:title: "Friend of a Friend (FOAF) vocabulary"
-ontology:
-  - concept: Person
-    type: EntityType
+entities:
+  - name: Person
     description: "A person."
     iri: foaf:Person
     annotations:

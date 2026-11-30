@@ -35,24 +35,6 @@
 
 Standard enumeration values used throughout the specification.
 
-### Concept types
-
-Ontologies distinguish two different kinds of concepts:
-
-| ConceptType | Description |
-|---------|-------------|
-| `EntityType` | Real-world concept that must be referenced using other information |
-| `ValueType` | A datatype with additional semantics |
-
-An entity type is a concept that represents real-world objects that must be referenced using other
-information. For instance, a person might be referenced by their social security number or private
-e-mail address. In some modeling languages these are called either entities or object types.
-
-A value type is a concept that represents instances of some data type (i.e SQL types like Integer
-or String) with additional semantics. For instance, a social-security number is a string or positive
-integer that comprises exactly nine digits. In some modeling languages these are called data types
-or domains.
-
 ### Built-in concepts
 
 Ontologies come with several built in concepts that can be referred to by name:
@@ -98,14 +80,17 @@ the first one does not already say.
 | `description` | string | No | Human-readable description |
 | `ai_context` | string/object | No | Additional context for AI tools |
 | `requires` | list | No | Expressions that constrain the population of this ontology; each must be non-empty and listed once |
-| `ontology` | list | Yes | Concepts and relationships they group that form this ontology |
+| `entities` | list | if no `value_types` | The [entity types](#concepts) of this ontology and the relationships they group; must be non-empty when present |
+| `value_types` | list | if no `entities` | The [value types](#concepts) of this ontology and the relationships they group; must be non-empty when present |
 | `prefixes` | object | No | Namespace prefixes used to abbreviate [IRIs](#global-identifiers); each prefix's IRI must be non-empty |
 | `ontology_mappings` | list | No | Deprecated; accepted only so existing documents continue to validate. Write mappings as [mapping documents](#mapping-documents) instead |
 | `annotations` | object | No | Open set of annotations for data not covered by this spec (see [Annotations](#annotations)) |
 
 Each component of an ontology declares a concept and lists the relationships where that
-concept plays the first role. The concept's name is the value of the `concept` field, and
-the concept's remaining fields are declared alongside it.
+concept plays the first role. The concept's name is the value of the `name` field, and
+the concept's remaining fields are declared alongside it. An ontology declares at least one
+concept: components that declare entity types are listed under `entities`, and components
+that declare value types under `value_types`.
 
 ### Concepts
 
@@ -113,12 +98,26 @@ Concepts represent the types of things that have meaning in a business setting, 
 or salary. Every ontology implicitly includes all of the [built-in concepts](#built-in-concepts) and
 may refer to them by name without declaring them.
 
+Ontologies distinguish two kinds of concepts, and list each kind separately:
+
+- An **entity type** is a concept that represents real-world objects that must be referenced using
+  other information. For instance, a person might be referenced by their social security number or
+  private e-mail address. In some modeling languages these are called either entities or object types.
+  Entity types are listed under `entities`.
+- A **value type** is a concept that represents instances of some data type (i.e SQL types like
+  Integer or String) with additional semantics. For instance, a social-security number is a string or
+  positive integer that comprises exactly nine digits. In some modeling languages these are called
+  data types or domains. Value types are listed under `value_types`.
+
+The list that holds a concept is what makes it an entity type or a value type, so a concept does
+not declare its kind. Concept names are unique across both lists: a concept cannot be both an
+entity type and a value type.
+
 Concepts have the following schema:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `concept` | string | Yes | Unique name of this concept; must be non-empty |
-| `type` | ConceptType | Yes | Entity type or value type |
+| `name` | string | Yes | Unique name of this concept; must be non-empty |
 | `description` | string | No | Human-readable description |
 | `extends` | list | No | Names of this concept's supertypes; each must be non-empty and listed once |
 | `derived_by` | list | No | Expressions that derive this concept's population; each must be non-empty and listed once |
@@ -127,8 +126,6 @@ Concepts have the following schema:
 | `relationships` | list | No | Relationships where this concept plays the first role |
 | `iri` | string | No | Optional [global identifier](#global-identifiers) of this concept; must be non-empty when present |
 | `annotations` | object | No | Open set of annotations for data not covered by this spec (see [Annotations](#annotations)) |
-
-Each concept is either an entity type or a value type.
 
 ### Extends
 
@@ -144,12 +141,11 @@ implicitly extends the built-in concept `Any`.
 This ontology snippet:
 ```yaml
 name: EnterpriseOntology
-ontology:
-  - concept: SocialSecurityNr
-    type: ValueType
+value_types:
+  - name: SocialSecurityNr
     extends: [Integer]
-  - concept: Employee
-    type: EntityType
+entities:
+  - name: Employee
     extends: [Person]
 ```
 declares two concepts that extend other concepts.
@@ -178,9 +174,8 @@ Each relationship is uniquely identified by prepending its declared name with th
 concept. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Person
-    type: EntityType
+entities:
+  - name: Person
     identify_by: [ nr ]
     relationships:
       - name: nr
@@ -221,9 +216,8 @@ using this schema:
 For instance, in:
 
 ```yaml
-ontology:
-  - concept: Person
-    type: EntityType
+entities:
+  - name: Person
     relationships:
       - name: files_married_joint
         verbalizes: [ "{Person} files married filing joint" ]
@@ -245,9 +239,8 @@ any additional role whose player's name does not distinguish it from other roles
 the same relationship. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Store
-    type: EntityType
+entities:
+  - name: Store
     relationships:
       - name: ships_to_in_days
         roles:
@@ -301,9 +294,8 @@ relationship as a view whose objects or links are derived from those of other co
 relationships. For instance:
 
 ```yaml
-ontology:
-  - concept: Person
-    type: EntityType
+entities:
+  - name: Person
     relationships:
       - name: parent_of
         roles:
@@ -351,9 +343,8 @@ A derived concept is one whose population is derived from that of its supertype 
 using one or more expressions. For instance:
 
 ```yaml
-ontology:
-  - concept: Employee
-    type: EntityType
+entities:
+  - name: Employee
     extends: [Person]
     derived_by: [ "EXISTS ( Person.earns )" ]
 ```
@@ -368,9 +359,8 @@ by declaring conditions that must hold over their populations. When applied to a
 expression must reference the concept, as in:
 
 ```yaml
-ontology:
-  - concept: SocialSecurityNr
-    type: ValueType
+value_types:
+  - name: SocialSecurityNr
     extends: [Integer]
     requires: [ "0 < SocialSecurityNr", "SocialSecurityNr <= 999999999" ]
 ```
@@ -379,9 +369,8 @@ When applied to a relationship, each expression must reference one or more roles
 relationship. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Item
-    type: EntityType
+entities:
+  - name: Item
     relationships:
       - name: offers_in
         roles:
@@ -423,9 +412,8 @@ name: OrganizationOntology
 prefixes:
   foaf: http://xmlns.com/foaf/0.1/
   org: http://www.w3.org/ns/org#
-ontology:
-  - concept: Agent
-    type: EntityType
+entities:
+  - name: Agent
     iri: foaf:Agent
     description: "A generic agent (person, organization, etc.)"
     relationships:
@@ -435,13 +423,12 @@ ontology:
           - concept: Homepage
         multiplicity: ManyToOne
         verbalizes: [ "{Agent} has {Homepage}" ]
-  - concept: Homepage
-    type: ValueType
-    extends: [String]
-  - concept: Organization
-    type: EntityType
+  - name: Organization
     extends: [Agent]
     iri: http://www.w3.org/ns/org#Organization
+value_types:
+  - name: Homepage
+    extends: [String]
 ```
 
 Here `Agent` and `Agent.has_homepage` are identified by QNames that resolve against the `foaf`
@@ -478,9 +465,8 @@ prefixes:
   rdfs: "http://www.w3.org/2000/01/rdf-schema#"
   owl: "http://www.w3.org/2002/07/owl#"
   vs: "http://www.w3.org/2003/06/sw-vocab-status/ns#"
-ontology:
-  - concept: Person
-    type: EntityType
+entities:
+  - name: Person
     description: A person.
     iri: foaf:Person
     annotations:
@@ -573,13 +559,12 @@ When the concept is a value type or an entity type with a simple identifier, the
 a SQL expression. For instance, given this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: SocialSecurityNr
-    type: ValueType
+value_types:
+  - name: SocialSecurityNr
     extends: [ Integer ]
     requires: [ "0 < SocialSecurityNr", "SocialSecurityNr <= 999999999" ]
-  - concept: Person
-    type: EntityType
+entities:
+  - name: Person
     identify_by: [ nr ]
     relationships:
       - name: nr
@@ -621,9 +606,8 @@ Referent mappings have the following schema:
 For instance, consider this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: OrderLineItem
-    type: EntityType
+entities:
+  - name: OrderLineItem
     identify_by: [ "nr", "order" ]
     requires: [ "OrderLineItem.nr", "OrderLineItem.order" ]
     relationships:
@@ -683,9 +667,8 @@ relationship, and so forth.
 For instance, this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: Item
-    type: EntityType
+entities:
+  - name: Item
     identify_by: [ nr ]
     relationships:
       - name: nr
@@ -745,6 +728,13 @@ though `Store` plays a role in three of the relationships.
 ## Version History
 
 - **0.3.0.dev0** (Unreleased; started as 0.2.0.dev0 on 2026-05-29): Basic support for ontologies and logical schema mappings
+  - Breaking: the `ontology` list is replaced by two lists, `entities` and `value_types`, which
+    partition the concepts by kind. The concept `type` field (`EntityType`/`ValueType`) is removed,
+    because the list that holds a concept already says which kind it is. Move each concept to the
+    list its `type` named and drop `type`; an ontology still declares at least one concept.
+  - Breaking: a concept declares its name in `name`, not `concept`, like relationships, roles
+    and the ontology itself. `concept` keeps its meaning wherever it refers to a concept: a role's
+    player, and the concept a concept mapping or object mapping maps to.
   - Breaking: each ontology map's `semantic_model` now requires its own `version`.
   - Breaking: names, IRIs, prefix IRIs and expressions can no longer be empty strings.
   - Breaking: `extends`, `identify_by`, `verbalizes`, and `requires` and `derived_by` wherever

@@ -333,7 +333,7 @@ def test_a_mapping_document_is_the_object_of_its_entries(mapping_schema: dict, m
 
 
 def test_an_ontology_document_has_no_entries_to_hand_over() -> None:
-    ontology = {"name": "sales", "ontology": [], "nonportable_extensions": [_ext("ACME", {})]}
+    ontology = {"name": "sales", "entities": [], "nonportable_extensions": [_ext("ACME", {})]}
 
     assert list(_VALIDATE.iter_nonportable_extensions(ontology)) == []
 
@@ -342,7 +342,7 @@ def _ontology_with_embedded_model(model: dict) -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "sales_ont",
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "entities": [{"name": "Order"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
     }
 

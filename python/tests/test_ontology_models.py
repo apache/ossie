@@ -27,7 +27,6 @@ from pydantic import AfterValidator, ValidationError
 from ossie import (
     OssieConceptComponent,
     OssieConceptMapping,
-    OssieConceptType,
     OssieDocument,
     OssieLinkMapping,
     OssieMultiplicity,
@@ -54,10 +53,9 @@ def ontology_data(document_data: dict) -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "events",
-        "ontology": [
+        "entities": [
             {
-                "concept": "Event",
-                "type": "EntityType",
+                "name": "Event",
                 "identify_by": ["at"],
                 "relationships": [
                     {
@@ -120,7 +118,7 @@ def test_documents_share_the_base_document() -> None:
     ("text", "error", "message"),
     [
         (
-            "name: events\nontology:\n- {concept: Event, type: EntityType}\n",
+            "name: events\nentities:\n- {name: Event}\n",
             ValueError,
             "missing the required property: version",
         ),
@@ -191,7 +189,6 @@ def test_serialization_omits_absent_fields_and_puts_version_first(ontology_data:
 def test_enums_match_the_ontology_schema() -> None:
     defs = _schema("ontology.json")["$defs"]
 
-    assert [member.value for member in OssieConceptType] == defs["ConceptType"]["enum"]
     assert [member.value for member in OssieMultiplicity] == defs["Multiplicity"]["enum"]
 
 
@@ -316,6 +313,7 @@ def test_models_mirror_the_schema_properties() -> None:
         (OssieReferentMapping, {"relationship": "at"}),
         (OssieObjectMapping, {"concept": "Event"}),
         (OssieConceptMapping, {"concept": "Event"}),
+        (OssieOntologyModel, {"name": "events"}),
     ],
 )
 def test_any_of_requires_one_alternative(model: type, data: dict) -> None:
@@ -340,8 +338,8 @@ def test_concept_mapping_lists_cannot_be_empty(data: dict) -> None:
     [
         (OssieRole, {"concept": ""}),
         (OssieOntologyRelationship, {"name": "at", "verbalizes": [""]}),
-        (OssieConceptComponent, {"concept": "Event", "type": "EntityType", "iri": ""}),
-        (OssieConceptComponent, {"concept": "Event", "type": "EntityType", "requires": [""]}),
+        (OssieConceptComponent, {"name": "Event", "iri": ""}),
+        (OssieConceptComponent, {"name": "Event", "requires": [""]}),
         (OssieReferentMapping, {"relationship": "at", "expression": ""}),
         (OssieObjectMapping, {"expression": ""}),
         (OssieConceptMapping, {"concept": "", "object_mappings": [{"expression": "e.id"}]}),
@@ -385,9 +383,9 @@ def test_link_mappings_nest() -> None:
 @pytest.mark.parametrize(
     ("path", "key"),
     [
-        (("ontology", 0), "type"),
-        (("ontology", 0, "relationships", 0), "verbalizes"),
-        (("ontology", 0, "relationships", 0, "roles", 0), "concept"),
+        (("entities", 0), "name"),
+        (("entities", 0, "relationships", 0), "verbalizes"),
+        (("entities", 0, "relationships", 0, "roles", 0), "concept"),
         (("ontology_mappings", 0), "semantic_model"),
     ],
 )
@@ -404,14 +402,73 @@ def test_required_properties(ontology_data: dict, path: tuple, key: str) -> None
 
 
 def test_ontology_requires_a_concept(ontology_data: dict) -> None:
-    ontology_data["ontology"] = []
+    del ontology_data["entities"]
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="requires at least one of 'entities' or 'value_types'"):
         OssieOntologyModel.model_validate(ontology_data)
 
 
+@pytest.mark.parametrize("key", ["entities", "value_types"])
+def test_concept_lists_cannot_be_empty(ontology_data: dict, key: str) -> None:
+    ontology_data[key] = []
+
+    with pytest.raises(ValidationError, match="at least 1 item"):
+        OssieOntologyModel.model_validate(ontology_data)
+
+
+def test_value_types_alone_declare_an_ontology(ontology_data: dict) -> None:
+    del ontology_data["entities"]
+    del ontology_data["ontology_mappings"]
+    ontology_data["value_types"] = [{"name": "Amount", "extends": ["Decimal"]}]
+
+    ontology = OssieOntologyModel.model_validate(ontology_data)
+
+    assert ontology.entities is None
+    assert [concept.name for concept in ontology.value_types] == ["Amount"]
+    assert _dump(ontology) == ontology_data
+
+
+def test_entities_and_value_types_partition_the_concepts(ontology_data: dict) -> None:
+    ontology_data["value_types"] = [{"name": "Amount", "extends": ["Decimal"]}]
+
+    ontology = OssieOntologyModel.model_validate(ontology_data)
+
+    assert [concept.name for concept in ontology.entities] == ["Event"]
+    assert [concept.name for concept in ontology.value_types] == ["Amount"]
+    assert OssieOntologyModel.model_validate(_dump(ontology)) == ontology
+
+
+def test_a_concept_no_longer_declares_its_type() -> None:
+    """The list holding a concept says whether it is an entity type or a value type."""
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        OssieConceptComponent.model_validate({"name": "Event", "type": "EntityType"})
+
+
+def test_a_concept_is_named_by_name() -> None:
+    """`concept` names a concept only where one is referenced: a role, a mapping."""
+    assert OssieConceptComponent.model_validate({"name": "Event"}).name == "Event"
+
+    with pytest.raises(ValidationError) as error:
+        OssieConceptComponent.model_validate({"concept": "Event"})
+
+    assert {(item["loc"], item["msg"]) for item in error.value.errors()} == {
+        (("name",), "Field required"),
+        (("concept",), "Extra inputs are not permitted"),
+    }
+
+
+def test_the_ontology_list_is_no_longer_accepted(ontology_data: dict) -> None:
+    ontology_data["ontology"] = ontology_data.pop("entities")
+
+    with pytest.raises(ValidationError) as error:
+        OssieOntologyModel.model_validate(ontology_data)
+
+    messages = [item["msg"] for item in error.value.errors()]
+    assert "Extra inputs are not permitted" in messages
+
+
 def test_invalid_multiplicity_is_rejected(ontology_data: dict) -> None:
-    ontology_data["ontology"][0]["relationships"][0]["multiplicity"] = "ManyToMany"
+    ontology_data["entities"][0]["relationships"][0]["multiplicity"] = "ManyToMany"
 
     with pytest.raises(ValidationError):
         OssieOntologyModel.model_validate(ontology_data)
@@ -420,10 +477,10 @@ def test_invalid_multiplicity_is_rejected(ontology_data: dict) -> None:
 @pytest.mark.parametrize(
     ("model", "data"),
     [
-        (OssieConceptComponent, {"concept": "E", "type": "EntityType", "extends": ["A", "A"]}),
-        (OssieConceptComponent, {"concept": "E", "type": "EntityType", "identify_by": ["a", "a"]}),
-        (OssieConceptComponent, {"concept": "E", "type": "EntityType", "derived_by": ["x", "x"]}),
-        (OssieConceptComponent, {"concept": "E", "type": "EntityType", "requires": ["x", "x"]}),
+        (OssieConceptComponent, {"name": "E", "extends": ["A", "A"]}),
+        (OssieConceptComponent, {"name": "E", "identify_by": ["a", "a"]}),
+        (OssieConceptComponent, {"name": "E", "derived_by": ["x", "x"]}),
+        (OssieConceptComponent, {"name": "E", "requires": ["x", "x"]}),
         (OssieOntologyRelationship, {"name": "at", "verbalizes": ["{E}", "{E}"]}),
         (OssieOntologyRelationship, {"name": "at", "verbalizes": ["{E}"], "requires": ["x", "x"]}),
         (OssieOntologyRelationship, {"name": "at", "verbalizes": ["{E}"], "derived_by": ["x", "x"]}),
@@ -447,9 +504,8 @@ name: events
 annotations:
   owl:imports: [http://example.com/base]
   missing: null
-ontology:
-- concept: Event
-  type: EntityType
+entities:
+- name: Event
   annotations:
     rdfs:label: {en: Event, de: null}
   relationships:
@@ -474,7 +530,7 @@ def test_annotations_hold_any_json_and_round_trip() -> None:
         "owl:imports": ["http://example.com/base"],
         "missing": None,
     }
-    assert ontology.ontology[0].relationships[0].roles[0].annotations == {"order": 1}
+    assert ontology.entities[0].relationships[0].roles[0].annotations == {"order": 1}
     assert yaml.safe_load(ontology.to_ossie_yaml()) == yaml.safe_load(_ANNOTATED)
     assert OssieOntologyModel.from_ossie_json(ontology.to_ossie_json()) == ontology
 
@@ -490,7 +546,7 @@ def test_annotations_hold_any_json_and_round_trip() -> None:
     ids=["date", "integer-key", "non-finite", "null-object"],
 )
 def test_annotations_must_be_json(annotations: str, message: str) -> None:
-    text = "version: 0.3.0.dev0\nname: events\nontology:\n- {concept: Event, type: EntityType}\n" + annotations
+    text = "version: 0.3.0.dev0\nname: events\nentities:\n- {name: Event}\n" + annotations
 
     with pytest.raises(ValueError, match=message):
         OssieOntologyModel.from_ossie_yaml(text)
