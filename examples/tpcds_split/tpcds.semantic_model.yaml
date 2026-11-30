@@ -17,7 +17,7 @@
 # under the License.
 
 # TPC-DS semantic model, split across files: this model document holds the model-level
-# properties and lists each dataset's own dataset document in dataset_refs.
+# properties and lists each dataset's own dataset document in datasets.
 # Resolving it gives ../tpcds_semantic_model.yaml.
 
 version: 0.3.0.dev0
@@ -28,7 +28,7 @@ ai_context:
     sales, customer, product, and store data from the TPC-DS benchmark. The model
     supports time-based analysis, customer segmentation, product performance, and
     store operations metrics.
-dataset_refs:
+datasets:
 - name: store_sales
   iri: store_sales.dataset.yaml
 - name: date_dim

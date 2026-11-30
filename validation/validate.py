@@ -56,12 +56,13 @@ names is a declared field of the model, identifiers compared as
 expression_language.md compares them. A referenced document is checked against
 its own schema first. A semantic_model_ref may name a split model document.
 
-A split model document (one with dataset_refs) is resolved first: each dataset
-document it lists must be a file in its folder, valid against
-core-spec/ossie-dataset-schema.json, and its datasets are appended to the
-model, which then gets every check, vendor validator and report a single
-document gets. A dataset document given on its own fails. Under a --schema
-other than the core schema both are read as they are.
+A split model document (one whose datasets hold a reference entry) is resolved
+first: each reference is replaced by the dataset of the dataset document it
+names, which must be a file in its folder, valid against
+core-spec/ossie-dataset-schema.json. The model then gets every check, vendor
+validator and report a single document gets. A dataset document given on its
+own fails. Under a --schema other than the core schema both are read as they
+are.
 
 nonportable_extensions payloads are not interpreted unless a vendor is named.
 With --vendor NAME the entries of a semantic model or a mapping document carrying
@@ -2824,7 +2825,7 @@ _MALFORMED_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 
 def dataset_file_name(iri: str) -> str | None:
-    """Return the file name a dataset_refs iri names in the model document's folder, or None if it names none.
+    """Return the file name a dataset reference's iri names in the model document's folder, or None if it names none.
 
     The iri must be a relative reference of one path segment: no scheme, query
     or fragment, and once percent-decoded (strictly, as UTF-8) not empty, . or ..
@@ -2841,6 +2842,12 @@ def dataset_file_name(iri: str) -> str | None:
     return name
 
 
+def has_dataset_reference(data: object) -> bool:
+    """Return whether a semantic model's datasets hold a reference entry (an object with an iri)."""
+    datasets = data.get("datasets") if isinstance(data, dict) else None
+    return isinstance(datasets, list) and any(isinstance(entry, dict) and "iri" in entry for entry in datasets)
+
+
 def _in_file(error: str, file: object) -> str:
     """Name the file a schema error points into."""
     return f"[Schema] {file}: {error.removeprefix('[Schema] ')}"
@@ -2848,30 +2855,30 @@ def _in_file(error: str, file: object) -> str:
 
 def _referenced_dataset(
     reference: dict, label: str, model_path: Path, version: str, entries: frozenset[str] | OSError, schema: dict
-) -> tuple[dict | None, Path | None, list[str]]:
-    """Read the dataset one dataset_refs entry names, with its file, or None and the errors."""
+) -> tuple[dict | None, list[str]]:
+    """Read the dataset one reference entry names, or None and the errors."""
     iri = reference["iri"]
     folder = model_path.parent
     name = dataset_file_name(iri)
     if name is None:
-        return None, None, [f"[Reference] {label} iri '{iri}' is not a file name in the model document's folder"]
+        return None, [f"[Reference] {label} iri '{iri}' is not a file name in the model document's folder"]
     if isinstance(entries, OSError):
-        return None, None, [f"[Reference] {label} iri '{iri}' does not resolve: {entries.strerror or entries}"]
+        return None, [f"[Reference] {label} iri '{iri}' does not resolve: {entries.strerror or entries}"]
     # Matched exactly, so a reference resolves alike on every file system.
     if name not in entries:
-        return None, None, [f"[Reference] {label} iri '{iri}' does not resolve: no such file in the model document's folder"]
+        return None, [f"[Reference] {label} iri '{iri}' does not resolve: no such file in the model document's folder"]
     path = folder / name
     try:
         escapes = path.resolve().parent != folder.resolve()
     except (OSError, RuntimeError) as e:
-        return None, None, [f"[Reference] {label} iri '{iri}' does not resolve: {getattr(e, 'strerror', None) or e}"]
+        return None, [f"[Reference] {label} iri '{iri}' does not resolve: {getattr(e, 'strerror', None) or e}"]
     if escapes:
-        return None, None, [f"[Reference] {label} iri '{iri}' resolves outside the model document's folder"]
+        return None, [f"[Reference] {label} iri '{iri}' resolves outside the model document's folder"]
     document, errors = read_referenced_document(path, iri, label)
     if document is None:
-        return None, None, errors
+        return None, errors
     if "dataset" not in document:
-        return None, None, [f"[Reference] {label} iri '{iri}' is not a dataset document"]
+        return None, [f"[Reference] {label} iri '{iri}' is not a dataset document"]
 
     mismatch = "version" in document and document["version"] != version
     errors = [
@@ -2887,13 +2894,13 @@ def _referenced_dataset(
     dataset = document["dataset"]
     if isinstance(dataset, dict) and "name" in dataset and dataset["name"] != reference["name"]:
         errors.append(f"[Reference] {label} names '{reference['name']}' but {path} declares dataset '{dataset['name']}'")
-    return (None if errors else dataset), path, errors
+    return (None if errors else dataset), errors
 
 
 def resolve_split_model(data: dict, path: Path) -> tuple[dict | None, list[str]]:
     """Resolve a split model document read from path into one ordinary semantic model document.
 
-    The referenced datasets follow the inline ones, in dataset_refs order. On any
+    Each reference is replaced in place by the dataset its document holds. On any
     error, None comes back with every error found; checking the resolved document
     is left to the caller.
     """
@@ -2901,7 +2908,7 @@ def resolve_split_model(data: dict, path: Path) -> tuple[dict | None, list[str]]
     dataset_schema = _schema_at(_REPO_ROOT / DATASET_SCHEMA)
     if model_schema is None or dataset_schema is None:
         return None, [
-            f"[Reference] {path}: the multi-file schemas are not next to this script, so dataset_refs cannot be resolved"
+            f"[Reference] {path}: the multi-file schemas are not next to this script, so dataset references cannot be resolved"
         ]
     errors = [_in_file(error, path) for error in validate_schema(data, model_schema)]
     if errors:
@@ -2911,59 +2918,24 @@ def resolve_split_model(data: dict, path: Path) -> tuple[dict | None, list[str]]
         entries: frozenset[str] | OSError = frozenset(os.listdir(path.parent))
     except OSError as e:
         entries = e
-    referenced: list[tuple[dict, Path]] = []
-    for index, reference in enumerate(data["dataset_refs"]):
-        dataset, dataset_path, diagnostics = _referenced_dataset(
-            reference, f"{path}: dataset_refs -> {index}", path, data["version"], entries, dataset_schema
+    resolved: dict[int, dict] = {}
+    for index, entry in enumerate(data["datasets"]):
+        if "iri" not in entry:
+            continue
+        dataset, diagnostics = _referenced_dataset(
+            entry, f"{path}: datasets -> {index}", path, data["version"], entries, dataset_schema
         )
         errors.extend(diagnostics)
-        if dataset is not None and dataset_path is not None:
-            referenced.append((dataset, dataset_path))
+        if dataset is not None:
+            resolved[index] = dataset
     if errors:
         return None, errors
-    errors = _duplicate_dataset_errors(data.get("datasets", []), path, referenced)
-    if errors:
-        return None, errors
-    return _with_datasets_appended(data, [dataset for dataset, _ in referenced]), []
-
-
-def _duplicate_dataset_errors(inline: list[dict], path: Path, referenced: list[tuple[dict, Path]]) -> list[str]:
-    """Report each referenced dataset name held more than once, naming every file holding it."""
-    holders: dict[str, list[str]] = {}
-    counts: Counter[str] = Counter()
-    for dataset in inline:
-        counts[dataset["name"]] += 1
-        holders.setdefault(dataset["name"], [str(path)])
-    for dataset, dataset_path in referenced:
-        counts[dataset["name"]] += 1
-        files = holders.setdefault(dataset["name"], [])
-        if str(dataset_path) not in files:
-            files.append(str(dataset_path))
-    # Names repeated among the inline datasets alone are left to validate_unique_names.
-    return [
-        f"[Unique] Duplicate dataset name '{name}' in {', '.join(holders[name])}"
-        for name in dict.fromkeys(dataset["name"] for dataset, _ in referenced)
-        if counts[name] > 1
-    ]
-
-
-def _with_datasets_appended(data: dict, datasets: list[dict]) -> dict:
-    """Drop dataset_refs, appending datasets to the inline ones or putting them where dataset_refs was."""
-    resolved = {}
-    for key, value in data.items():
-        if key == "datasets":
-            resolved[key] = [*value, *datasets]
-        elif key == "dataset_refs":
-            if "datasets" not in data:
-                resolved["datasets"] = datasets
-        else:
-            resolved[key] = value
-    return resolved
+    return {**data, "datasets": [resolved.get(i, entry) for i, entry in enumerate(data["datasets"])]}, []
 
 
 def _referenced_split_model_resolved(model: dict | None, model_path: Path | None) -> tuple[dict | None, list[str]]:
     """Resolve a mapping's semantic_model_ref document when it is a split model document."""
-    if model is None or model_path is None or "dataset_refs" not in model:
+    if model is None or model_path is None or not has_dataset_reference(model):
         return model, []
     resolved, diagnostics = resolve_split_model(model, model_path)
     return resolved, [f"[Reference] semantic_model_ref: {error.split('] ', 1)[1]}" for error in diagnostics]
@@ -2974,10 +2946,10 @@ def _multi_file_routed(data: object, schema: object, yaml_path: Path) -> tuple[o
     # Multi-file models belong to the core schema; any other schema reads both kinds as they are.
     if not (isinstance(schema, dict) and schema.get("$id") == CORE_SCHEMA_ID and isinstance(data, dict)):
         return data, []
-    if "dataset_refs" in data:
+    if has_dataset_reference(data):
         return resolve_split_model(data, yaml_path)
     if "dataset" in data:
-        return None, [f"[Reference] {yaml_path} is a dataset document; validate a model document that lists it in dataset_refs"]
+        return None, [f"[Reference] {yaml_path} is a dataset document; validate a model document that references it in datasets"]
     return data, []
 
 

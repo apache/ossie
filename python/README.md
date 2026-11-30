@@ -50,8 +50,8 @@ and, deprecated, embedded `ontology_mappings`.
 `version` and the `to_ossie_*` and `from_ossie_*` methods. An ontology file
 therefore loads with `OssieOntologyModel.from_ossie_yaml(text)`, under the same checks.
 
-A model can also be stored as a split model document (`OssieSplitSemanticModel`) that
-lists dataset documents (`OssieDatasetDocument`) in its folder through `dataset_refs`
+A model can also be stored as a split model document (`OssieSplitSemanticModel`) whose
+`datasets` may reference dataset documents (`OssieDatasetDocument`) in its folder
 (see [Multi-file Models](../core-spec/spec.md#multi-file-models)):
 
 ```python

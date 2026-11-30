@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/apache/ossie/core-spec/ossie-split-model-schema.json",
   "title": "Apache Ossie Split Model Document",
-  "description": "JSON Schema for validating a split model document: a semantic model whose datasets are listed in dataset_refs, each stored in a dataset document in the same folder, and may also be declared inline. Resolving it gives a document validated by ossie-schema.json.",
+  "description": "JSON Schema for validating a split model document as authored: a semantic model whose datasets may reference dataset documents in the same folder. Resolving it gives the document as exchanged, validated by ossie-schema.json.",
   "type": "object",
   "properties": {
     "version": {
@@ -17,16 +17,20 @@
     "ai_context": {
       "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/properties/ai_context"
     },
-    "dataset_refs": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/DatasetReference"
-      },
-      "minItems": 1,
-      "description": "The dataset documents holding this model's other datasets, appended after any inline datasets in this order"
-    },
     "datasets": {
-      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/properties/datasets"
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/Dataset"
+          },
+          {
+            "$ref": "#/$defs/DatasetReference"
+          }
+        ]
+      },
+      "description": "Inline datasets and references to dataset documents in this document's folder; a referenced dataset takes its entry's place"
     },
     "relationships": {
       "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/properties/relationships"
@@ -38,7 +42,7 @@
       "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/properties/nonportable_extensions"
     }
   },
-  "required": ["version", "name", "dataset_refs"],
+  "required": ["version", "name", "datasets"],
   "additionalProperties": false,
   "$defs": {
     "DatasetReference": {

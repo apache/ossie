@@ -27,7 +27,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, cast
 from urllib.parse import quote, unquote_to_bytes
 
 import yaml
@@ -555,8 +555,8 @@ class OssieSemanticModel(OssieDocument):
     def from_ossie_path(cls, path: str | os.PathLike[str]) -> OssieSemanticModel:
         """Read a semantic model file, resolving a split model document from the dataset documents in its folder."""
         path = Path(path)
-        data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
-        if isinstance(data, dict) and "dataset_refs" in data:
+        data: object = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+        if _has_dataset_reference(data):
             return OssieSplitSemanticModel._from_document(data).resolve(_folder_loader(path.parent), model_label=str(path))
         return cls._from_document(data)
 
@@ -604,7 +604,7 @@ class OssieSemanticModel(OssieDocument):
             OssieDatasetReference(name=d.name, iri=quote(name, safe="")) for d, name in zip(self.datasets, names, strict=True)
         ]
         properties = {key: getattr(self, key) for key in type(self).model_fields if key != "datasets"}
-        document = OssieSplitSemanticModel.model_validate({**properties, "dataset_refs": references})
+        document = OssieSplitSemanticModel.model_validate({**properties, "datasets": references})
         return document, [OssieDatasetDocument(version=self.version, dataset=d) for d in self.datasets], names
 
 
@@ -630,13 +630,12 @@ class OssieDatasetDocument(OssieDocument):
 
 
 class OssieSplitSemanticModel(OssieDocument):
-    """A semantic model whose datasets are stored, wholly or partly, in the dataset documents `dataset_refs` lists."""
+    """A semantic model whose `datasets` may reference dataset documents."""
 
     name: str = Field(..., min_length=1)
     description: str | None = None
     ai_context: OssieAIContext | None = None
-    dataset_refs: list[OssieDatasetReference] = Field(..., min_length=1)
-    datasets: list[OssieDataset] | None = Field(default=None, min_length=1)
+    datasets: list[OssieDataset | OssieDatasetReference] = Field(..., min_length=1)
     relationships: list[OssieRelationship] | None = None
     metrics: list[OssieMetric] | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
@@ -644,24 +643,23 @@ class OssieSplitSemanticModel(OssieDocument):
     def resolve(self, load: Callable[[str], str], model_label: str = "<model document>") -> OssieSemanticModel:
         """Resolve into one semantic model; `load` returns the text of the document an iri names.
 
-        Referenced datasets follow the inline ones, in `dataset_refs` order. Raises
-        `ValueError` listing every resolution error, naming this document by
-        `model_label` and each dataset document by its iri.
+        Referenced datasets take their entry's place. Raises `ValueError` listing every
+        resolution error, naming this document by `model_label` and each dataset
+        document by its iri.
         """
         errors: list[str] = []
-        referenced: list[tuple[OssieDataset, str]] = []
-        for index, reference in enumerate(self.dataset_refs):
-            label = f"{model_label}: dataset_refs -> {index}"
-            dataset, diagnostics = _referenced_dataset(reference, label, model_label, self.version, load)
+        datasets: list[OssieDataset | None] = []
+        for index, entry in enumerate(self.datasets):
+            if isinstance(entry, OssieDataset):
+                datasets.append(entry)
+                continue
+            label = f"{model_label}: datasets -> {index}"
+            dataset, diagnostics = _referenced_dataset(entry, label, model_label, self.version, load)
             errors += diagnostics
-            if dataset is not None:
-                referenced.append((dataset, reference.iri))
-        if not errors:
-            errors = _duplicate_dataset_names(self.datasets or [], referenced, model_label)
+            datasets.append(dataset)
         if errors:
             raise ValueError("\n".join(errors))
         properties = {key: getattr(self, key) for key in OssieSemanticModel.model_fields if key != "datasets"}
-        datasets = [*(self.datasets or []), *(dataset for dataset, _ in referenced)]
         return OssieSemanticModel.model_validate({**properties, "datasets": datasets})
 
 
@@ -671,7 +669,7 @@ _IRI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def _dataset_file_name(iri: str) -> str | None:
-    """Return the file name a `dataset_refs` iri names in the model document's folder, or None if it names none.
+    """Return the file name a dataset reference's iri names in the model document's folder, or None if it names none.
 
     The iri must be a relative reference of one path segment: no scheme, query or
     fragment, and once percent-decoded (strictly, as UTF-8) not empty, ``.`` or ``..``
@@ -686,6 +684,14 @@ def _dataset_file_name(iri: str) -> str | None:
     if name in ("", ".", "..") or any(c in name for c in "\0/\\"):
         return None
     return name
+
+
+def _has_dataset_reference(data: object) -> bool:
+    """Return whether a semantic model's datasets hold a reference entry (an object with an iri)."""
+    if not isinstance(data, dict):
+        return False
+    datasets = cast(dict[str, object], data).get("datasets")
+    return isinstance(datasets, list) and any(isinstance(e, dict) and "iri" in e for e in cast(list[object], datasets))
 
 
 def _check_file_names(names: list[str]) -> None:
@@ -798,25 +804,6 @@ def _referenced_dataset(
     if errors or document is None:
         return None, errors
     return document.dataset, []
-
-
-def _duplicate_dataset_names(
-    inline: list[OssieDataset], referenced: list[tuple[OssieDataset, str]], model_label: str
-) -> list[str]:
-    """Report each referenced dataset name held more than once, with every document holding it."""
-    counts: Counter[str] = Counter()
-    holders: dict[str, list[str]] = {}
-    for dataset in inline:
-        counts[dataset.name] += 1
-        holders.setdefault(dataset.name, [model_label])
-    for dataset, iri in referenced:
-        counts[dataset.name] += 1
-        files = holders.setdefault(dataset.name, [])
-        if f"iri '{iri}'" not in files:
-            files.append(f"iri '{iri}'")
-    # Names repeated among the inline datasets alone are left to the validator.
-    repeated = [name for name in dict.fromkeys(dataset.name for dataset, _ in referenced) if counts[name] > 1]
-    return [f"Duplicate dataset name '{name}' in {', '.join(holders[name])}" for name in repeated]
 
 
 def _require_any(model: BaseModel, *names: str) -> None:

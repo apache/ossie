@@ -382,9 +382,10 @@ def test_resolve_leaves_duplicate_dataset_names_to_the_validator(model: dict[str
 
 def test_resolve_uses_a_dataset_document_under_its_own_name_only() -> None:
     model = _split_model(_ref("sold_date", "date_dim.dataset.yaml"), _ref("returned_date", "date_dim.dataset.yaml"))
+    documents = {"date_dim.dataset.yaml": _dataset_document(_orders("date_dim"))}
 
     with pytest.raises(ValueError) as error:
-        _resolve(model, {"date_dim.dataset.yaml": _dataset_document(_orders("date_dim"))})
+        _resolve(model, documents)
 
     message = str(error.value)
     declared = "but iri 'date_dim.dataset.yaml' declares dataset 'date_dim'"

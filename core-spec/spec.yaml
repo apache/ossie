@@ -336,17 +336,19 @@ metrics:
 version: 0.3.0.dev0
 name: string
 
-# Required: The dataset documents holding the model's datasets, appended after
-# any inline datasets in this order
-dataset_refs:
+# Required: Non-empty; each entry a dataset reference or an inline dataset.
+# A referenced dataset takes its entry's place
+datasets:
+  # A dataset reference holds only these two keys
   # Required: Must equal the name of the dataset the referenced document holds
   - name: string
     # Required: The referenced document's file name in this document's folder,
     # one path segment, percent-encoded where needed
     iri: string
 
-# Optional here: inline datasets, non-empty when present
-datasets: []
+  # An inline dataset, as in the Logical Dataset section above
+  - name: string
+    source: string
 
 ---
 # Dataset document: one dataset in its own file
