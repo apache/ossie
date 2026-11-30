@@ -802,6 +802,17 @@ def test_expression_only_mapping_checks_the_referent_and_link_target(offline, ma
     ]
 
 
+def test_expression_only_mapping_accepts_an_inherited_simple_identifier(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    # Party declares the identifier; Customer inherits it.
+    concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append({"concept": "Customer", "object_mappings": [{"expression": "orders.customer_id"}]})
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
 @pytest.mark.parametrize("reference", ["ontology_ref", "semantic_model_ref"])
 def test_mapping_reference_must_name_the_document_it_resolves_to(offline, mapping_schema, tmp_path, reference):
     mapping = _write_mapping_set(tmp_path)
