@@ -3660,7 +3660,7 @@ def main():
     while args:
         arg = args.pop(0)
         if arg == "--help":
-            print(__doc__)
+            print(USAGE)
             sys.exit(0)
         elif arg == "--version":
             print(f"Ossie Semantic Model Validator {VERSION}")

@@ -2803,8 +2803,7 @@ def test_cli_help_exits_zero(monkeypatch, capsys):
     code, output = _run_cli(monkeypatch, capsys, "--help")
 
     assert code == 0
-    assert output.lstrip().startswith("Ossie Semantic Model Validator.")
-    assert "Usage:" in output
+    assert output.strip() == _VALIDATE.USAGE
 
 
 def test_cli_version_exits_zero(monkeypatch, capsys):

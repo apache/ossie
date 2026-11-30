@@ -52,8 +52,8 @@ point the validator at the schema. The default is `core-spec/ossie-schema.json`;
 
 | Flag | Effect |
 | --- | --- |
-| `--help` | Show the full help text and exit 0. |
-| `--version` | Show the validator version and exit 0. |
+| `--help` | Show the usage line. |
+| `--version` | Show the validator version. |
 | `--schema <file>` | Use the specified schema instead of the default. |
 | `--vendor <name>` | Use the registered validator for matching nonportable_extensions entries. Can be specified more than once. |
 | `--report` | Print a portability report for each semantic model that passes schema validation. |
