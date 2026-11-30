@@ -184,6 +184,9 @@ spaces, and that is outside all of the following:
 | `(` ... `)`          | Nested to any depth.                          |
 | `'` ... `'`          | Within, `''` is a quote.                      |
 | `"` ... `"`          | Within, `""` is a quote.                      |
+| `E'...'` or `e'...'` | DuckDB escape string; a backslash-escaped quote does not end it. |
+| `$$...$$`            | DuckDB dollar-quoted string; may span lines.   |
+| `$tag$...$tag$`      | Tag starts with a letter or `_`, then letters, digits or `_`; the closing tag must match exactly. |
 | `/*` ... `*/`        | Not nested.                                   |
 | `--` ... end of line |                                               |
 | `{\|` ... `\|}`      | A raw string; also `{id\|` ... `\|id}`.      |
@@ -498,7 +501,7 @@ that are deterministic:
 
 `createView(name, sql)`
 : Defines a view *name* whose query is *sql*. The query may define
-  measures, using `TO MEASURE AS`. A query that reads the view is
+  measures, using `METRIC()`. A query that reads the view is
   expanded before it is executed (see `expand`).
 
 `expand(sql)`
@@ -509,7 +512,8 @@ that are deterministic:
 
   The view expander replaces each view with its query, as a
   subquery. It replaces each relation of a model with its dataset's
-  source, and each `AGG(m)`, or its synonym `MEASURE(m)`, with the
+  source (a table, or a query as a derived table), and each
+  `AGG(m)`, or its synonym `MEASURE(m)`, with the
   expression of *m*'s metric: its `sql`, or else its expression in
   dialect `OSSIE_SQL_2026` or `ANSI_SQL`. A subquery or CTE that
   projects a measure without evaluating it passes the measure
