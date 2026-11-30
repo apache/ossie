@@ -73,7 +73,7 @@ Use this map to find the document for the layer you are reading or implementing:
 | Portable expressions | [Expression language](../core-spec/expression_language.md), [grammar](../core-spec/grammar/) |
 | Query interfaces | [Relational semantics](../core-spec/relational_semantics.md), [wide-table semantics](../core-spec/wide_table_semantics.md) |
 | Machine-readable schemas | [JSON Schema](../core-spec/ossie-schema.json), [YAML reference](../core-spec/spec.yaml), multi-file models: [split model schema](../core-spec/ossie-split-model-schema.json), [dataset document schema](../core-spec/ossie-dataset-schema.json) |
-| Ontology | [Ontology specification](../ontology/ontology.md), [mapping schema](../ontology/mapping.json) |
+| Ontology | [Ontology specification](../ontology/ontology.md), [ontology schema](../ontology/ontology.json), [mapping schema](../ontology/mapping.json) |
 | Extensions | [Overview](../extensions/README.md), [dialects](../extensions/dialects.md), [vendors](../extensions/vendors.md), [non-portable extensions](../extensions/nonportable_extensions.md) |
 | Compliance | [Overview](../compliance/README.md), [expression cases](../compliance/expressions/), [portability ladder](../compliance/portability/), [query cases](../compliance/query/), [wide-table cases](../compliance/wide_table/) |
 | Examples | [Examples guide](../examples/README.md), [minimal model](../examples/minimal.yaml), [TPC-DS model](../examples/tpcds_semantic_model.yaml), [TPC-DS split across files](../examples/tpcds_split/), [BI SQL shapes](../bi-sql-examples/README.md) |
