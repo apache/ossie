@@ -318,6 +318,8 @@ Within a dataset, field names and dataset-scoped metric names share one namespac
 
 Use `sql` for the primary, portable expression. Optional vendor-specific variants
 can be supplied in `nonportable_dialects` (see the multi-dialect example below).
+Entries in `nonportable_dialects` are useful for preserving converter round trips, but their
+semantics are undefined to Ossie itself (see [Dialects](#dialects)).
 
 **Structure:**
 
@@ -454,6 +456,8 @@ Model-scoped metric expressions refer to dataset fields. Dataset-scoped metric e
 
 Use `sql` for the primary, portable metric expression. Optional vendor-specific
 variants can be supplied in `nonportable_dialects`.
+Entries in `nonportable_dialects` are useful for preserving converter round trips, but their
+semantics are undefined to Ossie itself (see [Dialects](#dialects)).
 
 ```yaml
 expression:
