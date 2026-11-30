@@ -813,6 +813,43 @@ def test_expression_only_mapping_accepts_an_inherited_simple_identifier(offline,
     assert _cross_check(tmp_path, mapping_schema, mapping) == []
 
 
+@pytest.mark.parametrize(
+    ("extends", "expected"),
+    [
+        (["Party", "License"], []),
+        (
+            ["License", "Party"],
+            [
+                "[Reference] concept_mappings -> 1 -> object_mappings -> 0: "
+                "entity 'Customer' has no simple identifier and requires referent_mappings"
+            ],
+        ),
+    ],
+    ids=["simple-first", "compound-first"],
+)
+def test_expression_only_mapping_inherits_the_first_supertype_identifier(offline, mapping_schema, tmp_path, extends, expected):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
+    # License has a compound identifier; the supertype written first decides.
+    ontology["ontology"].append(
+        {
+            "concept": "License",
+            "type": "EntityType",
+            "identify_by": ["acct", "seat_nr"],
+            "relationships": [
+                {"name": name, "roles": [{"concept": "Integer"}], "verbalizes": ["{_} has {Integer}"]}
+                for name in ("acct", "seat_nr")
+            ],
+        }
+    )
+    concepts["Customer"]["extends"] = extends
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append({"concept": "Customer", "object_mappings": [{"expression": "orders.customer_id"}]})
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == expected
+
+
 @pytest.mark.parametrize("reference", ["ontology_ref", "semantic_model_ref"])
 def test_mapping_reference_must_name_the_document_it_resolves_to(offline, mapping_schema, tmp_path, reference):
     mapping = _write_mapping_set(tmp_path)

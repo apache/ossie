@@ -2800,14 +2800,18 @@ class OntologyRelationships:
                 self._identifiers[concept] = component.get("identify_by", [])
 
     def ancestors(self, concept: str) -> list[str]:
-        """Return the concept followed by every concept it extends, each once."""
+        """Return the concept followed by every concept it extends, each once.
+
+        Supertypes are walked depth first in the order extends lists them, as the
+        converters' OntologyReasoner.ref_scheme and lookup_concept_relationship do.
+        """
         found, pending = [], [concept]
         while pending:
             current = pending.pop()
             if current in found:
                 continue
             found.append(current)
-            pending.extend(self._supertypes.get(current, []))
+            pending.extend(reversed(self._supertypes.get(current, [])))
         return found
 
     def find(self, concept: str, name: str) -> dict | None:
@@ -2820,8 +2824,9 @@ class OntologyRelationships:
         """Return whether one expression can identify an object of this concept."""
         if concept in self._value_types:
             return True
-        # The nearest identify_by up the extends chain: a subtype without its own
-        # preferred identifier is referenced the way its supertype is.
+        # The first identify_by up the extends chain, in the order ancestors()
+        # walks it: a subtype without its own preferred identifier is referenced
+        # the way its supertype is.
         identifiers = next((self._identifiers[c] for c in self.ancestors(concept) if self._identifiers.get(c)), [])
         if len(identifiers) != 1:
             return False
