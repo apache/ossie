@@ -42,9 +42,10 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 
 Ontology documents (--schema ontology/ontology.json) are checked for unique
 concept and relationship names, valid namespace-prefix IRIs, and for extends,
-identify_by, roles and QName prefixes that resolve to something declared. Each
-ontology_mappings semantic model gets the same core checks as a standalone model,
-with the mapping path on every diagnostic.
+identify_by, roles and QName prefixes that resolve to something declared, and
+for EntityType / ValueType extends rules (ontology.md). Each ontology_mappings
+semantic model gets the same core checks as a standalone model, with the
+mapping path on every diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
@@ -414,8 +415,18 @@ def _expression_with_first_token_quoted(sql: str, dialect: object) -> object | N
 
 
 # Concepts every ontology includes implicitly (ontology.md, "Built-in concepts")
-BUILT_IN_VALUE_TYPES = {"Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String"}
-BUILT_IN_CONCEPTS = BUILT_IN_VALUE_TYPES | {"Any"}
+BUILT_IN_CONCEPT_KINDS = {
+    "Any": "EntityType",
+    "Boolean": "ValueType",
+    "Date": "ValueType",
+    "DateTime": "ValueType",
+    "Decimal": "ValueType",
+    "Float": "ValueType",
+    "Integer": "ValueType",
+    "String": "ValueType",
+}
+BUILT_IN_CONCEPTS = set(BUILT_IN_CONCEPT_KINDS)
+BUILT_IN_VALUE_TYPES = frozenset(name for name, kind in BUILT_IN_CONCEPT_KINDS.items() if kind == "ValueType")
 
 
 class ValidationWarning(str):
@@ -2638,6 +2649,8 @@ def validate_ontology(data: dict) -> list[str]:
     validate_references: concept names are unique within the ontology,
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
+    Also enforces ontology.md extends rules: entity types extend only entity
+    types, and every value type reaches a built-in value type.
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
@@ -2659,10 +2672,14 @@ def validate_ontology(data: dict) -> list[str]:
         errors.append(f"[Unique] Duplicate concept '{dup}' in ontology '{ontology_name}'")
 
     declared = set(concept_names) | BUILT_IN_CONCEPTS
+    kind_map = dict(BUILT_IN_CONCEPT_KINDS)
     supertypes = {}
     relationships = {}
     for component in components:
         concept = component.get("concept", "<unnamed>")
+        concept_kind = component.get("type")
+        if isinstance(concept, str) and concept_kind in ("EntityType", "ValueType"):
+            kind_map.setdefault(concept, concept_kind)
         rel_names = [r.get("name") for r in as_list(component.get("relationships")) if isinstance(r, dict) and r.get("name")]
         for dup in find_duplicates(rel_names):
             errors.append(f"[Unique] Duplicate relationship '{dup}' in concept '{concept}'")
@@ -2685,12 +2702,42 @@ def validate_ontology(data: dict) -> list[str]:
             pending.extend(supertypes.get(current, []))
         return names
 
+    subtypes: dict[str, list[str]] = {}
+    for concept_name, parents in supertypes.items():
+        for parent in parents:
+            subtypes.setdefault(parent, []).append(concept_name)
+
+    reaches_built_in_vt = set(BUILT_IN_VALUE_TYPES)
+    pending = list(BUILT_IN_VALUE_TYPES)
+    while pending:
+        current = pending.pop()
+        for child in subtypes.get(current, ()):
+            if child not in reaches_built_in_vt:
+                reaches_built_in_vt.add(child)
+                pending.append(child)
+
     for component in components:
         concept = component.get("concept", "<unnamed>")
+        concept_kind = component.get("type")
 
         for supertype in as_list(component.get("extends")):
-            if isinstance(supertype, str) and supertype not in declared:
+            if not isinstance(supertype, str):
+                continue
+            if supertype not in declared:
                 errors.append(f"[Reference] Concept '{concept}' extends unknown concept '{supertype}'")
+                continue
+            if concept_kind not in ("EntityType", "ValueType"):
+                continue
+            super_kind = kind_map.get(supertype)
+            if super_kind is None or concept_kind == super_kind:
+                continue
+            if concept_kind == "EntityType":
+                errors.append(f"[Reference] Entity type '{concept}' cannot extend value type '{supertype}'")
+            else:
+                errors.append(f"[Reference] Value type '{concept}' cannot extend entity type '{supertype}'")
+
+        if concept_kind == "ValueType" and isinstance(concept, str) and concept not in reaches_built_in_vt:
+            errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
         for identifier in as_list(component.get("identify_by")):
             if isinstance(identifier, str) and identifier not in inherited_relationships(concept):
@@ -2966,7 +3013,7 @@ class OntologyRelationships:
     def __init__(self, components: list[dict]):
         self._declared: dict[str, dict[str, dict]] = {}
         self._supertypes: dict[str, list[str]] = {}
-        self._value_types = BUILT_IN_VALUE_TYPES.copy()
+        self._value_types = set(BUILT_IN_VALUE_TYPES)
         self._identifiers: dict[str, list[str]] = {}
         for component in components:
             concept = component["concept"]

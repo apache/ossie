@@ -2598,6 +2598,91 @@ def test_built_in_concepts_resolve_without_being_declared() -> None:
     assert validate_ontology(_ontology([amount, order])) == []
 
 
+def test_entity_type_cannot_extend_a_value_type() -> None:
+    errors = validate_ontology(_ontology([_concept("Bad", extends=["String"])]))
+
+    assert errors == ["[Reference] Entity type 'Bad' cannot extend value type 'String'"]
+
+
+def test_value_type_without_extends_is_reported() -> None:
+    floating = {"concept": "Floating", "type": "ValueType"}
+
+    errors = validate_ontology(_ontology([floating]))
+
+    assert errors == ["[Reference] Value type 'Floating' does not extend a built-in value type"]
+
+
+def test_value_type_cannot_extend_an_entity_type() -> None:
+    person = _concept("Person")
+    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Person"]}
+
+    errors = validate_ontology(_ontology([person, bad]))
+
+    assert errors == [
+        "[Reference] Value type 'BadVT' cannot extend entity type 'Person'",
+        "[Reference] Value type 'BadVT' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_may_extend_another_value_type_that_reaches_a_builtin() -> None:
+    money = {"concept": "Money", "type": "ValueType", "extends": ["Decimal"]}
+    salary = {"concept": "Salary", "type": "ValueType", "extends": ["Money"]}
+
+    assert validate_ontology(_ontology([money, salary])) == []
+
+
+def test_entity_type_without_extends_is_accepted() -> None:
+    assert validate_ontology(_ontology([_concept("Person")])) == []
+
+
+def test_entity_type_cannot_extend_a_declared_value_type() -> None:
+    amount = {"concept": "Amount", "type": "ValueType", "extends": ["Decimal"]}
+    order = _concept("Order", extends=["Amount"])
+
+    errors = validate_ontology(_ontology([amount, order]))
+
+    assert errors == ["[Reference] Entity type 'Order' cannot extend value type 'Amount'"]
+
+
+def test_value_type_cycle_without_built_in_root_terminates() -> None:
+    a = {"concept": "A", "type": "ValueType", "extends": ["B"]}
+    b = {"concept": "B", "type": "ValueType", "extends": ["A"]}
+
+    errors = validate_ontology(_ontology([a, b]))
+
+    assert errors == [
+        "[Reference] Value type 'A' does not extend a built-in value type",
+        "[Reference] Value type 'B' does not extend a built-in value type",
+        "[Reference] Concept 'A' extends itself: A -> B -> A",
+    ]
+
+
+def test_value_type_cannot_extend_any() -> None:
+    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Any"]}
+
+    errors = validate_ontology(_ontology([bad]))
+
+    assert errors == [
+        "[Reference] Value type 'BadVT' cannot extend entity type 'Any'",
+        "[Reference] Value type 'BadVT' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_with_empty_extends_is_reported() -> None:
+    floating = {"concept": "Floating", "type": "ValueType", "extends": []}
+
+    errors = validate_ontology(_ontology([floating]))
+
+    assert errors == ["[Reference] Value type 'Floating' does not extend a built-in value type"]
+
+
+def test_long_value_type_chain_reaches_built_in() -> None:
+    components = [{"concept": f"VT{i}", "type": "ValueType", "extends": [f"VT{i + 1}"]} for i in range(_LONG_CHAIN)]
+    components.append({"concept": f"VT{_LONG_CHAIN}", "type": "ValueType", "extends": ["Decimal"]})
+
+    assert validate_ontology(_ontology(components)) == []
+
+
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
     party = _concept("Party", relationships=[_ontology_relationship("nr", "Integer")])
     person = _concept("Person", extends=["Party"], identify_by=["nr"])
