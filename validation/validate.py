@@ -3004,11 +3004,12 @@ class OntologyRelationships:
             return True
         # The first identify_by up the extends chain, in the order ancestors()
         # walks it: a subtype without its own preferred identifier is referenced
-        # the way its supertype is.
-        identifiers = next((self._identifiers[c] for c in self.ancestors(concept) if self._identifiers.get(c)), [])
-        if len(identifiers) != 1:
+        # the way its supertype is. Its names resolve on the concept that declares
+        # it, so a relationship of the same name elsewhere does not replace them.
+        declaring = next((c for c in self.ancestors(concept) if self._identifiers.get(c)), None)
+        if declaring is None or len(self._identifiers[declaring]) != 1:
             return False
-        relationship = self.find(concept, identifiers[0])
+        relationship = self.find(declaring, self._identifiers[declaring][0])
         roles = relationship.get("roles", []) if relationship else []
         # The entity plays the implicit first role of a binary relationship.
         return len(roles) == 1 and roles[0]["concept"] in self._value_types
@@ -3022,14 +3023,16 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     built-in concept, every relationship a referent or link mapping names must
     be declared on the concept whose mapping names it, directly or through
     extends, with a role for nested referents to resolve on and at the link
-    level its arity calls for, and every dataset.field an expression names
-    must be a field of that semantic model, comparing identifiers the way
-    expression_language.md does: regular ones without regard to case, quoted
-    ones as written, and the model's names the way a reference to them reads
-    (declared_name). A dataset that declares no fields list exposes no fields
-    (spec.md, Name Resolution). An empty expression is an error, as in the core
-    checks, and one that does not parse as a SQL expression is skipped with a
-    warning, as is every one when sqlglot is missing.
+    level its arity calls for, an expression alone must map a value type or an
+    entity with a simple identifier, its own or inherited through extends, and
+    every dataset.field an expression names must be a field of that semantic
+    model, comparing identifiers the way expression_language.md does: regular
+    ones without regard to case, quoted ones as written, and the model's names
+    the way a reference to them reads (declared_name). A dataset that declares
+    no fields list exposes no fields (spec.md, Name Resolution). An empty
+    expression is an error, as in the core checks, and one that does not parse
+    as a SQL expression is skipped with a warning, as is every one when sqlglot
+    is missing.
     Relative iri are read from base, the mapping document's own directory. A
     reference that cannot be followed, or whose document fails its schema,
     skips its half of the checks, see resolve_document_reference and
@@ -3125,7 +3128,7 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
 
 
 def mapping_relationship_errors(concept_mappings: object, concepts: set, relationships: OntologyRelationships) -> list[str]:
-    """Report the relationships a mapping names that its ontology does not declare.
+    """Report the relationships and identifiers of a mapping that do not fit its ontology.
 
     A referent mapping names a relationship of the concept being mapped, and its
     nested referent mappings name relationships of the concept that plays the
@@ -3136,6 +3139,8 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
     concept itself maps that concept instead, at the root as well (ontology.md,
     Object mappings and Link mappings). A relationship written as Concept.name
     names the concept being mapped or one it extends, as in the spec examples.
+    An expression without referent mappings maps a value type or an entity with
+    a simple identifier (OntologyRelationships.allows_expression_only).
     """
     errors = []
 
