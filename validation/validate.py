@@ -1789,7 +1789,7 @@ def _expressions_in(
             text=sql,
             field_names=names_for(PORTABLE_DIALECT),
         )
-    for dialect_expr in as_list(expression.get("dialects")):
+    for dialect_expr in as_list(expression.get("nonportable_dialects")):
         if not isinstance(dialect_expr, dict):
             continue
         text = dialect_expr.get("expression")
