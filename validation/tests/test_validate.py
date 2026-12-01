@@ -3629,6 +3629,11 @@ def _warning_text(errors: list) -> list[str]:
             ["LIKE(col,'%foo%')", "NOT(LIKE(col,'%foo%'))"],
         ),
         (
+            "SUM(CASE WHEN other IS DISTINCT FROM col THEN amt ELSE 0 END)",
+            "SUM(CASE WHEN other IS NOT DISTINCT FROM col THEN amt ELSE 0 END)",
+            ["NULLSAFENEQ(col,other)", "NULLSAFEEQ(col,other)"],
+        ),
+        (
             "SUM(amount) * 12345678901234567890123",
             "SUM(amount) * 12345678901234567890124",
             ["12345678901234567890123", "12345678901234567890124"],
@@ -3670,6 +3675,29 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(CASE is_active WHEN TRUE THEN amount END)",
             "SUM(CASE is_active WHEN FALSE THEN amount END)",
             ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['EQ(is_active,0)']"],
+        ),
+        # So does a DECODE.
+        (
+            "SUM(DECODE(region, 'EU', amount))",
+            "SUM(DECODE(region, 'US', amount))",
+            ["EQ(region,'EU')", "EQ(region,'US')"],
+        ),
+        # A DECODE matches NULL to NULL, which a simple CASE does not.
+        (
+            "SUM(DECODE(region, NULL, amount))",
+            "SUM(CASE region WHEN NULL THEN amount END)",
+            ["IS(region,null)", "EQ(region,null)"],
+        ),
+        (
+            "SUM(DECODE(region, home_region, amount))",
+            "SUM(CASE region WHEN home_region THEN amount END)",
+            ["NULLSAFEEQ(home_region,region)", "EQ(home_region,region)"],
+        ),
+        # Only DECODE(TRUE, ...) is a searched CASE.
+        (
+            "SUM(DECODE(TRUE, is_active = 1, amount))",
+            "SUM(DECODE(FALSE, is_active = 1, amount))",
+            ["ANSI_SQL=['EQ(is_active,1)']", "NULLSAFEEQ(is_active = 1,0)"],
         ),
         (
             "SUM(CASE WHEN orders.region = 'EU' THEN orders.amount ELSE 0 END)",
@@ -3763,6 +3791,31 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             # An IF used as the operand is still a condition.
             ("ANSI_SQL", "SUM(CASE IF(is_active, 1, 0) WHEN 1 THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN IF(is_active, 1, 0) = 1 THEN amt END)"),
+        ],
+        [
+            # A DECODE over literal search values is the simple CASE it abbreviates.
+            ("ANSI_SQL", "SUM(CASE region WHEN 'EU' THEN amt WHEN 'US' THEN 0 ELSE 1 END)"),
+            ("SNOWFLAKE", "SUM(DECODE(region, 'EU', amt, 'US', 0, 1))"),
+            ("REDSHIFT", "SUM(CASE WHEN region = 'EU' THEN amt WHEN region = 'US' THEN 0 ELSE 1 END)"),
+        ],
+        [
+            # Its NULL search value is IS NULL.
+            ("ANSI_SQL", "SUM(CASE WHEN region IS NULL THEN amt END)"),
+            ("SNOWFLAKE", "SUM(DECODE(region, NULL, amt))"),
+            ("REDSHIFT", "SUM(DECODE(region, (NULL), amt))"),
+        ],
+        [
+            # Any other search value is compared null-safe, which has three
+            # more spellings and no operand order.
+            ("ANSI_SQL", "SUM(CASE WHEN region IS NOT DISTINCT FROM home_region THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(home_region, region, amt))"),
+            ("DATABRICKS", "SUM(CASE WHEN home_region <=> region THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, home_region) THEN amt END)"),
+        ],
+        [
+            # DECODE(TRUE, ...) is a searched CASE.
+            ("ANSI_SQL", "SUM(CASE WHEN region = 'EU' THEN amt ELSE 0 END)"),
+            ("SNOWFLAKE", "SUM(DECODE(TRUE, region = 'EU', amt, 0))"),
         ],
         [
             ("ANSI_SQL", "amt > 100"),

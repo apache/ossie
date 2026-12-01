@@ -2000,7 +2000,30 @@ _FLIPPED_COMPARISON = {
     "LTE": "GTE",
     "EQ": "EQ",
     "NEQ": "NEQ",
+    "NULLSAFEEQ": "NULLSAFEEQ",
+    "NULLSAFENEQ": "NULLSAFENEQ",
 }
+
+# The comparison nodes ``_predicate_token`` reads.
+_COMPARISONS = (
+    (
+        exp.EQ,
+        exp.NEQ,
+        exp.GT,
+        exp.GTE,
+        exp.LT,
+        exp.LTE,
+        exp.NullSafeEQ,
+        exp.NullSafeNEQ,
+        exp.EqualNull,
+        exp.In,
+        exp.Is,
+        exp.Between,
+        exp.Like,
+    )
+    if SQLGLOT_AVAILABLE
+    else ()
+)
 
 # Calls that make a metric non-reproducible or side-effecting. Read from the
 # parsed tree only; the expression is never executed (GitHub issue #279).
@@ -2015,7 +2038,8 @@ _IMPURE_CALLS = {
 
 def _predicate_token(node) -> str:
     """Normalise one comparison so operand order and IN-list order do not matter."""
-    kind = type(node).__name__.upper()
+    # Snowflake's EQUAL_NULL(a, b) is a IS NOT DISTINCT FROM b.
+    kind = "NULLSAFEEQ" if isinstance(node, exp.EqualNull) else type(node).__name__.upper()
     left = _comparison_operand(node.this)
     if isinstance(node, exp.In):
         items = sorted(_comparison_operand(item) for item in (node.expressions or []))
@@ -2084,6 +2108,47 @@ def _simple_case_comparisons(tree) -> Iterator["exp.EQ"]:
                 yield exp.EQ(this=case.this.copy(), expression=branch.this.copy())
 
 
+def _decode_search_values(decode) -> list:
+    """Return the values a ``DECODE`` compares its first argument to.
+
+    They alternate with the results. The last argument is a result or the
+    default, never a search value.
+    """
+    return decode.expressions[1:-1:2]
+
+
+def _is_searched_decode(decode) -> bool:
+    """Whether *decode* is ``DECODE(TRUE, qty > 1, ...)``.
+
+    That is a searched ``CASE`` in another spelling: each search value is a
+    condition, not a value ``TRUE`` is compared to.
+    """
+    operand = decode.expressions[0].unnest()
+    return isinstance(operand, exp.Boolean) and operand.this is True
+
+
+def _decode_comparisons(tree) -> Iterator["exp.Binary"]:
+    """Yield the comparison each search value of a ``DECODE`` makes.
+
+    ``DECODE(region, 'EU', amount)`` filters as ``CASE region WHEN 'EU' THEN
+    amount END``. Unlike that ``CASE``, ``DECODE`` matches NULL to NULL, so
+    only a literal other than NULL is ``x = v``. NULL is ``x IS NULL``, and
+    any other search value is ``x IS NOT DISTINCT FROM y``.
+    """
+    for decode in tree.find_all(exp.DecodeCase):
+        if _is_searched_decode(decode):
+            continue
+        operand = decode.expressions[0]
+        for search in _decode_search_values(decode):
+            if not _is_literal_operand(search):
+                compare = exp.NullSafeEQ
+            elif isinstance(search.unnest(), exp.Null):
+                compare = exp.Is
+            else:
+                compare = exp.EQ
+            yield compare(this=operand.copy(), expression=search.copy())
+
+
 # What a boolean condition may nest a tested column under.
 _CONNECTIVES = (exp.Paren, exp.Not, exp.And, exp.Or) if SQLGLOT_AVAILABLE else ()
 
@@ -2100,8 +2165,8 @@ def _tested_columns(tree) -> Iterator["exp.Column"]:
     (``_simple_case_comparisons``).
 
     A column anywhere else is not read, though it may still be a test: the
-    argument of ``COUNT_IF``, or the operand of ``CAST``, ``COALESCE`` or
-    ``DECODE``. Such a spelling on one side and a bare tested column on the
+    argument of ``COUNT_IF``, or the operand of ``CAST`` or ``COALESCE``.
+    Such a spelling on one side and a bare tested column on the
     other report drift, as a comparison under ``CAST`` already does
     (``qty > 100`` against ``CAST(qty AS INT) > 100``).
     """
@@ -2135,10 +2200,10 @@ def _expression_signature(tree, dialect: str) -> tuple:
     """Aggregate class, columns, arithmetic constants, and filter predicates.
 
     Rendered SQL is not compared: ``NVL`` and ``COALESCE``, ``FILTER`` and
-    ``CASE``, ``CASE x WHEN y`` and ``CASE WHEN x = y``, and swapped
-    comparison operands share a signature. Constants
-    that only exist to spell a filter (``ELSE 0``, ``col = 1``) are not
-    arithmetic, so they stay out of the constant set.
+    ``CASE``, ``CASE x WHEN y`` and ``CASE WHEN x = y``, ``DECODE(x, 1, ...)``
+    and ``CASE WHEN x = 1``, and swapped comparison operands share a
+    signature. Constants that only exist to spell a filter (``ELSE 0``,
+    ``col = 1``) are not arithmetic, so they stay out of the constant set.
 
     Columns keep their qualifier, since it names the dataset or ``source`` the
     column comes from. They are read with ``iter_columns``, so the unit of a
@@ -2168,11 +2233,9 @@ def _expression_signature(tree, dialect: str) -> tuple:
             if constant is not None:
                 constants.add(constant)
     predicates = frozenset(
-        [
-            _predicate_token(node)
-            for node in tree.find_all(exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.In, exp.Is, exp.Between, exp.Like)
-        ]
+        [_predicate_token(node) for node in tree.find_all(*_COMPARISONS)]
         + [_predicate_token(comparison) for comparison in _simple_case_comparisons(tree)]
+        + [_predicate_token(comparison) for comparison in _decode_comparisons(tree)]
         + [_tested_column_token(column) for column in _tested_columns(tree)]
     )
     return tuple(sorted(aggregates)), columns, frozenset(constants), predicates
