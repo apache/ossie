@@ -251,6 +251,7 @@ class OssieVendor(str, Enum):  # noqa: UP042
     OMNI = "OMNI"
     PRECISELY = "PRECISELY"
     GASP = "GASP"
+    CARTO = "CARTO"
 
 
 class OssieAIContextObject(BaseModel):
