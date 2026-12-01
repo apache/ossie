@@ -92,8 +92,8 @@ concept_mappings:
           - relationship: exit_date
             expression: "EMPLOYEE_EXIT.EXIT_DATE"
     link_mappings:
-      # The unary flag holds for exactly the rows marked regrettable, the same
-      # shape as `FLIGHT.id WHERE ( FLIGHT.cancelled == TRUE )`.
+      # `regrettable` is a unary flag: it holds only for exits where
+      # REGRETTABLE is TRUE, so both parts of the identifier carry that filter.
       - object_mapping:
           referent_mappings:
             - relationship: employee
