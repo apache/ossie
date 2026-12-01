@@ -2732,18 +2732,12 @@ def validate_ontology(data: dict) -> list[str]:
             if super_kind is None or concept_kind == super_kind:
                 continue
             if concept_kind == "EntityType":
-                errors.append(
-                    f"[Reference] Entity type '{concept}' cannot extend value type '{supertype}'"
-                )
+                errors.append(f"[Reference] Entity type '{concept}' cannot extend value type '{supertype}'")
             else:
-                errors.append(
-                    f"[Reference] Value type '{concept}' cannot extend entity type '{supertype}'"
-                )
+                errors.append(f"[Reference] Value type '{concept}' cannot extend entity type '{supertype}'")
 
         if concept_kind == "ValueType" and isinstance(concept, str) and concept not in reaches_built_in_vt:
-            errors.append(
-                f"[Reference] Value type '{concept}' does not extend a built-in value type"
-            )
+            errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
         for identifier in as_list(component.get("identify_by")):
             if isinstance(identifier, str) and identifier not in inherited_relationships(concept):

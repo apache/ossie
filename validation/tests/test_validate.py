@@ -2677,10 +2677,7 @@ def test_value_type_with_empty_extends_is_reported() -> None:
 
 
 def test_long_value_type_chain_reaches_built_in() -> None:
-    components = [
-        {"concept": f"VT{i}", "type": "ValueType", "extends": [f"VT{i + 1}"]}
-        for i in range(_LONG_CHAIN)
-    ]
+    components = [{"concept": f"VT{i}", "type": "ValueType", "extends": [f"VT{i + 1}"]} for i in range(_LONG_CHAIN)]
     components.append({"concept": f"VT{_LONG_CHAIN}", "type": "ValueType", "extends": ["Decimal"]})
 
     assert validate_ontology(_ontology(components)) == []
