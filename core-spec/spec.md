@@ -103,6 +103,8 @@ not define a bundle format or cross-model references.
 | `datasets` | array | Yes | Collection of logical datasets (fact and dimension tables) |
 | `relationships` | array | No | Defines how logical datasets are connected |
 | `metrics` | array | No | Model-scoped metrics: for aggregations that span datasets or need to be aware of cross-dataset concepts. See [Metric Scoping](#metric-scoping). |
+| `actions` | array | No | Draft. Logical write operations the model supports. See [Actions](actions.md). |
+| `constraints` | array | No | Draft. Reusable boolean business rules over the model's datasets. See [Constraint Object](actions.md#4-constraint-object-layer-1-shared-business-rules). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes for extensibility |
 
 ### Example
