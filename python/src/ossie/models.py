@@ -221,6 +221,14 @@ _TEMPORAL_DATA_TYPES = frozenset(
 )
 
 
+class OssieCardinality(str, Enum):  # noqa: UP042
+    """Relationship cardinality, from `from` to `to`; absent means `MANY_TO_ONE`."""
+
+    MANY_TO_ONE = "ManyToOne"
+    ONE_TO_ONE = "OneToOne"
+    ONE_TO_MANY = "OneToMany"
+
+
 class OssieVendor(str, Enum):  # noqa: UP042
     """Well-known vendor values.
 
@@ -294,12 +302,12 @@ class OssieExpression(BaseModel):
 
     # Primary, portable expression written in OSSIE_SQL_2026.
     sql: str | None = Field(default=None, min_length=1)
-    dialects: list[OssieDialectExpression] | None = Field(default=None, min_length=1)
+    nonportable_dialects: list[OssieDialectExpression] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
-    def _require_sql_or_dialects(self) -> OssieExpression:
-        if self.sql is None and not self.dialects:
-            raise ValueError("expression requires at least one of 'sql' or 'dialects'")
+    def _require_sql_or_nonportable_dialects(self) -> OssieExpression:
+        if self.sql is None and not self.nonportable_dialects:
+            raise ValueError("expression requires at least one of 'sql' or 'nonportable_dialects'")
         return self
 
 
@@ -420,7 +428,7 @@ class OssieDataset(BaseModel):
 
 
 class OssieRelationship(BaseModel):
-    """Foreign key relationship between datasets."""
+    """Equality conditions between the fields of two datasets."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -429,8 +437,19 @@ class OssieRelationship(BaseModel):
     to: str = Field(..., min_length=1)
     from_columns: list[str] = Field(..., min_length=1)
     to_columns: list[str] = Field(..., min_length=1)
+    # None when omitted, so a round trip does not add the key. None means MANY_TO_ONE.
+    cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+    @model_validator(mode="after")
+    def _require_equal_column_arity(self) -> Self:
+        if len(self.from_columns) != len(self.to_columns):
+            raise ValueError(
+                f"from_columns ({len(self.from_columns)}) and "
+                f"to_columns ({len(self.to_columns)}) must have the same number of columns"
+            )
+        return self
 
 
 # The specification version every Ossie document declares. Each schema pins it with
