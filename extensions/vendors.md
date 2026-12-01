@@ -118,6 +118,7 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | Vendor | Description |
 |--------|-------------|
 | `ATACCAMA` | Ataccama-specific attributes |
+| `CARTO` | CARTO-specific attributes |
 | `DATABRICKS` | Databricks-specific attributes |
 | `DBT` | dbt-specific attributes |
 | `GASP` | GASP Standard-specific attributes (SaaS metrics) |
