@@ -1972,7 +1972,13 @@ def _column_key(column) -> str:
 
 
 def _comparison_operand(node) -> str:
-    """One side of a comparison, ignoring dialect spelling of the same value."""
+    """One side of a comparison, ignoring dialect spelling of the same value.
+
+    Anything but a column or a literal is keyed by its SQL, rendered in lower
+    case. ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')`` then
+    share a key, and a call has two when two dialects parse it differently or
+    when one entry quotes a column in it.
+    """
     if node is None:
         return ""
     while isinstance(node, exp.Paren):
@@ -2020,6 +2026,7 @@ _COMPARISONS = (
         exp.Is,
         exp.Between,
         exp.Like,
+        exp.ILike,
     )
     if SQLGLOT_AVAILABLE
     else ()
@@ -2149,40 +2156,52 @@ def _decode_comparisons(tree) -> Iterator["exp.Binary"]:
             yield compare(this=operand.copy(), expression=search.copy())
 
 
-# What a boolean condition may nest a tested column under.
+# What a boolean condition may nest a test under.
 _CONNECTIVES = (exp.Paren, exp.Not, exp.And, exp.Or) if SQLGLOT_AVAILABLE else ()
 
+# Where the signature reads a condition of its own. A boolean test that holds
+# one is read through it.
+_CONDITIONS = (*_COMPARISONS, exp.If, exp.DecodeCase) if SQLGLOT_AVAILABLE else ()
 
-def _tested_columns(tree) -> Iterator["exp.Column"]:
-    """Yield the columns a filter tests as a boolean rather than by comparison.
 
-    Such a column is written ``is_active``, not ``is_active = TRUE``.
-    Only a slot where SQL requires a boolean is read: the ``WHERE`` of a
-    ``FILTER``, and the condition of a searched ``CASE WHEN`` or ``IF``. A
-    column there is a predicate on its own, which ``_predicate_token`` never
-    sees because there is no comparison node to visit. The ``WHEN`` of a simple
-    ``CASE x WHEN y`` is not such a slot: ``y`` is compared to ``x``
+def _boolean_tests(tree) -> Iterator["exp.Expression"]:
+    """Yield what a filter tests as a boolean with no comparison to read.
+
+    Such a test is written ``is_active`` or ``STARTSWITH(status, 'A')``, not
+    ``is_active = TRUE``. Only a slot where SQL requires a boolean is read: the
+    ``WHERE`` of a ``FILTER``, the condition of a searched ``CASE WHEN`` or
+    ``IF``, and a search value of ``DECODE(TRUE, ...)``. A test there is a
+    predicate on its own, which ``_predicate_token`` never sees because there
+    is no comparison node to visit. The ``WHEN`` of a simple ``CASE x WHEN y``
+    is not such a slot: ``y`` is compared to ``x``
     (``_simple_case_comparisons``).
 
-    A column anywhere else is not read, though it may still be a test: the
-    argument of ``COUNT_IF``, or the operand of ``CAST`` or ``COALESCE``.
-    Such a spelling on one side and a bare tested column on the
-    other report drift, as a comparison under ``CAST`` already does
-    (``qty > 100`` against ``CAST(qty AS INT) > 100``).
+    A literal in such a slot, as in ``WHEN TRUE``, does not depend on the row
+    and is not read. Neither is a test that holds a condition of its own,
+    which is read in its place: ``COALESCE(region = 'EU', FALSE)`` stays
+    ``region = 'EU'``, and a ``NOT`` above it goes unseen.
+
+    A test anywhere else is not read, such as the argument of ``COUNT_IF``.
+    A test is read whole, so ``CAST(is_active AS BOOLEAN)`` on one side and a
+    bare ``is_active`` on the other report drift, as a comparison under
+    ``CAST`` already does (``qty > 100`` against ``CAST(qty AS INT) > 100``).
     """
     conditions = [
         node.this for node in tree.find_all(exp.Where, exp.If) if node.this is not None and not _is_simple_case_branch(node)
     ]
+    for decode in tree.find_all(exp.DecodeCase):
+        if _is_searched_decode(decode):
+            conditions.extend(_decode_search_values(decode))
     while conditions:
         node = conditions.pop()
-        if isinstance(node, exp.Column):
-            yield node
-        elif isinstance(node, _CONNECTIVES):
+        if isinstance(node, _CONNECTIVES):
             conditions.extend(operand for operand in (node.this, node.args.get("expression")) if operand is not None)
+        elif not _is_literal_operand(node) and node.find(*_CONDITIONS) is None:
+            yield node
 
 
-def _tested_column_token(column) -> str:
-    """Write a tested column as the comparison it stands for.
+def _boolean_test_token(test) -> str:
+    """Write a boolean test as the comparison it stands for.
 
     ``WHERE is_active`` and ``WHERE is_active = TRUE`` then share one token.
     Since ``TRUE`` and ``1`` already share one (``_comparison_operand``), the
@@ -2190,8 +2209,8 @@ def _tested_column_token(column) -> str:
     engine that reads any nonzero number as true, ``WHERE qty`` and
     ``WHERE qty = 1`` are different filters that agree here.
     """
-    token = f"EQ({_column_key(column)},1)"
-    if _is_negated(column):
+    token = f"EQ({_comparison_operand(test)},1)"
+    if _is_negated(test):
         token = f"NOT({token})"
     return token
 
@@ -2211,7 +2230,9 @@ def _expression_signature(tree, dialect: str) -> tuple:
 
     A filter that tests a column as a boolean is a predicate too, so
     ``FILTER (WHERE is_active)`` and ``FILTER (WHERE NOT is_active)`` are told
-    apart, and the first agrees with ``FILTER (WHERE is_active = TRUE)``.
+    apart, and the first agrees with ``FILTER (WHERE is_active = TRUE)``. So
+    is any other test with no comparison in it, such as
+    ``FILTER (WHERE STARTSWITH(status, 'A'))``.
 
     This is a heuristic for GitHub issue #279, not a proof that two expressions
     are equivalent: logical combinations like ``AND`` versus ``OR`` over the same
@@ -2236,7 +2257,7 @@ def _expression_signature(tree, dialect: str) -> tuple:
         [_predicate_token(node) for node in tree.find_all(*_COMPARISONS)]
         + [_predicate_token(comparison) for comparison in _simple_case_comparisons(tree)]
         + [_predicate_token(comparison) for comparison in _decode_comparisons(tree)]
-        + [_tested_column_token(column) for column in _tested_columns(tree)]
+        + [_boolean_test_token(test) for test in _boolean_tests(tree)]
     )
     return tuple(sorted(aggregates)), columns, frozenset(constants), predicates
 

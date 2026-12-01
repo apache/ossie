@@ -3629,6 +3629,11 @@ def _warning_text(errors: list) -> list[str]:
             ["LIKE(col,'%foo%')", "NOT(LIKE(col,'%foo%'))"],
         ),
         (
+            "SUM(CASE WHEN col ILIKE '%foo%' THEN amt ELSE 0 END)",
+            "SUM(CASE WHEN col NOT ILIKE '%foo%' THEN amt ELSE 0 END)",
+            ["ILIKE(col,'%foo%')", "NOT(ILIKE(col,'%foo%'))"],
+        ),
+        (
             "SUM(CASE WHEN other IS DISTINCT FROM col THEN amt ELSE 0 END)",
             "SUM(CASE WHEN other IS NOT DISTINCT FROM col THEN amt ELSE 0 END)",
             ["NULLSAFENEQ(col,other)", "NULLSAFEEQ(col,other)"],
@@ -3664,6 +3669,20 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(CASE WHEN is_active THEN amount END)",
             "SUM(CASE WHEN NOT is_active THEN amount END)",
             ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['NOT(EQ(is_active,1))']"],
+        ),
+        # The test may be something other than a bare column.
+        (
+            "SUM(amount) FILTER (WHERE COALESCE(is_active, FALSE))",
+            "SUM(amount) FILTER (WHERE NOT COALESCE(is_active, FALSE))",
+            ["ANSI_SQL=['EQ(coalesce(is_active, false),1)']", "SNOWFLAKE=['NOT(EQ(coalesce(is_active, false),1))']"],
+        ),
+        (
+            "SUM(CASE WHEN is_active AND STARTSWITH(status, prefix) THEN amount END)",
+            "SUM(CASE WHEN is_active AND NOT STARTSWITH(status, prefix) THEN amount END)",
+            [
+                "ANSI_SQL=['EQ(is_active,1)', 'EQ(starts_with(status, prefix),1)']",
+                "SNOWFLAKE=['EQ(is_active,1)', 'NOT(EQ(starts_with(status, prefix),1))']",
+            ],
         ),
         # A simple CASE compares its operand to each WHEN value.
         (
@@ -3774,6 +3793,24 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("POSTGRES", "SUM(CASE is_active WHEN TRUE THEN amt END)"),
         ],
         [
+            # So is any other test.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE STARTSWITH(status, 'A'))"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE STARTSWITH(status, 'A') = TRUE)"),
+            ("DATABRICKS", "SUM(CASE WHEN STARTSWITH(status, 'A') THEN amt END)"),
+            ("BIGQUERY", "SUM(IF(STARTS_WITH(status, 'A'), amt, NULL))"),
+            ("REDSHIFT", "SUM(DECODE(TRUE, STARTSWITH(status, 'A'), amt))"),
+        ],
+        [
+            # A test that holds a condition of its own is read as that
+            # condition, and a literal is not a test.
+            ("ANSI_SQL", "SUM(CASE WHEN region = 'EU' THEN amt ELSE 0 END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN COALESCE(region = 'EU', FALSE) THEN amt WHEN TRUE THEN 0 END)"),
+        ],
+        [
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region = 'EU' AND is_active)"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE DECODE(region, 'EU', TRUE, FALSE) AND IFF(is_active, TRUE, FALSE))"),
+        ],
+        [
             # A simple CASE is the comparison it spells out.
             ("ANSI_SQL", "SUM(CASE region WHEN 'EU' THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN region = 'EU' THEN amt END)"),
@@ -3866,6 +3903,25 @@ def test_known_blind_spot_and_vs_or(core_schema, offline):
         _metric_model(
             "revenue",
             [("ANSI_SQL", "a = 1 AND b = 2"), ("SNOWFLAKE", "a = 1 OR b = 2")],
+        ),
+        core_schema,
+    )
+
+    warnings = _warning_text(errors)
+    assert not any("revenue" in w and "filter predicates" in w for w in warnings)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_known_blind_spot_not_above_a_test_that_holds_a_condition(core_schema, offline):
+    # Such a test is read as the comparison it holds, and that comparison does
+    # not see a NOT above the test.
+    errors = _VALIDATE.validate_document(
+        _metric_model(
+            "revenue",
+            [
+                ("ANSI_SQL", "SUM(amt) FILTER (WHERE COALESCE(region = 'EU', FALSE))"),
+                ("SNOWFLAKE", "SUM(amt) FILTER (WHERE NOT COALESCE(region = 'EU', FALSE))"),
+            ],
         ),
         core_schema,
     )
