@@ -42,9 +42,10 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 
 Ontology documents (--schema ontology/ontology.json) are checked for unique
 concept and relationship names, valid namespace-prefix IRIs, and for extends,
-identify_by, roles and QName prefixes that resolve to something declared. Each
-ontology_mappings semantic model gets the same core checks as a standalone model,
-with the mapping path on every diagnostic.
+identify_by, roles and QName prefixes that resolve to something declared, and
+for EntityType / ValueType extends rules (ontology.md). Each ontology_mappings
+semantic model gets the same core checks as a standalone model, with the
+mapping path on every diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
@@ -53,8 +54,9 @@ every relationship a referent or link mapping names is declared on its concept
 or inherited through extends, with a role for nested referents to resolve on and
 at the link level its arity calls for, and every dataset.field an expression
 names is a declared field of the model, identifiers compared as
-expression_language.md compares them. A referenced document is checked against
-its own schema first.
+expression_language.md compares them. An expression alone can map a value type
+or an entity with a simple identifier. A referenced document is checked
+against its own schema first.
 
 nonportable_extensions payloads are not interpreted unless a vendor is named.
 With --vendor NAME the entries of a semantic model or a mapping document carrying
@@ -413,7 +415,18 @@ def _expression_with_first_token_quoted(sql: str, dialect: object) -> object | N
 
 
 # Concepts every ontology includes implicitly (ontology.md, "Built-in concepts")
-BUILT_IN_CONCEPTS = {"Any", "Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String"}
+BUILT_IN_CONCEPT_KINDS = {
+    "Any": "EntityType",
+    "Boolean": "ValueType",
+    "Date": "ValueType",
+    "DateTime": "ValueType",
+    "Decimal": "ValueType",
+    "Float": "ValueType",
+    "Integer": "ValueType",
+    "String": "ValueType",
+}
+BUILT_IN_CONCEPTS = set(BUILT_IN_CONCEPT_KINDS)
+BUILT_IN_VALUE_TYPES = frozenset(name for name, kind in BUILT_IN_CONCEPT_KINDS.items() if kind == "ValueType")
 
 
 class ValidationWarning(str):
@@ -1789,7 +1802,7 @@ def _expressions_in(
             text=sql,
             field_names=names_for(PORTABLE_DIALECT),
         )
-    for dialect_expr in as_list(expression.get("dialects")):
+    for dialect_expr in as_list(expression.get("nonportable_dialects")):
         if not isinstance(dialect_expr, dict):
             continue
         text = dialect_expr.get("expression")
@@ -2058,6 +2071,30 @@ def _is_negated(node, is_neg: bool = False) -> bool:
     return is_neg
 
 
+def _is_simple_case_branch(node) -> bool:
+    """Whether *node* is a ``WHEN`` branch of a simple ``CASE x WHEN y``.
+
+    sqlglot parses each branch as an ``If`` whose ``this`` is ``y``, the value
+    ``x`` is compared to, not a condition.
+    """
+    return node.arg_key == "ifs" and isinstance(node.parent, exp.Case) and node.parent.this is not None
+
+
+def _simple_case_comparisons(tree) -> Iterator["exp.EQ"]:
+    """Yield the comparison each ``WHEN`` of a simple ``CASE x WHEN y`` makes.
+
+    ``CASE region WHEN 'EU' THEN ...`` filters as ``CASE WHEN region = 'EU'
+    THEN ...``, so both spellings share a token. The comparison is built from
+    copies of ``x`` and ``y``, so the parsed tree is left as it is.
+    """
+    for case in tree.find_all(exp.Case):
+        if case.this is None:
+            continue
+        for branch in case.args.get("ifs") or []:
+            if branch.this is not None:
+                yield exp.EQ(this=case.this.copy(), expression=branch.this.copy())
+
+
 # What a boolean condition may nest a tested column under.
 _CONNECTIVES = (exp.Paren, exp.Not, exp.And, exp.Or) if SQLGLOT_AVAILABLE else ()
 
@@ -2067,13 +2104,21 @@ def _tested_columns(tree) -> Iterator["exp.Column"]:
 
     Such a column is written ``is_active``, not ``is_active = TRUE``.
     Only a slot where SQL requires a boolean is read: the ``WHERE`` of a
-    ``FILTER``, and the condition of a ``CASE WHEN`` or ``IF``. A column there
-    is a predicate on its own, which ``_predicate_token`` never sees because
-    there is no comparison node to visit. Anywhere else a bare column is a
-    value rather than a test, and nothing in the expression says whether it is
-    boolean.
+    ``FILTER``, and the condition of a searched ``CASE WHEN`` or ``IF``. A
+    column there is a predicate on its own, which ``_predicate_token`` never
+    sees because there is no comparison node to visit. The ``WHEN`` of a simple
+    ``CASE x WHEN y`` is not such a slot: ``y`` is compared to ``x``
+    (``_simple_case_comparisons``).
+
+    A column anywhere else is not read, though it may still be a test: the
+    argument of ``COUNT_IF``, or the operand of ``CAST``, ``COALESCE`` or
+    ``DECODE``. Such a spelling on one side and a bare tested column on the
+    other report drift, as a comparison under ``CAST`` already does
+    (``qty > 100`` against ``CAST(qty AS INT) > 100``).
     """
-    conditions = [node.this for node in tree.find_all(exp.Where, exp.If) if node.this is not None]
+    conditions = [
+        node.this for node in tree.find_all(exp.Where, exp.If) if node.this is not None and not _is_simple_case_branch(node)
+    ]
     while conditions:
         node = conditions.pop()
         if isinstance(node, exp.Column):
@@ -2086,6 +2131,10 @@ def _tested_column_token(column) -> str:
     """Write a tested column as the comparison it stands for.
 
     ``WHERE is_active`` and ``WHERE is_active = TRUE`` then share one token.
+    Since ``TRUE`` and ``1`` already share one (``_comparison_operand``), the
+    token is also the one ``is_active = 1`` has. For a numeric column, in an
+    engine that reads any nonzero number as true, ``WHERE qty`` and
+    ``WHERE qty = 1`` are different filters that agree here.
     """
     token = f"EQ({_column_key(column)},1)"
     if _is_negated(column):
@@ -2097,7 +2146,8 @@ def _expression_signature(tree, dialect: str) -> tuple:
     """Aggregate class, columns, arithmetic constants, and filter predicates.
 
     Rendered SQL is not compared: ``NVL`` and ``COALESCE``, ``FILTER`` and
-    ``CASE``, and swapped comparison operands share a signature. Constants
+    ``CASE``, ``CASE x WHEN y`` and ``CASE WHEN x = y``, and swapped
+    comparison operands share a signature. Constants
     that only exist to spell a filter (``ELSE 0``, ``col = 1``) are not
     arithmetic, so they stay out of the constant set.
 
@@ -2133,6 +2183,7 @@ def _expression_signature(tree, dialect: str) -> tuple:
             _predicate_token(node)
             for node in tree.find_all(exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.In, exp.Is, exp.Between, exp.Like)
         ]
+        + [_predicate_token(comparison) for comparison in _simple_case_comparisons(tree)]
         + [_tested_column_token(column) for column in _tested_columns(tree)]
     )
     return tuple(sorted(aggregates)), columns, frozenset(constants), predicates
@@ -2564,6 +2615,14 @@ def _path_prefix_errors(errors: list[str], path: str) -> list[str]:
     return prefixed
 
 
+def embedded_semantic_models(document: dict) -> Iterator[tuple[str, dict]]:
+    """Yield (path, model) for each semantic model under the ontology_mappings of a document."""
+    for index, mapping in enumerate(as_list(document.get("ontology_mappings"))):
+        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
+        if isinstance(model, dict):
+            yield f"ontology_mappings -> {index} -> semantic_model", model
+
+
 def validate_semantic_model(data: dict) -> list[str]:
     """Run the core checks that apply to one semantic model document."""
     if not isinstance(data, dict) or "datasets" not in data:
@@ -2583,17 +2642,18 @@ def validate_semantic_model(data: dict) -> list[str]:
     return errors
 
 
-ONTOLOGY_CONCEPT_LISTS = ("entities", "value_types")
+# The list that holds a concept gives its kind (ontology.md, "Concepts").
+ONTOLOGY_CONCEPT_KINDS = {"entities": "EntityType", "value_types": "ValueType"}
 
 
 def is_ontology_document(data: object) -> bool:
     """Whether a document declares concepts, in either of the two concept lists."""
-    return isinstance(data, dict) and any(key in data for key in ONTOLOGY_CONCEPT_LISTS)
+    return isinstance(data, dict) and any(key in data for key in ONTOLOGY_CONCEPT_KINDS)
 
 
-def ontology_components(data: dict) -> list[dict]:
-    """Return the concept components of an ontology: its entity types, then its value types."""
-    return [c for key in ONTOLOGY_CONCEPT_LISTS for c in as_list(data.get(key)) if isinstance(c, dict)]
+def ontology_components(data: dict) -> list[tuple[str, dict]]:
+    """Return (kind, component) for each concept: its entity types, then its value types."""
+    return [(kind, c) for key, kind in ONTOLOGY_CONCEPT_KINDS.items() for c in as_list(data.get(key)) if isinstance(c, dict)]
 
 
 def validate_ontology(data: dict) -> list[str]:
@@ -2604,7 +2664,10 @@ def validate_ontology(data: dict) -> list[str]:
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
     Concept names are unique across entities and value_types together, so a
-    concept cannot be both an entity type and a value type.
+    concept cannot be both an entity type and a value type. Also enforces
+    ontology.md extends rules, with a concept's kind given by the list that
+    holds it: entity types extend only entity types, and every value type
+    reaches a built-in value type.
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
@@ -2621,15 +2684,18 @@ def validate_ontology(data: dict) -> list[str]:
         if not has_absolute_iri_syntax(iri):
             errors.append(f"[Reference] Prefix '{prefix}' has an invalid IRI value")
 
-    concept_names = [c.get("name") for c in components if c.get("name")]
+    concept_names = [c.get("name") for _, c in components if c.get("name")]
     for dup in find_duplicates(concept_names):
         errors.append(f"[Unique] Duplicate concept '{dup}' in ontology '{ontology_name}'")
 
     declared = set(concept_names) | BUILT_IN_CONCEPTS
+    kind_map = dict(BUILT_IN_CONCEPT_KINDS)
     supertypes = {}
     relationships = {}
-    for component in components:
+    for concept_kind, component in components:
         concept = component.get("name", "<unnamed>")
+        if isinstance(concept, str):
+            kind_map.setdefault(concept, concept_kind)
         rel_names = [r.get("name") for r in as_list(component.get("relationships")) if isinstance(r, dict) and r.get("name")]
         for dup in find_duplicates(rel_names):
             errors.append(f"[Unique] Duplicate relationship '{dup}' in concept '{concept}'")
@@ -2652,12 +2718,39 @@ def validate_ontology(data: dict) -> list[str]:
             pending.extend(supertypes.get(current, []))
         return names
 
-    for component in components:
+    subtypes: dict[str, list[str]] = {}
+    for concept_name, parents in supertypes.items():
+        for parent in parents:
+            subtypes.setdefault(parent, []).append(concept_name)
+
+    reaches_built_in_vt = set(BUILT_IN_VALUE_TYPES)
+    pending = list(BUILT_IN_VALUE_TYPES)
+    while pending:
+        current = pending.pop()
+        for child in subtypes.get(current, ()):
+            if child not in reaches_built_in_vt:
+                reaches_built_in_vt.add(child)
+                pending.append(child)
+
+    for concept_kind, component in components:
         concept = component.get("name", "<unnamed>")
 
         for supertype in as_list(component.get("extends")):
-            if isinstance(supertype, str) and supertype not in declared:
+            if not isinstance(supertype, str):
+                continue
+            if supertype not in declared:
                 errors.append(f"[Reference] Concept '{concept}' extends unknown concept '{supertype}'")
+                continue
+            super_kind = kind_map.get(supertype)
+            if super_kind is None or concept_kind == super_kind:
+                continue
+            if concept_kind == "EntityType":
+                errors.append(f"[Reference] Entity type '{concept}' cannot extend value type '{supertype}'")
+            else:
+                errors.append(f"[Reference] Value type '{concept}' cannot extend entity type '{supertype}'")
+
+        if concept_kind == "ValueType" and isinstance(concept, str) and concept not in reaches_built_in_vt:
+            errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
         for identifier in as_list(component.get("identify_by")):
             if isinstance(identifier, str) and identifier not in inherited_relationships(concept):
@@ -2682,13 +2775,8 @@ def validate_ontology(data: dict) -> list[str]:
     for cycle in find_extends_cycles(supertypes):
         errors.append(f"[Reference] Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}")
 
-    mappings = data.get("ontology_mappings")
-    if isinstance(mappings, list):
-        for index, mapping in enumerate(mappings):
-            if not isinstance(mapping, dict):
-                continue
-            path = f"ontology_mappings -> {index} -> semantic_model"
-            errors.extend(_path_prefix_errors(validate_semantic_model(mapping.get("semantic_model")), path))
+    for path, model in embedded_semantic_models(data):
+        errors.extend(_path_prefix_errors(validate_semantic_model(model), path))
 
     return errors
 
@@ -2935,23 +3023,33 @@ class OntologyRelationships:
     validate_ontology resolves identify_by.
     """
 
-    def __init__(self, components: list[dict]):
+    def __init__(self, components: list[tuple[str, dict]]):
         self._declared: dict[str, dict[str, dict]] = {}
         self._supertypes: dict[str, list[str]] = {}
-        for component in components:
+        self._value_types = set(BUILT_IN_VALUE_TYPES)
+        self._identifiers: dict[str, list[str]] = {}
+        for kind, component in components:
             concept = component["name"]
             self._declared.setdefault(concept, {}).update((r["name"], r) for r in component.get("relationships", []))
             self._supertypes.setdefault(concept, []).extend(component.get("extends", []))
+            if kind == "ValueType":
+                self._value_types.add(concept)
+            else:
+                self._identifiers[concept] = component.get("identify_by", [])
 
     def ancestors(self, concept: str) -> list[str]:
-        """Return the concept followed by every concept it extends, each once."""
+        """Return the concept followed by every concept it extends, each once.
+
+        Supertypes are walked depth first in the order extends lists them, as the
+        converters' OntologyReasoner.ref_scheme and lookup_concept_relationship do.
+        """
         found, pending = [], [concept]
         while pending:
             current = pending.pop()
             if current in found:
                 continue
             found.append(current)
-            pending.extend(self._supertypes.get(current, []))
+            pending.extend(reversed(self._supertypes.get(current, [])))
         return found
 
     def find(self, concept: str, name: str) -> dict | None:
@@ -2959,6 +3057,21 @@ class OntologyRelationships:
             if name in self._declared.get(current, {}):
                 return self._declared[current][name]
         return None
+
+    def allows_expression_only(self, concept: str) -> bool:
+        """Return whether one expression can identify an object of this concept."""
+        if concept in self._value_types:
+            return True
+        # The first identify_by up the extends chain, in the order ancestors()
+        # walks it: a subtype without its own preferred identifier is referenced
+        # the way its supertype is.
+        identifiers = next((self._identifiers[c] for c in self.ancestors(concept) if self._identifiers.get(c)), [])
+        if len(identifiers) != 1:
+            return False
+        relationship = self.find(concept, identifiers[0])
+        roles = relationship.get("roles", []) if relationship else []
+        # The entity plays the implicit first role of a binary relationship.
+        return len(roles) == 1 and roles[0]["concept"] in self._value_types
 
 
 def validate_mapping(data: dict, base: Path | None) -> list[str]:
@@ -3006,7 +3119,7 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     concepts = None
     relationships = None
     if ontology is not None:
-        concepts = {c["name"] for c in ontology_components(ontology)} | BUILT_IN_CONCEPTS
+        concepts = {c["name"] for _, c in ontology_components(ontology)} | BUILT_IN_CONCEPTS
         relationships = OntologyRelationships(ontology_components(ontology))
     # Keyed by the normalized dataset name: the name as first declared and its
     # normalized field names. Datasets whose names differ only in case are one
@@ -3117,20 +3230,23 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
             )
         return relationship
 
-    def check_referents(items: object, concept: str | None, path: str) -> None:
-        for index, referent in enumerate(as_list(items)):
+    def check_identifier(node: dict, concept: str | None, path: str) -> None:
+        if "referent_mappings" not in node:
+            if "expression" in node and concept in concepts and not relationships.allows_expression_only(concept):
+                errors.append(f"[Reference] {path}: entity '{concept}' has no simple identifier and requires referent_mappings")
+            return
+        for index, referent in enumerate(as_list(node.get("referent_mappings"))):
             if not isinstance(referent, dict):
                 continue
-            here = f"{path} -> {index}"
+            here = f"{path} -> referent_mappings -> {index}"
             relationship = resolve(concept, referent.get("relationship"), here)
-            nested = as_list(referent.get("referent_mappings"))
             target = role_concept(relationship)
-            if relationship is not None and nested and target is None:
+            if relationship is not None and target is None and as_list(referent.get("referent_mappings")):
                 errors.append(
                     f"[Reference] {here}: relationship '{referent['relationship']}' has no role "
                     f"for its referent_mappings to resolve on"
                 )
-            check_referents(nested, target, f"{here} -> referent_mappings")
+            check_identifier(referent, target, here)
 
     def check_object_mapping(node: object, concept: str | None, path: str) -> None:
         if not isinstance(node, dict):
@@ -3141,7 +3257,7 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
             if named not in concepts:
                 return
             concept = named
-        check_referents(node.get("referent_mappings"), concept, f"{path} -> referent_mappings")
+        check_identifier(node, concept, path)
 
     def check_link_mapping(node: object, concept: str, path: str, level: int) -> None:
         if not isinstance(node, dict):
@@ -3292,10 +3408,8 @@ def iter_nonportable_extensions(document: dict) -> Iterator[tuple[ExtensionSite,
     if "datasets" in document:
         yield from model_entries(document)
         return
-    for mapping in as_list(document.get("ontology_mappings")):
-        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
-        if isinstance(model, dict):
-            yield from model_entries(model)
+    for _, model in embedded_semantic_models(document):
+        yield from model_entries(model)
 
 
 def without_extensions(owner: dict) -> dict:
@@ -3344,11 +3458,8 @@ def _vendor_extension_documents(document: dict) -> Iterator[tuple[str, dict]]:
     """
     if "concept_mappings" in document or "datasets" in document:
         yield "", document
-        return
-    for index, mapping in enumerate(as_list(document.get("ontology_mappings"))):
-        model = mapping.get("semantic_model") if isinstance(mapping, dict) else None
-        if isinstance(model, dict):
-            yield f"ontology_mappings -> {index} -> semantic_model", model
+    else:
+        yield from embedded_semantic_models(document)
 
 
 def validate_vendor_extensions(document: dict, validators: Mapping[str, VendorValidator]) -> list[str]:
@@ -3366,12 +3477,12 @@ def validate_vendor_extensions(document: dict, validators: Mapping[str, VendorVa
     """
     errors: list[str] = []
     for path, target in _vendor_extension_documents(document):
-        findings = _validate_vendor_entries(target, validators)
-        errors.extend(_path_prefix_errors(findings, path) if path else findings)
+        errors.extend(_validate_vendor_entries(target, validators, path))
     return errors
 
 
-def _validate_vendor_entries(document: dict, validators: Mapping[str, VendorValidator]) -> list[str]:
+def _validate_vendor_entries(document: dict, validators: Mapping[str, VendorValidator], path: str) -> list[str]:
+    """Hand over the entries of one document, with path, unless it is empty, before each site."""
     errors: list[str] = []
     document_name = document_name_of(document)
     for site, owner, entry in iter_nonportable_extensions(document):
@@ -3380,6 +3491,8 @@ def _validate_vendor_entries(document: dict, validators: Mapping[str, VendorVali
         if validator is None:
             continue
         label = site_label(site, document_name)
+        if path:
+            label = f"{path}: {label}"
         prefix = f"[Vendor {vendor}] {label}"
         # data that is not an object fails the schema first; a direct call on an unvetted
         # document still gets a report, and the validator still gets an object.
