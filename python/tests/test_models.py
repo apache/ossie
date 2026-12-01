@@ -27,6 +27,7 @@ from pydantic import BaseModel, ValidationError
 
 from ossie import (
     OssieAIContextObject,
+    OssieCardinality,
     OssieDataset,
     OssieDataType,
     OssieDialect,
@@ -122,16 +123,16 @@ def test_enum_stringification_preserves_member_name(member: Enum, string: str) -
     ids=["string", "enum"],
 )
 def test_dialect_accepts_string_and_enum_input(dialect: str | OssieDialect) -> None:
-    expression = OssieExpression.model_validate({"dialects": [{"dialect": dialect, "expression": "value"}]})
+    expression = OssieExpression.model_validate({"nonportable_dialects": [{"dialect": dialect, "expression": "value"}]})
 
-    assert expression.dialects[0].dialect == "ANSI_SQL"
+    assert expression.nonportable_dialects[0].dialect == "ANSI_SQL"
 
 
 def test_dialect_accepts_unknown_string() -> None:
     # Free-form dialect: an unknown value is accepted and preserved.
-    expression = OssieExpression.model_validate({"dialects": [{"dialect": "DB_DIALECT", "expression": "value"}]})
+    expression = OssieExpression.model_validate({"nonportable_dialects": [{"dialect": "DB_DIALECT", "expression": "value"}]})
 
-    assert expression.dialects[0].dialect == "DB_DIALECT"
+    assert expression.nonportable_dialects[0].dialect == "DB_DIALECT"
 
 
 def test_ossie_sql_2026_dialect_survives_serialization(document_data: dict) -> None:
@@ -139,12 +140,12 @@ def test_ossie_sql_2026_dialect_survives_serialization(document_data: dict) -> N
     field = data["datasets"][0]["fields"][0]
     metric = data["metrics"][0]
     for item in (field, metric):
-        item["expression"]["dialects"][0]["dialect"] = "OSSIE_SQL_2026"
+        item["expression"]["nonportable_dialects"][0]["dialect"] = "OSSIE_SQL_2026"
 
     document = OssieSemanticModel.model_validate(data)
 
     for item in (document.datasets[0].fields[0], document.metrics[0]):
-        assert item.expression.dialects[0].dialect == "OSSIE_SQL_2026"
+        assert item.expression.nonportable_dialects[0].dialect == "OSSIE_SQL_2026"
 
     as_json = json.loads(document.to_ossie_json())
     as_yaml = yaml.safe_load(document.to_ossie_yaml())
@@ -344,7 +345,7 @@ def test_version_matches_the_core_schema_const() -> None:
         (("datasets", 0), "datasetn"),
         (("datasets", 0, "fields", 0), "descriptionn"),
         (("datasets", 0, "fields", 0, "expression"), "dialect"),
-        (("datasets", 0, "fields", 0, "expression", "dialects", 0), "expressions"),
+        (("datasets", 0, "fields", 0, "expression", "nonportable_dialects", 0), "expressions"),
         (("datasets", 0, "fields", 0, "dimension"), "is_tile"),
         (("metrics", 0), "expresssion"),
     ],
@@ -397,6 +398,50 @@ def test_relationship_rejects_unknown_fields(document_data: dict) -> None:
     assert any(
         item["loc"] == ("relationships", 0, "targeet") and item["type"] == "extra_forbidden" for item in error.value.errors()
     )
+
+
+def test_cardinality_enum_matches_core_schema() -> None:
+    schema = json.loads((Path(__file__).parents[2] / "core-spec" / "ossie-schema.json").read_text())
+
+    assert [member.value for member in OssieCardinality] == schema["$defs"]["Cardinality"]["enum"]
+    assert schema["$defs"]["Relationship"]["properties"]["cardinality"] == {"$ref": "#/$defs/Cardinality"}
+
+
+@pytest.mark.parametrize("cardinality", [None, *OssieCardinality], ids=lambda c: "absent" if c is None else c.value)
+def test_relationship_cardinality_round_trips(document_data: dict, cardinality: OssieCardinality | None) -> None:
+    relationship = {
+        "name": "r",
+        "from": "events",
+        "to": "events",
+        "from_columns": ["occurred_at"],
+        "to_columns": ["occurred_at"],
+    }
+    if cardinality is not None:
+        relationship["cardinality"] = cardinality.value
+    document_data["relationships"] = [relationship]
+    document = OssieSemanticModel.model_validate(document_data)
+
+    assert document.relationships[0].cardinality is cardinality
+    assert json.loads(document.to_ossie_json())["relationships"][0] == relationship
+    assert yaml.safe_load(document.to_ossie_yaml())["relationships"][0] == relationship
+
+
+def test_unknown_cardinality_is_rejected(document_data: dict) -> None:
+    document_data["relationships"] = [
+        {
+            "name": "r",
+            "from": "events",
+            "to": "events",
+            "from_columns": ["occurred_at"],
+            "to_columns": ["occurred_at"],
+            "cardinality": "ManyToMany",
+        }
+    ]
+
+    with pytest.raises(ValidationError) as error:
+        OssieSemanticModel.model_validate(document_data)
+
+    assert any(item["loc"] == ("relationships", 0, "cardinality") for item in error.value.errors())
 
 
 def test_nonportable_extension_rejects_unknown_fields(document_data: dict) -> None:
@@ -673,7 +718,7 @@ def test_empty_identifiers_are_rejected(build, label: str) -> None:
 
 
 def _expression() -> OssieExpression:
-    return OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="x")])
+    return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="x")])
 
 
 def _dataset() -> OssieDataset:
@@ -741,7 +786,7 @@ def test_relationship_with_python_name() -> None:
 
 def test_expression_dialects_min_length() -> None:
     with pytest.raises(ValidationError):
-        OssieExpression(dialects=[])
+        OssieExpression(nonportable_dialects=[])
 
 
 def test_relationship_columns_min_length() -> None:
@@ -749,6 +794,14 @@ def test_relationship_columns_min_length() -> None:
         OssieRelationship(name="rel", from_dataset="a", to="b", from_columns=[], to_columns=["id"])
     with pytest.raises(ValidationError):
         OssieRelationship(name="rel", from_dataset="a", to="b", from_columns=["id"], to_columns=[])
+
+
+def test_relationship_columns_equal_length() -> None:
+    _relationship(from_columns=["a", "b"], to_columns=["x", "y"])
+    with pytest.raises(ValidationError, match="must have the same number of columns"):
+        _relationship(from_columns=["a", "b"], to_columns=["x"])
+    with pytest.raises(ValidationError, match="must have the same number of columns"):
+        _relationship(from_columns=["a"], to_columns=["x", "y"])
 
 
 def test_semantic_model_datasets_min_length() -> None:
