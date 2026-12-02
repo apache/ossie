@@ -84,6 +84,9 @@ another implementation can evaluate the query in any way that gives the same
 result. If the expansion or its result disagrees with the spec, the spec is
 correct, and the case MUST be fixed.
 
+An error case passes if the implementation rejects the query. The text of the
+error is not normative.
+
 For one relation, the expansion replaces each `AGG(m)` with the expression of
 `m`, and each model relation with its source table. For joins, it follows the
 reference evaluation strategy of Section 9: within each output group, it
@@ -204,8 +207,8 @@ Adding a case
 - Add a script `<case>.ost`. Name it with the lowercase case ID, with a
   two-digit number, and a short name that says what the case shows, for
   example `a09_rollup_not_average_of_averages`. Use the ID prefix `A` for one
-  relation and `B` for joins. Start it with the header and the three setup
-  commands of an existing script.
+  relation, `B` for joins, and `E` for errors. Start it with the header and
+  the three setup commands of an existing script.
 - Do not change the values in `scott/scott.sql`: the expected results of all
   cases depend on them. A new table, such as `pet`, may be added, to both
   `scott/scott.sql` and the `scott` fixture of `ost`
