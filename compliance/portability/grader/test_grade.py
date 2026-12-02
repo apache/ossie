@@ -133,6 +133,20 @@ def test_an_ossiesql_dialect_entry_beside_sql_is_not_read_as_sql():
     assert _only(grade.grade(src, relabeled)).outcome == grade.RELABELED
 
 
+def test_an_entry_named_like_the_ossiesql_entry_key_is_kept_apart():
+    # Dialect names are free-form: an entry named with the key an OSSIE_SQL_2026
+    # entry is read under must not collapse into it.
+    expression = {
+        "nonportable_dialects": [
+            {"dialect": "OSSIE_SQL_2026", "expression": "SUM(a)"},
+            {"dialect": grade.NONPORTABLE_OSSIE_SQL, "expression": "SUM(b)"},
+        ],
+    }
+    dialects = grade._dialect_map(expression)
+    assert list(dialects.values()) == ["SUM(a)", "SUM(b)"]
+    assert "OSSIE_SQL_2026" not in dialects
+
+
 def test_sql_form_is_the_authored_tag_next_to_an_ansi_entry():
     # The spec's examples carry `sql` plus an ANSI_SQL copy; the authored tag is the
     # primary `sql` form, so returning only `sql` is a correct, tag-preserving return.

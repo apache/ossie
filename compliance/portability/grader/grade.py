@@ -71,8 +71,11 @@ PORTABLE_DIALECTS = frozenset({"ANSI_SQL", "OSSIE_SQL_2026"})
 
 # The key an OSSIE_SQL_2026 entry in nonportable_dialects is read under. The
 # OSSIE_SQL_2026 key is the `sql` form, and the entry is not that form: it is
-# opaque like any other entry, so it is kept apart from it.
-NONPORTABLE_OSSIE_SQL = "nonportable_dialects:OSSIE_SQL_2026"
+# opaque like any other entry, so it is kept apart from it. An entry whose
+# dialect already starts with the prefix gets it again, so that no two dialect
+# names share a key (see _entry_key).
+NONPORTABLE_PREFIX = "nonportable_dialects:"
+NONPORTABLE_OSSIE_SQL = NONPORTABLE_PREFIX + "OSSIE_SQL_2026"
 
 # Normalized expressions a converter emits as a stand-in when it cannot translate
 # the authored one. Compared after _normalize + upper-casing.
@@ -307,6 +310,18 @@ def _equivalent_tree(left, right, owners=None, home=None, dialect=None, aliases=
     return equal
 
 
+def _entry_key(dialect):
+    """Return the key a nonportable_dialects entry is read under.
+
+    Dialect names are free-form, so the prefix is added to OSSIE_SQL_2026 and to
+    any name that already starts with it. The mapping is one-to-one, and no entry
+    is read under the OSSIE_SQL_2026 key of the ``sql`` form.
+    """
+    if dialect == "OSSIE_SQL_2026" or str(dialect).startswith(NONPORTABLE_PREFIX):
+        return NONPORTABLE_PREFIX + str(dialect)
+    return dialect
+
+
 def _dialect_map(expression_obj):
     """Return {dialect: normalized expression} for one expression object.
 
@@ -323,8 +338,7 @@ def _dialect_map(expression_obj):
         result["OSSIE_SQL_2026"] = _normalize(expression_obj["sql"])
     for entry in expression_obj.get("nonportable_dialects") or []:
         if isinstance(entry, dict) and entry.get("dialect") is not None:
-            dialect = NONPORTABLE_OSSIE_SQL if entry["dialect"] == "OSSIE_SQL_2026" else entry["dialect"]
-            result[dialect] = _normalize(entry.get("expression"))
+            result[_entry_key(entry["dialect"])] = _normalize(entry.get("expression"))
     # A stable sort: OSSIE_SQL_2026 first, the other entries in authored order.
     return dict(sorted(result.items(), key=lambda item: item[0] != "OSSIE_SQL_2026"))
 
