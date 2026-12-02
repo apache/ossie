@@ -164,9 +164,12 @@ Measures = dict[str, exp.Expression | ValueError]
 
 @dataclass
 class _QueryOutput:
-    """Logical column names before expansion, and the measures passed through."""
+    """Logical column names before expansion, and the measures passed through.
 
-    columns: list[str]
+    A column name is None when the name that DuckDB gives it is not known.
+    """
+
+    columns: list[str | None]
     measures: Measures = field(default_factory=dict)
 
 
@@ -182,13 +185,24 @@ def expand(sql: str, catalog: Catalog) -> str:
     # measures of its subqueries and CTEs are known.
     # Keep the logical names separate from backing columns that measure
     # projection may introduce while expanding child queries.
-    outputs = {id(query): _QueryOutput(query.named_selects) for query in tree.find_all(exp.Query)}
+    outputs = {id(query): _QueryOutput(_output_names(query)) for query in tree.find_all(exp.Query)}
     for select in _selects_inner_first(tree):
         outputs[id(select)].measures = _expand_select(select, catalog, _ctes_in_scope(select), outputs)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
     return tree.sql(dialect=Sql, pretty=True)
+
+
+def _output_names(query: exp.Query) -> list[str | None]:
+    """Return the name of each output column of ``query``, or None if it is not known.
+
+    sqlglot's ``named_selects`` skips some expressions without an alias,
+    such as ``(x)``, and names ``x::INT`` as ``x``, while DuckDB names
+    them after their SQL text. Only a column, a star or an alias has a
+    name that is known here.
+    """
+    return [item.output_name if isinstance(item, (exp.Alias, exp.Column, exp.Star)) else None for item in query.selects]
 
 
 def _selects_inner_first(node: exp.Expression) -> list[exp.Select]:
@@ -286,7 +300,7 @@ def _expand_select(
     inputs = [(r, m) for r in relations if (m := _measures(r, catalog, ctes, outputs))]
     if joins:
         _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
-    if not inputs or not _uses_measures(select, inputs):
+    if not inputs or not _uses_measures(select, inputs, _known_columns(relations, catalog, ctes, outputs)):
         for relation in relations:
             _replace_dataset(relation, catalog)
         return {}
@@ -320,15 +334,29 @@ def _expand_select(
     return output
 
 
-def _uses_measures(select: exp.Select, inputs: list[tuple[exp.Expression, Measures]]) -> bool:
+def _uses_measures(
+    select: exp.Select,
+    inputs: list[tuple[exp.Expression, Measures]],
+    known: set[str] | None,
+) -> bool:
     """Return whether this SELECT evaluates or reads an input measure.
 
     A relation can declare measures that the query does not use. Such a
     query only needs its sources expanded, whether it reads one or several
     relations. Keep this classification separate from measure evaluation.
+
+    ``known`` holds the column names of the SELECT's relations, or is None
+    if some are unknown. A bare name that is none of them, but is the alias
+    of an input, reads that input's whole row, measures included. So does
+    ``*`` or ``COLUMNS(...)``.
     """
-    if any(True for _ in _measure_calls(select)) or any(isinstance(item, exp.Star) for item in select.expressions):
+    if (
+        any(True for _ in _measure_calls(select))
+        or any(isinstance(item, exp.Star) for item in select.expressions)
+        or any(node.find_ancestor(exp.Select) is select for node in select.find_all(exp.Columns))
+    ):
         return True
+    rows = {relation.alias_or_name.lower() for relation, _ in inputs}
     # Keep local subquery columns separate, but include correlated references
     # back to this SELECT. Output aliases are not input measure references.
     scope = build_scope(select)
@@ -351,6 +379,9 @@ def _uses_measures(select: exp.Select, inputs: list[tuple[exp.Expression, Measur
             clause = column.find_ancestor(exp.Order, exp.Having, exp.Qualify)
             if clause is not None and clause.parent is select:
                 continue
+        name = column.name.lower()
+        if not column.table and name in rows and (known is None or name not in known):
+            return True
         for relation, measures in inputs:
             if column.table and column.table.lower() != relation.alias_or_name.lower():
                 continue
@@ -365,12 +396,15 @@ def _binds_column(scope: Scope, column: exp.Column) -> bool:
     Without schema qualification, sqlglot also lists unqualified local
     columns as external. A known source output, including a column-list
     alias, shadows the outer column with the same name.
+
+    It reads ``references`` rather than ``selected_sources``, which raises
+    when several derived tables have no alias.
     """
-    for name, (_, source) in scope.selected_sources.items():
+    for name, _ in scope.references:
         if column.table:
             if column.table.lower() == name.lower():
                 return True
-        elif isinstance(source, Scope):
+        elif isinstance(source := scope.sources.get(name), Scope):
             names = source.outer_columns + source.expression.named_selects[len(source.outer_columns) :]
             if column.name.lower() in {name.lower() for name in names}:
                 return True
@@ -390,7 +424,8 @@ def _expand_implicit_joins(
     USING and NATURAL keys are not Column nodes. They cannot be measures,
     even when the SELECT evaluates other measures. A resolved NATURAL JOIN
     becomes USING (or ON TRUE), so undeclared physical source columns do
-    not become additional join keys after expansion.
+    not become additional join keys after expansion. For the same reason,
+    a USING key must be a known column of both sides.
     """
     measures = {id(relation): set(names) for relation, names in inputs}
     left_measures = measures.get(id(relations[0]), set())
@@ -407,6 +442,9 @@ def _expand_implicit_joins(
             raise ValueError("view expander cannot resolve NATURAL JOIN keys with measures without known source columns")
         if keys & (left_measures | right_measures):
             raise ValueError("view expander does not support measures as join keys")
+        for side, columns in (("left", left_columns), ("right", right_columns)):
+            if columns is not None and (missing := sorted(keys - columns)):
+                raise ValueError(f"USING column {missing[0]} is not a column of the {side} side of the JOIN")
         if resolved_natural:
             join.set("method", None)
             if keys:
@@ -426,6 +464,7 @@ def _relation_columns(
 ) -> set[str] | None:
     """Return known model/query output names, or None if the schema is unknown."""
     aliases = relation.alias_column_names
+    names: list[str | None]
     if isinstance(relation, exp.Table) and (dataset := catalog.dataset(relation)) is not None:
         if dataset.fields is None:
             return None
@@ -441,7 +480,25 @@ def _relation_columns(
             return None
         names = output.columns
     names = aliases + names[len(aliases) :]
-    return {name.lower() for name in names}
+    if None in names:
+        return None
+    return {name.lower() for name in names if name is not None}
+
+
+def _known_columns(
+    relations: list[exp.Expression],
+    catalog: Catalog,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> set[str] | None:
+    """Return the column names of all ``relations``, or None if some are unknown."""
+    known: set[str] = set()
+    for relation in relations:
+        columns = _relation_columns(relation, catalog, ctes, outputs)
+        if columns is None:
+            return None
+        known |= columns
+    return known
 
 
 def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Expression]]:
