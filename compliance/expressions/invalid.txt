@@ -38,3 +38,15 @@ DATE_ADD(d, INTERVAL 7 DAY)
 # DISTINCT needs an argument
 SUM(DISTINCT)
 COUNT(DISTINCT)
+
+# Constructs the grammar has no token or rule for
+x::int
+?
+:start_date
+@start_date
+ARRAY[1, 2]
+x[1]
+{'a': 1}
+x LIKE 'a!%' ESCAPE '!'
+*
+t.*

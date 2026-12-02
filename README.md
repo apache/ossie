@@ -46,7 +46,7 @@ Ossie also defines portable query semantics: how a tool queries the metrics in a
 - [`ontology/`](ontology/) — The ontology specification (`ontology.md`), its machine-readable schemas (`ontology.json`, `mapping.json`), and supporting documentation.
 - [`python/`](python/) — Python SDK with Pydantic v2 models for parsing, validating, and serializing Ossie documents.
 - [`scripts/`](scripts/) — Repository tooling, including generation of the spec's type definitions.
-- [`validation/`](validation/) — Tooling for validating semantic models against the Ossie schema.
+- [`validation/`](validation/README.md) — Tooling for validating semantic models against the Ossie schema.
 
 Reference converters that translate between Ossie and other semantic formats (e.g., dbt, GoodData, Polaris, Salesforce) live in the [apache/ossie-converters](https://github.com/apache/ossie-converters) repository.
 
