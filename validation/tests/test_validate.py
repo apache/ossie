@@ -3656,7 +3656,7 @@ def test_expression_context_names_the_declaring_element(kind, dataset_name, expe
         "SELECT * FROM o",
         {"kind": "table", "identifier": ["db", "s", "orders"]},
         {"kind": "table", "identifier": ["prod", "sales", "eu.orders"]},
-        {"kind": "table", "identifier": ["donn\u00e9es", "my table", "\"quoted\""]},
+        {"kind": "table", "identifier": ["donn\u00e9es", "my table", '"quoted"']},
         {"kind": "table", "identifier": ["a", "a"]},
         {"kind": "table", "identifier": ["sales_db", "orders"]},
         {"kind": "table", "identifier": ["prod", "sales", "eu", "deeper", "orders"]},
@@ -3727,9 +3727,7 @@ def test_unresolved_identifier_defers_to_resolving_a_table() -> None:
     assert "MUST reject the source with a diagnostic" in resolving
 
 
-@pytest.mark.parametrize(
-    "source", ["orders", "db.s.orders", "donn\u00e9es.ventes", "cat.ns1.ns2.t", "my-db.s_1.t$2"]
-)
+@pytest.mark.parametrize("source", ["orders", "db.s.orders", "donn\u00e9es.ventes", "cat.ns1.ns2.t", "my-db.s_1.t$2"])
 def test_shorthand_sources_pass_without_warnings(source: str) -> None:
     assert _VALIDATE.validate_dataset_sources(_document([{**_ORDERS, "source": source}], [])) == []
 
@@ -3778,9 +3776,7 @@ def test_legacy_query_source_still_passes_with_a_warning(core_schema: dict) -> N
 
     assert diagnostics
     assert all(isinstance(d, _VALIDATE.ValidationWarning) for d in diagnostics)
-    assert any(
-        "kind: table if this names a table; query strings stay valid" in d for d in diagnostics
-    )
+    assert any("kind: table if this names a table; query strings stay valid" in d for d in diagnostics)
 
 
 # U+0001 (START OF HEADING), U+0085 (NEXT LINE), U+2028 (LINE SEPARATOR).
@@ -3809,9 +3805,7 @@ def test_string_sources_with_controls_stay_valid_and_warn(core_schema: dict, sou
 
     assert diagnostics
     assert all(isinstance(d, _VALIDATE.ValidationWarning) for d in diagnostics)
-    assert any(
-        "kind: table if this names a table; query strings stay valid" in d for d in diagnostics
-    )
+    assert any("kind: table if this names a table; query strings stay valid" in d for d in diagnostics)
 
 
 def test_shorthand_check_is_linear_on_hostile_input() -> None:
@@ -3825,6 +3819,8 @@ def test_dataset_sources_example_is_valid(core_schema: dict) -> None:
     example = Path(__file__).parents[2] / "examples" / "dataset_sources.yaml"
 
     assert _VALIDATE.validate_document(yaml.safe_load(example.read_text()), core_schema) == []
+
+
 # ---------------------------------------------------------------------------
 # Issue #279: cross-dialect metric drift and expression purity.
 # Diagnostics come from validate_document, which runs the shipped checker.

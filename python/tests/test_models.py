@@ -809,7 +809,6 @@ def test_semantic_model_datasets_min_length() -> None:
         OssieSemanticModel(name="model", datasets=[])
 
 
-
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
@@ -918,9 +917,7 @@ def test_table_identifier_keeps_parts_that_contain_dots() -> None:
 )
 def test_table_identifier_must_be_a_list_of_valid_parts(identifier: object) -> None:
     with pytest.raises(ValidationError):
-        OssieDataset.model_validate(
-            {"name": "o", "source": {"kind": "table", "identifier": identifier}}
-        )
+        OssieDataset.model_validate({"name": "o", "source": {"kind": "table", "identifier": identifier}})
 
 
 @pytest.mark.parametrize("part", ["a\u0001b", "a\u0085b", "a\u2028b", "", "   "])
@@ -942,7 +939,10 @@ def test_model_rejects_control_and_blank_identifier_parts(part: str) -> None:
         ("orders", ["orders"]),
         ("sales.public.orders", ["sales", "public", "orders"]),
         (OssieTableSource(kind="table", identifier=["prod", "sales", "eu.orders"]), ["prod", "sales", "eu.orders"]),
-        (OssieTableSource(kind="table", identifier=["prod", {"name": "sales", "level": "schema"}, "orders"]), ["prod", "sales", "orders"]),
+        (
+            OssieTableSource(kind="table", identifier=["prod", {"name": "sales", "level": "schema"}, "orders"]),
+            ["prod", "sales", "orders"],
+        ),
         ("a..b", None),
         (".a", None),
         ("a.", None),
@@ -962,8 +962,6 @@ def test_shorthand_and_validator_agree() -> None:
     root = Path(__file__).parents[2]
 
     def pattern_line(path: Path) -> str:
-        return next(l for l in path.read_text().splitlines() if l.startswith("_SHORTHAND_PART = "))
+        return next(line for line in path.read_text().splitlines() if line.startswith("_SHORTHAND_PART = "))
 
-    assert pattern_line(root / "python" / "src" / "ossie" / "models.py") == pattern_line(
-        root / "validation" / "validate.py"
-    )
+    assert pattern_line(root / "python" / "src" / "ossie" / "models.py") == pattern_line(root / "validation" / "validate.py")

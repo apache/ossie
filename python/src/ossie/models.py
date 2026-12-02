@@ -397,10 +397,9 @@ class OssieTableSource(BaseModel):
 
     kind: Literal["table"]
     # A string carries only a name; an object carries a known name and level.
-    identifier: list[
-        Annotated[str, Field(min_length=1), AfterValidator(_check_identifier_part)]
-        | OssieTableIdentifierPart
-    ] = Field(min_length=1)
+    identifier: list[Annotated[str, Field(min_length=1), AfterValidator(_check_identifier_part)] | OssieTableIdentifierPart] = (
+        Field(min_length=1)
+    )
 
 
 # Only `table` is defined; later kinds join this alias as a discriminated union.
@@ -411,7 +410,7 @@ OssieSource = Annotated[str, Field(min_length=1)] | OssieStructuredSource
 
 
 def table_identifier(source: OssieSource) -> list[str] | None:
-    """The table's name parts, or None if *source* is a string that is not shorthand.
+    """Return the table's name parts, or None if *source* is a string that is not shorthand.
 
     A string is shorthand when it is parts joined by single dots, with no empty part and
     no whitespace, control character, quote, bracket, "(", ")", ";" or ",". Anything else,
