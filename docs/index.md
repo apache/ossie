@@ -52,7 +52,7 @@ The Ossie core specification (current version: **0.3.0.dev0**, latest released: 
 | Construct | Description |
 |-----------|-------------|
 | **Semantic Model** | The top-level container representing a complete semantic model, including datasets, relationships, and metrics. |
-| **Datasets** | Logical datasets representing business entities (fact and dimension tables), with fields, primary keys, and unique keys. |
+| **Datasets** | Logical datasets representing business entities (fact and dimension tables), with fields, primary keys, and unique keys. `source` is a string, including an existing query, or a `kind: table` list of exact identifier parts. |
 | **Fields** | Row-level attributes for grouping, filtering, and metric expressions. Fields support multiple SQL dialects for cross-platform compatibility. |
 | **Relationships** | Equality conditions between the fields of two datasets, supporting both simple and composite keys, with an optional cardinality. |
 | **Metrics** | Quantitative measures (sums, averages, ratios, etc.). A model-scoped metric's expression may combine fields from several datasets; a dataset-scoped metric is defined on one dataset's relation: it aggregates the dataset's rows, or derives from measures of the dataset's `source`. |
@@ -74,6 +74,7 @@ Use this map to find the document for the layer you are reading or implementing:
 | Query interfaces | [Relational semantics](../core-spec/relational_semantics.md), [wide-table semantics](../core-spec/wide_table_semantics.md) |
 | Machine-readable schemas | [JSON Schema](../core-spec/ossie-schema.json), [YAML reference](../core-spec/spec.yaml) |
 | Ontology | [Ontology specification](../ontology/ontology.md), [ontology schema](../ontology/ontology.json), [mapping schema](../ontology/mapping.json) |
+| Deployment | [Deployment specification](../deployment/deployment.md), [deployment schema](../deployment/deployment.json) |
 | Extensions | [Overview](../extensions/README.md), [dialects](../extensions/dialects.md), [vendors](../extensions/vendors.md), [non-portable extensions](../extensions/nonportable_extensions.md) |
 | Compliance | [Overview](../compliance/README.md), [expression cases](../compliance/expressions/), [portability ladder](../compliance/portability/), [query cases](../compliance/query/), [wide-table cases](../compliance/wide_table/) |
 | Examples | [Examples guide](../examples/README.md), [minimal model](../examples/minimal.yaml), [TPC-DS model](../examples/tpcds_semantic_model.yaml), [BI SQL shapes](../bi-sql-examples/README.md) |

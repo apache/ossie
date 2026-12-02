@@ -36,6 +36,12 @@ Semantic models are standalone documents. `version` and the model properties are
 - [`flights.mapping.yaml`](flights.mapping.yaml) and [`sap_business_partner.mapping.yaml`](sap_business_partner.mapping.yaml) are mapping documents validated against [`ontology/mapping.json`](../ontology/mapping.json).
 - [`sap_business_partner.ontology.yaml`](sap_business_partner.ontology.yaml) and [`sap_business_partner.semantic_model.yaml`](sap_business_partner.semantic_model.yaml) are the ontology and semantic model for the SAP example.
 
+## Deployments
+
+- [`sales.semantic_model.yaml`](sales.semantic_model.yaml) is a small semantic model deployed to two environments.
+- [`sales.prod.deployment.yaml`](sales.prod.deployment.yaml) binds it to a production warehouse that stores upper-case names, renaming the one column whose stored name differs.
+- [`sales.dev.deployment.yaml`](sales.dev.deployment.yaml) binds the same model to a development engine that stores lower-case names, using `naming: lower` instead of per-column entries. Both deployments are validated against [`deployment/deployment.json`](../deployment/deployment.json); see [the deployment specification](../deployment/deployment.md).
+
 ## Validation
 
 From the repository root:
@@ -45,6 +51,7 @@ uv run validation/validate.py examples/minimal.yaml
 uv run validation/validate.py examples/minimal.json
 uv run validation/validate.py examples/flights.yaml --schema ontology/ontology.json
 uv run validation/validate.py examples/flights.mapping.yaml --schema ontology/mapping.json
+uv run validation/validate.py examples/sales.prod.deployment.yaml --schema deployment/deployment.json
 ```
 
 The validator exits with status 0 when there are no errors. Warnings are printed but do not affect the exit status. See [`validation/validate.py`](../validation/validate.py) for the available options.
