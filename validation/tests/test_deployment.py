@@ -125,9 +125,7 @@ def test_deployment_binding_accepts_shorthand_string_source(offline, deployment_
 def test_deployment_binding_accepts_measures_and_extensions(offline, deployment_schema):
     document = _deployment()
     document["sources"][0]["measures"] = {"TOTAL_REVENUE": "REVENUE_TOTAL"}
-    document["sources"][0]["nonportable_extensions"] = [
-        {"vendor_name": "EXAMPLE", "data": {"connection": "warehouse_dev"}}
-    ]
+    document["sources"][0]["nonportable_extensions"] = [{"vendor_name": "EXAMPLE", "data": {"connection": "warehouse_dev"}}]
     document["nonportable_extensions"] = [{"vendor_name": "EXAMPLE", "data": {"tier": "dev"}}]
 
     assert _VALIDATE.validate_schema(document, deployment_schema) == []
@@ -243,15 +241,11 @@ def test_deployment_reference_must_name_the_model_it_resolves_to(offline, tmp_pa
 
 def test_deployment_rejects_a_binding_for_an_undeclared_dataset(offline, tmp_path):
     deployment = _deployment()
-    deployment["sources"].append(
-        {"dataset": "shipments", "source": {"kind": "table", "identifier": ["dev", "shipments"]}}
-    )
+    deployment["sources"].append({"dataset": "shipments", "source": {"kind": "table", "identifier": ["dev", "shipments"]}})
 
     diagnostics = _cross_check(tmp_path, deployment)
 
-    assert _errors(diagnostics) == [
-        "[Binding] Binding names dataset 'shipments', which model 'sales' does not declare"
-    ]
+    assert _errors(diagnostics) == ["[Binding] Binding names dataset 'shipments', which model 'sales' does not declare"]
 
 
 def test_deployment_rejects_a_dataset_bound_twice(offline, tmp_path):
@@ -270,8 +264,7 @@ def test_deployment_rejects_a_missing_base_dataset_binding(offline, tmp_path):
     diagnostics = _cross_check(tmp_path, deployment)
 
     assert _errors(diagnostics) == [
-        "[Binding] Base dataset 'customers' has no binding; a deployment binds every base "
-        "dataset of model 'sales'"
+        "[Binding] Base dataset 'customers' has no binding; a deployment binds every base dataset of model 'sales'"
     ]
 
 
@@ -321,9 +314,7 @@ def test_deployment_accepts_entries_for_every_portable_dependency(offline, tmp_p
         {"name": "avg_revenue", "expression": {"sql": "AGG(source.total_revenue) / COUNT(order_id)"}}
     )
     deployment = _deployment()
-    deployment["sources"][0]["columns"].update(
-        {"ORDER_ID": "order_key", "DISCOUNT_AMOUNT": "discount_usd", "QUANTITY": "qty"}
-    )
+    deployment["sources"][0]["columns"].update({"ORDER_ID": "order_key", "DISCOUNT_AMOUNT": "discount_usd", "QUANTITY": "qty"})
     deployment["sources"][0]["measures"] = {"TOTAL_REVENUE": "revenue_total"}
 
     assert _cross_check(tmp_path, deployment, model) == []

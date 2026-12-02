@@ -5262,10 +5262,7 @@ def required_source_interface(dataset: dict) -> tuple[frozenset[str], frozenset[
                     if not col.table:
                         columns.add(normalized_identifier(idents[-1]))
                 elif (
-                    col.table
-                    and not col.db
-                    and _sql_ident(idents[0]) == SOURCE_QUALIFIER
-                    and SOURCE_QUALIFIER not in field_names
+                    col.table and not col.db and _sql_ident(idents[0]) == SOURCE_QUALIFIER and SOURCE_QUALIFIER not in field_names
                 ):
                     columns.add(normalized_identifier(idents[-1]))
     return frozenset(columns), frozenset(measures)
@@ -5323,9 +5320,7 @@ def validate_deployment(data: dict, base: Path | None) -> list[str]:
         name = binding.get("dataset")
         dataset = datasets.get(name)
         if dataset is None:
-            errors.append(
-                f"[Binding] Binding names dataset '{name}', which model '{model_name}' does not declare"
-            )
+            errors.append(f"[Binding] Binding names dataset '{name}', which model '{model_name}' does not declare")
             continue
         if name in bound:
             errors.append(f"[Binding] Dataset '{name}' is bound more than once")
@@ -5356,8 +5351,7 @@ def validate_deployment(data: dict, base: Path | None) -> list[str]:
     for name, dataset in datasets.items():
         if dataset_is_base(dataset) and name not in bound:
             errors.append(
-                f"[Binding] Base dataset '{name}' has no binding; a deployment binds every base "
-                f"dataset of model '{model_name}'"
+                f"[Binding] Base dataset '{name}' has no binding; a deployment binds every base dataset of model '{model_name}'"
             )
     return errors
 
