@@ -33,6 +33,8 @@ on:
       - "examples/tpcds_semantic_model.yaml"
       - "examples/renamed_fields.yaml"
       - "examples/dataset_sources.yaml"
+      - "examples/sales*.yaml"
+      - "deployment/**"
       - "examples/minimal.yaml"
       - "examples/minimal.json"
       - "examples/foaf_owl_import.yaml"
@@ -108,6 +110,12 @@ jobs:
 
       - name: Validate dataset sources example
         run: uv run validation/validate.py examples/dataset_sources.yaml
+
+      - name: Validate sales deployment examples
+        run: |
+          uv run validation/validate.py examples/sales.semantic_model.yaml
+          uv run validation/validate.py examples/sales.prod.deployment.yaml --schema deployment/deployment.json
+          uv run validation/validate.py examples/sales.dev.deployment.yaml --schema deployment/deployment.json
 
       - name: Validate minimal examples
         run: |
