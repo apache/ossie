@@ -252,6 +252,7 @@ class OssieVendor(str, Enum):  # noqa: UP042
     OMNI = "OMNI"
     PRECISELY = "PRECISELY"
     GASP = "GASP"
+    CARTO = "CARTO"
 
 
 class OssieAIContextObject(BaseModel):
@@ -484,7 +485,7 @@ class OssieRelationship(BaseModel):
     def _require_equal_column_arity(self) -> Self:
         if len(self.from_columns) != len(self.to_columns):
             raise ValueError(
-                f"from_columns ({len(self.from_columns)}) and "
+                f"relationship {self.name!r}: from_columns ({len(self.from_columns)}) and "
                 f"to_columns ({len(self.to_columns)}) must have the same number of columns"
             )
         return self
