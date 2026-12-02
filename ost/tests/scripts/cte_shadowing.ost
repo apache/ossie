@@ -1,0 +1,71 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# An inner CTE with the same name must not replace the outer measure definition.
+CREATE TABLE sales (id INTEGER, amount INTEGER, cost INTEGER);
+INSERT INTO sales VALUES (1, 100, 40), (2, 200, 70);
+modelInline("m", {_|
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: sales
+    source: sales
+    fields:
+      - name: id
+        expression: {sql: id}
+      - name: amount
+        expression: {sql: amount}
+      - name: cost
+        expression: {sql: cost}
+    metrics:
+      - name: revenue
+        expression: {sql: SUM(amount)}
+      - name: profit
+        expression: {sql: SUM(amount - cost)}
+|_});
+executeExpand(
+WITH c AS (SELECT revenue FROM m.sales)
+SELECT AGG(revenue) AS rev FROM c
+WHERE EXISTS (WITH c AS (SELECT profit FROM m.sales) SELECT 1 FROM c)
+);
+> {_|
+WITH c AS (
+  SELECT
+    amount
+  FROM sales
+)
+SELECT
+  SUM(amount) AS rev
+FROM c
+WHERE
+  EXISTS(
+    WITH c AS (
+      SELECT
+        amount,
+        cost
+      FROM sales
+    )
+    SELECT
+      1
+    FROM c
+  )
+|_} : string
++-----+
+| rev |
++-----+
+| 300 |
++-----+
