@@ -463,12 +463,12 @@ executor:
   boundary management to the invoked stored procedure.
 - **Authentication and secrets:** An executor MAY declare an optional `security` block
   describing how a caller authenticates to the target: `scheme` (for example `oauth2`,
-  `api_key`, `bearer`, `iam`, `basic`, or `none`), `scopes` (`string[]`), and
-  `principal_mode` (`service`, `on_behalf_of_user`, or `agent_identity`, where the call
-  runs as the agent's own identity). The block is descriptive only. It
-  MUST NOT contain credentials or secret values, and declaring it neither grants nor
-  checks access. Wire-level discovery (MCP OAuth metadata, OpenAPI `securitySchemes`,
-  database IAM) remains authoritative at runtime. Caller context for business
+  `api_key`, `bearer`, `iam`, `basic`, or `none`) and `scopes` (`string[]`). The block
+  is descriptive only. It MUST NOT contain credentials or secret values, and declaring
+  it neither grants nor checks access. A call resolves under the caller's authorized
+  execution identity, which this specification does not model. Wire-level discovery
+  (MCP OAuth metadata, OpenAPI `securitySchemes`, database IAM) remains authoritative
+  at runtime. Caller context for business
   authorization rules is deferred to P1 (§8). An executor MUST NOT store credentials or
   secrets.
 - **Retries and timeouts (v0.1 boundary):** v0.1 does not yet define idempotency or
@@ -486,7 +486,6 @@ executor:
     security:
       scheme: oauth2
       scopes: [hr.employees.write]
-      principal_mode: on_behalf_of_user
 ```
 
 ---
@@ -813,7 +812,7 @@ verifiable. Each has a clean extension point in the three-layer model:
 |---|---|---|---|
 | **P1 (fast follow)** | **R3.3** | Layer 2 / Mapping | Identifier lookup between the model and the target API, and unique target-record resolution (holding calls on 0 or >1 matches). |
 | **P1 (fast follow)** | **R3.4** | Layer 2 (Binding) | Declarative idempotency keys, TTLs, conflict rules, and outcome-lookup endpoints for safe retries after timeouts. |
-| **P1 (fast follow)** | **R4.1** | Layer 1 | Caller context for business authorization rules. (Declarative binding security metadata is in v0.1, §3.) |
+| **P1 (fast follow)** | **R4.1** | Layer 1 | Caller context for business authorization rules, including who the caller is (user, service, or agent). (Declarative binding security metadata is in v0.1, §3.) |
 | **P1 (fast follow)** | **R6.1** | Layer 3 (Governance) | Staged autonomy (`execution_mode`: `recommend_only` / `require_approval` / `auto`) and `approvers` roles. |
 | **P1 (fast follow)** | **R6.4** | Layer 3 / Runtime profile | Unified check evaluation result schema for shadow and warning hooks and standalone checks, so warning-only runs are never confused with enforcement failures. |
 | **P1 / P2 (optional profile)** | **R2.7** (and platform capabilities in **R2.4**) | Layer 3 / Runtime profile | Post-execution final-state checks (`hooks.post`: `rollback` / `halt` / `warn`), rollback consistency validation, transactional preview semantics, and platform enforcement and preview capability declarations. (A `Constraint` defines a general domain invariant; a `post` hook specifies when a runtime verifies it for an action and what recovery action to take.) |
@@ -915,8 +914,7 @@ are still under review.
 - **G7.** In a multi-profile model, a `sql` executor appears in a binding profile rather
   than inline in `<model>.yaml`.
 - **G8** *(draft)*. An executor's `security` block contains no credentials or secret
-  values, and the fields it declares are valid: `scopes` is a list of strings and
-  `principal_mode`, when present, is `service`, `on_behalf_of_user`, or `agent_identity`.
+  values, and `scopes`, when present, is a list of strings.
 
 ### H. Constraints (§4)
 
