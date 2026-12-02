@@ -25,7 +25,7 @@
 > validator follow in a separate change.
 
 **Status:** Draft.
-**Contributors:** Actions working group: Bei Li, Ankit Tandon, Kurt, Molham Aref,
+**Contributors:** Actions working group: Bei Li, Ankit Tandon, Kurt Stirewalt, Molham Aref,
 Ryuto, Purvaja Narayanaswamy.
 
 This document specifies the schema and semantics for **Actions** (`actions`),
@@ -294,7 +294,7 @@ affects:
     operation: create
   - concept: DraftOrder
     operation: delete
-  - TransferDebits                 # Shorthand for { concept: TransferDebits }
+  - TransferDebits                 # Shorthand for { concept: TransferDebits }, operation unspecified
 ```
 
 **Rules:**
@@ -305,6 +305,9 @@ affects:
   entire concept instance, so `fields` MUST be omitted when `operation: delete`
   (clearing an individual field on an existing record uses `operation: modify` with
   `fields`).
+- `operation` is optional. When it is omitted (including the bare-name shorthand), the
+  action writes `concept` without saying how, and consumers MUST treat it as possibly
+  creating, modifying, or deleting instances.
 - Duplicate `(concept, operation)` entries MUST be rejected.
 
 **Usage:**
@@ -461,7 +464,8 @@ executor:
 - **Authentication and secrets:** An executor MAY declare an optional `security` block
   describing how a caller authenticates to the target: `scheme` (for example `oauth2`,
   `api_key`, `bearer`, `iam`, `basic`, or `none`), `scopes` (`string[]`), and
-  `principal_mode` (`service` or `on_behalf_of_user`). The block is descriptive only. It
+  `principal_mode` (`service`, `on_behalf_of_user`, or `agent_identity`, where the call
+  runs as the agent's own identity). The block is descriptive only. It
   MUST NOT contain credentials or secret values, and declaring it neither grants nor
   checks access. Wire-level discovery (MCP OAuth metadata, OpenAPI `securitySchemes`,
   database IAM) remains authoritative at runtime. Caller context for business
@@ -912,7 +916,7 @@ are still under review.
   than inline in `<model>.yaml`.
 - **G8** *(draft)*. An executor's `security` block contains no credentials or secret
   values, and the fields it declares are valid: `scopes` is a list of strings and
-  `principal_mode`, when present, is `service` or `on_behalf_of_user`.
+  `principal_mode`, when present, is `service`, `on_behalf_of_user`, or `agent_identity`.
 
 ### H. Constraints (§4)
 
