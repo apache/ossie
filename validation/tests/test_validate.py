@@ -2598,6 +2598,91 @@ def test_built_in_concepts_resolve_without_being_declared() -> None:
     assert validate_ontology(_ontology([amount, order])) == []
 
 
+def test_entity_type_cannot_extend_a_value_type() -> None:
+    errors = validate_ontology(_ontology([_concept("Bad", extends=["String"])]))
+
+    assert errors == ["[Reference] Entity type 'Bad' cannot extend value type 'String'"]
+
+
+def test_value_type_without_extends_is_reported() -> None:
+    floating = {"concept": "Floating", "type": "ValueType"}
+
+    errors = validate_ontology(_ontology([floating]))
+
+    assert errors == ["[Reference] Value type 'Floating' does not extend a built-in value type"]
+
+
+def test_value_type_cannot_extend_an_entity_type() -> None:
+    person = _concept("Person")
+    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Person"]}
+
+    errors = validate_ontology(_ontology([person, bad]))
+
+    assert errors == [
+        "[Reference] Value type 'BadVT' cannot extend entity type 'Person'",
+        "[Reference] Value type 'BadVT' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_may_extend_another_value_type_that_reaches_a_builtin() -> None:
+    money = {"concept": "Money", "type": "ValueType", "extends": ["Decimal"]}
+    salary = {"concept": "Salary", "type": "ValueType", "extends": ["Money"]}
+
+    assert validate_ontology(_ontology([money, salary])) == []
+
+
+def test_entity_type_without_extends_is_accepted() -> None:
+    assert validate_ontology(_ontology([_concept("Person")])) == []
+
+
+def test_entity_type_cannot_extend_a_declared_value_type() -> None:
+    amount = {"concept": "Amount", "type": "ValueType", "extends": ["Decimal"]}
+    order = _concept("Order", extends=["Amount"])
+
+    errors = validate_ontology(_ontology([amount, order]))
+
+    assert errors == ["[Reference] Entity type 'Order' cannot extend value type 'Amount'"]
+
+
+def test_value_type_cycle_without_built_in_root_terminates() -> None:
+    a = {"concept": "A", "type": "ValueType", "extends": ["B"]}
+    b = {"concept": "B", "type": "ValueType", "extends": ["A"]}
+
+    errors = validate_ontology(_ontology([a, b]))
+
+    assert errors == [
+        "[Reference] Value type 'A' does not extend a built-in value type",
+        "[Reference] Value type 'B' does not extend a built-in value type",
+        "[Reference] Concept 'A' extends itself: A -> B -> A",
+    ]
+
+
+def test_value_type_cannot_extend_any() -> None:
+    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Any"]}
+
+    errors = validate_ontology(_ontology([bad]))
+
+    assert errors == [
+        "[Reference] Value type 'BadVT' cannot extend entity type 'Any'",
+        "[Reference] Value type 'BadVT' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_with_empty_extends_is_reported() -> None:
+    floating = {"concept": "Floating", "type": "ValueType", "extends": []}
+
+    errors = validate_ontology(_ontology([floating]))
+
+    assert errors == ["[Reference] Value type 'Floating' does not extend a built-in value type"]
+
+
+def test_long_value_type_chain_reaches_built_in() -> None:
+    components = [{"concept": f"VT{i}", "type": "ValueType", "extends": [f"VT{i + 1}"]} for i in range(_LONG_CHAIN)]
+    components.append({"concept": f"VT{_LONG_CHAIN}", "type": "ValueType", "extends": ["Decimal"]})
+
+    assert validate_ontology(_ontology(components)) == []
+
+
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
     party = _concept("Party", relationships=[_ontology_relationship("nr", "Integer")])
     person = _concept("Person", extends=["Party"], identify_by=["nr"])
@@ -3660,6 +3745,17 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(CASE WHEN NOT is_active THEN amount END)",
             ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['NOT(EQ(is_active,1))']"],
         ),
+        # A simple CASE compares its operand to each WHEN value.
+        (
+            "SUM(CASE region WHEN 'EU' THEN amount END)",
+            "SUM(CASE region WHEN 'US' THEN amount END)",
+            ["EQ(region,'EU')", "EQ(region,'US')"],
+        ),
+        (
+            "SUM(CASE is_active WHEN TRUE THEN amount END)",
+            "SUM(CASE is_active WHEN FALSE THEN amount END)",
+            ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['EQ(is_active,0)']"],
+        ),
         (
             "SUM(CASE WHEN orders.region = 'EU' THEN orders.amount ELSE 0 END)",
             "SUM(CASE WHEN returns.region = 'EU' THEN orders.amount ELSE 0 END)",
@@ -3732,6 +3828,26 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("SNOWFLAKE", "SUM(amt) FILTER (WHERE is_active = TRUE)"),
             ("DATABRICKS", "SUM(CASE WHEN is_active THEN amt END)"),
             ("BIGQUERY", "SUM(IF(is_active = TRUE, amt, NULL))"),
+            ("POSTGRES", "SUM(CASE is_active WHEN TRUE THEN amt END)"),
+        ],
+        [
+            # A simple CASE is the comparison it spells out.
+            ("ANSI_SQL", "SUM(CASE region WHEN 'EU' THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN region = 'EU' THEN amt END)"),
+        ],
+        [
+            ("ANSI_SQL", "SUM(CASE status WHEN 1 THEN amt WHEN 2 THEN 0 END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN status = 1 THEN amt WHEN status = 2 THEN 0 END)"),
+        ],
+        [
+            # Its WHEN value is compared to the operand, not tested as a boolean.
+            ("ANSI_SQL", "SUM(CASE region WHEN home_region THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN home_region = region THEN amt END)"),
+        ],
+        [
+            # An IF used as the operand is still a condition.
+            ("ANSI_SQL", "SUM(CASE IF(is_active, 1, 0) WHEN 1 THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN IF(is_active, 1, 0) = 1 THEN amt END)"),
         ],
         [
             ("ANSI_SQL", "amt > 100"),

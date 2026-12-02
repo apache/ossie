@@ -631,6 +631,9 @@ non-empty `name` for display, a `path`, and a `format` of `json` or `md`. The
 reference belongs to the object that declares it; multiple objects may reference
 the same document without modifying it.
 
+This version defines only relative file `path` locators. URI locators and
+reference version pinning are outside this version of the contract.
+
 Resolve `path` relative to the file containing the reference. Paths use forward
 slashes and may begin with `./`. Each segment starts with an ASCII letter,
 digit, underscore, or hyphen; subsequent characters may also include dots and

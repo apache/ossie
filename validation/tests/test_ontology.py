@@ -728,8 +728,218 @@ def test_split_flights_mapping_cross_checks_against_its_documents(offline, mappi
 
 def test_mapping_cross_checks_accept_resolving_references(offline, mapping_schema, tmp_path):
     mapping = _write_mapping_set(tmp_path)
+    # Customer identifies itself by nr, a relationship declared on Party.
+    mapping["concept_mappings"].append({"concept": "Customer", "object_mappings": [{"expression": "orders.customer_id"}]})
 
     assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
+@pytest.mark.parametrize(
+    "identify_by",
+    [[], ["nr", "customer"], ["customer"], ["active"]],
+    ids=["no-identifier", "compound", "entity-valued", "unary"],
+)
+def test_expression_only_mapping_requires_a_simple_identifier(offline, mapping_schema, tmp_path, identify_by):
+    ontology = _sales_ontology()
+    order = next(c for c in ontology["ontology"] if c["concept"] == "Order")
+    order["identify_by"] = identify_by
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0: "
+        "entity 'Order' has no simple identifier and requires referent_mappings",
+    ]
+
+
+def test_expression_only_mapping_uses_the_named_object_concept(offline, mapping_schema):
+    examples = _REPO / "examples"
+    mapping = yaml.safe_load((examples / "flights.mapping.yaml").read_text())
+    mapping["concept_mappings"] = [
+        {
+            "concept": "Runway",
+            "object_mappings": [
+                {"concept": concept, "expression": "RUNWAY.airport_code"}
+                for concept in ("Airport", "AirportCode", "String", "Any")
+            ],
+        }
+    ]
+
+    assert _cross_check(examples, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 3: "
+        "entity 'Any' has no simple identifier and requires referent_mappings",
+    ]
+
+
+def test_expression_only_mapping_checks_the_referent_and_link_target(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    del concepts["Customer"]["identify_by"]
+    concepts["Order"]["identify_by"].append("customer")
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"] = [
+        {
+            "concept": "Order",
+            "link_mappings": [
+                {
+                    "object_mapping": {
+                        "referent_mappings": [
+                            {"relationship": "nr", "expression": "orders.order_id"},
+                            {"relationship": "customer", "expression": "orders.customer_id"},
+                        ]
+                    },
+                    "children": [{"relationship": "customer", "object_mapping": {"expression": "orders.customer_id"}}],
+                }
+            ],
+        }
+    ]
+
+    errors = _cross_check(tmp_path, mapping_schema, mapping)
+
+    assert errors == [
+        f"[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> {path}: "
+        "entity 'Customer' has no simple identifier and requires referent_mappings"
+        for path in ("object_mapping -> referent_mappings -> 1", "children -> 0 -> object_mapping")
+    ]
+
+
+def test_expression_only_mapping_accepts_an_inherited_simple_identifier(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    # Party declares the identifier; Customer inherits it.
+    concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append({"concept": "Customer", "object_mappings": [{"expression": "orders.customer_id"}]})
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
+@pytest.mark.parametrize(
+    ("extends", "expected"),
+    [
+        (["Party", "License"], []),
+        (
+            ["License", "Party"],
+            [
+                "[Reference] concept_mappings -> 1 -> object_mappings -> 0: "
+                "entity 'Customer' has no simple identifier and requires referent_mappings"
+            ],
+        ),
+    ],
+    ids=["simple-first", "compound-first"],
+)
+def test_expression_only_mapping_inherits_the_first_supertype_identifier(offline, mapping_schema, tmp_path, extends, expected):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
+    # License has a compound identifier; the supertype written first decides.
+    ontology["ontology"].append(
+        {
+            "concept": "License",
+            "type": "EntityType",
+            "identify_by": ["acct", "seat_nr"],
+            "relationships": [
+                {"name": name, "roles": [{"concept": "Integer"}], "verbalizes": ["{_} has {Integer}"]}
+                for name in ("acct", "seat_nr")
+            ],
+        }
+    )
+    concepts["Customer"]["extends"] = extends
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append({"concept": "Customer", "object_mappings": [{"expression": "orders.customer_id"}]})
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == expected
+
+
+def _set_relationship(concept: dict, name: str, *roles: str) -> None:
+    """Declare the relationship on the concept, in place of one it already has by that name."""
+    others = [r for r in concept.get("relationships", []) if r["name"] != name]
+    verbalizes = " ".join(["{_} has", *(f"{{{role}}}" for role in roles)])
+    relationship = {"name": name, "roles": [{"concept": role} for role in roles], "verbalizes": [verbalizes]}
+    concept["relationships"] = [*others, relationship]
+
+
+_NO_SIMPLE_IDENTIFIER = [
+    "[Reference] concept_mappings -> 1 -> object_mappings -> 0: "
+    "entity 'Customer' has no simple identifier and requires referent_mappings"
+]
+
+
+@pytest.mark.parametrize(
+    ("inherited", "own", "expected"),
+    [("Integer", "Order", []), ("Order", "Integer", _NO_SIMPLE_IDENTIFIER)],
+    ids=["simple-inherited", "entity-valued-inherited"],
+)
+def test_inherited_identifier_is_not_replaced_by_a_relationship_of_the_subtype(
+    offline, mapping_schema, tmp_path, inherited, own, expected
+):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
+    _set_relationship(concepts["Party"], "nr", inherited)
+    # Customer.nr is another relationship than Party.nr, which identifies a Party.
+    _set_relationship(concepts["Customer"], "nr", own)
+    assert _VALIDATE.validate_ontology(ontology) == []
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append({"concept": "Customer", "object_mappings": [{"expression": "orders.customer_id"}]})
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == expected
+
+
+def test_inherited_identifier_is_not_replaced_by_a_relationship_of_another_supertype(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
+    # Account is written first but has no identifier, so Party's is inherited.
+    account = {"concept": "Account", "type": "EntityType"}
+    _set_relationship(account, "nr", "Order")
+    ontology["ontology"].append(account)
+    concepts["Customer"]["extends"] = ["Account", "Party"]
+    assert _VALIDATE.validate_ontology(ontology) == []
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append({"concept": "Customer", "object_mappings": [{"expression": "orders.customer_id"}]})
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
+@pytest.mark.parametrize(
+    ("extends", "expected"),
+    [
+        (["Party", "Account"], []),
+        (
+            ["Account", "Party"],
+            [
+                "[Reference] concept_mappings -> 1 -> link_mappings -> 0 -> children -> 0: "
+                "relationship 'code' has arity 3 but is named at level 2"
+            ],
+        ),
+    ],
+    ids=["binary-first", "ternary-first"],
+)
+def test_mapping_relationship_resolves_on_the_first_supertype_that_declares_it(
+    offline, mapping_schema, tmp_path, extends, expected
+):
+    ontology = _sales_ontology()
+    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    _set_relationship(concepts["Party"], "code", "String")
+    account = {"concept": "Account", "type": "EntityType"}
+    _set_relationship(account, "code", "Date", "String")
+    ontology["ontology"].append(account)
+    concepts["Customer"]["extends"] = extends
+    assert _VALIDATE.validate_ontology(ontology) == []
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append(
+        {
+            "concept": "Customer",
+            "link_mappings": [
+                {
+                    "object_mapping": {"expression": "orders.customer_id"},
+                    "children": [{"relationship": "code", "object_mapping": {"expression": "orders.order_id"}}],
+                }
+            ],
+        }
+    )
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == expected
 
 
 @pytest.mark.parametrize("reference", ["ontology_ref", "semantic_model_ref"])

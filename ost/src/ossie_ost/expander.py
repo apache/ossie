@@ -169,12 +169,11 @@ def expand(sql: str, catalog: Catalog) -> str:
     """
     tree = _parse(sql)
     _replace_views(tree, catalog, [])
-    ctes = {cte.alias_or_name.lower(): cte.this for cte in tree.find_all(exp.CTE)}
     # Expand each SELECT after the SELECTs within it, so that the
     # measures of its subqueries and CTEs are known.
     outputs: dict[int, Measures] = {}
     for select in _selects_inner_first(tree):
-        outputs[id(select)] = _expand_select(select, catalog, ctes, outputs)
+        outputs[id(select)] = _expand_select(select, catalog, _ctes_in_scope(select), outputs)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
@@ -219,26 +218,33 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
         table.replace(exp.Subquery(this=query, alias=alias))
 
 
+def _ctes_in_scope(node: exp.Expression) -> dict[str, exp.Expression]:
+    """Return CTE definitions visible from ``node``, with inner scopes taking precedence."""
+    scopes = []
+    child = node
+    while node is not None:
+        if isinstance(node, exp.With):
+            index = next((i for i, cte in enumerate(node.expressions) if cte is child), len(node.expressions))
+            visible = node.expressions[: index + 1 if node.args.get("recursive") else index]
+            scopes.append(visible)
+        elif (with_ := node.args.get("with_")) is not None and with_ is not child:
+            scopes.append(with_.expressions)
+        child, node = node, node.parent
+
+    visible_ctes = {}
+    for scope in reversed(scopes):
+        for cte in scope:
+            visible_ctes[cte.alias_or_name.lower()] = cte.this
+    return visible_ctes
+
+
 def _is_cte(table: exp.Table) -> bool:
     """Return whether ``table`` refers to a CTE, which hides a view of the same name.
 
     A CTE is in scope in the query that its WITH belongs to, in the CTEs
     after it in that WITH, and, if the WITH is RECURSIVE, in itself.
     """
-    name = table.name.lower()
-    child, node = table, table.parent
-    while node is not None:
-        if isinstance(node, exp.With):
-            index = next((i for i, cte in enumerate(node.expressions) if cte is child), len(node.expressions))
-            visible = node.expressions[: index + 1 if node.args.get("recursive") else index]
-        elif (with_ := node.args.get("with_")) is not None and with_ is not child:
-            visible = with_.expressions
-        else:
-            visible = []
-        if any(cte.alias_or_name.lower() == name for cte in visible):
-            return True
-        child, node = node, node.parent
-    return False
+    return table.name.lower() in _ctes_in_scope(table)
 
 
 def _parse(sql: str) -> exp.Expression:
