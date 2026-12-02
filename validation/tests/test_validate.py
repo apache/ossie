@@ -131,7 +131,7 @@ def _document(datasets: list[dict], relationships: list[dict]) -> dict:
 def _field(name: str, expression: str | None = None, dialect: str = "ANSI_SQL") -> dict:
     """Build a field defined by one expression; by default the same-named source column."""
     sql = name if expression is None else expression
-    return {"name": name, "expression": {"dialects": [{"dialect": dialect, "expression": sql}]}}
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}}
 
 
 _CUSTOMERS = {
@@ -538,7 +538,7 @@ def test_find_duplicates_reports_each_name_once(items: list[str], expected: list
 
 
 def _expression(expr: str = "x") -> dict:
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": expr}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expr}]}
 
 
 def _with_duplicate_fields(name: str) -> dict:
@@ -840,7 +840,7 @@ def test_sql_checks_traverse_root_fields_and_metrics(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(_VALIDATE, "SQLGLOT_AVAILABLE", True)
     monkeypatch.setattr(_VALIDATE, "validate_sql_expression", record_expression)
-    expression = {"dialects": [{"dialect": "ANSI_SQL", "expression": "value"}]}
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "value"}]}
     dataset = {**_ORDERS, "fields": [{"name": "value", "expression": expression}]}
     document = _document([dataset], [])
     document["metrics"] = [{"name": "total", "expression": expression}]
@@ -976,7 +976,7 @@ def test_a_holistics_aql_expression_is_not_reported_as_invalid_sql() -> None:
     # names, which sqlglot accepts, so the skip is asserted through a body that
     # SQL cannot read at all.
     body = "count(orders.id) | where(orders.status == 'delivered')"
-    expression = {"dialects": [{"dialect": "HOLISTICS_AQL", "expression": body}]}
+    expression = {"nonportable_dialects": [{"dialect": "HOLISTICS_AQL", "expression": body}]}
     dataset = {**_ORDERS, "fields": [{"name": "delivered", "expression": expression}]}
 
     assert _VALIDATE.validate_sql(_document([dataset], [])) == []
@@ -988,7 +988,7 @@ def test_a_pyiceberg_expression_is_carried_without_a_warning() -> None:
     # that are not valid PYICEBERG. A registered non-SQL dialect is carried
     # silently; an unregistered one would get the unchecked-dialect warning.
     body = "ratio IS NOT NAN AND region = 'EMEA'"
-    expression = {"dialects": [{"dialect": "PYICEBERG", "expression": body}]}
+    expression = {"nonportable_dialects": [{"dialect": "PYICEBERG", "expression": body}]}
     dataset = {**_ORDERS, "fields": [{"name": "is_emea", "expression": expression}]}
 
     assert _VALIDATE.validate_sql(_document([dataset], [])) == []
@@ -1233,7 +1233,7 @@ def test_rejected_portable_constructs_do_not_emit_secondary_scope_or_drift_diagn
                 "name": "distinct_metric",
                 "expression": {
                     "sql": "SUM(DISTINCT)",
-                    "dialects": [{"dialect": "POSTGRES", "expression": "SUM(DISTINCT customer_id)"}],
+                    "nonportable_dialects": [{"dialect": "POSTGRES", "expression": "SUM(DISTINCT customer_id)"}],
                 },
             },
         ],
@@ -1284,13 +1284,13 @@ def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
         "fields": [
             {
                 "name": "line_total",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "price quantity"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "price quantity"}]},
             }
         ],
         "metrics": [
             {
                 "name": "total_price",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
             }
         ],
     }
@@ -1298,7 +1298,7 @@ def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
     document["metrics"] = [
         {
             "name": "order_total",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.price) AS total"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.price) AS total"}]},
         }
     ]
 
@@ -1318,7 +1318,7 @@ def test_alias_root_does_not_report_the_alias_as_an_undeclared_field() -> None:
         "metrics": [
             {
                 "name": "total_price",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(price) no_such_field"}]},
             }
         ],
     }
@@ -1382,7 +1382,7 @@ def test_unsupported_dialect_is_skipped() -> None:
 def test_portable_expression_is_validated_as_ossie_sql_2026(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The portable `sql` is validated as OSSIE_SQL_2026, alongside `dialects`.
+    # The portable `sql` is validated as OSSIE_SQL_2026, alongside `nonportable_dialects`.
     seen = []
 
     def record_expression(expression: str, dialect: str, context: str) -> None:
@@ -1392,7 +1392,7 @@ def test_portable_expression_is_validated_as_ossie_sql_2026(
     monkeypatch.setattr(_VALIDATE, "validate_sql_expression", record_expression)
     expression = {
         "sql": "amount",
-        "dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}],
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}],
     }
     dataset = {**_ORDERS, "fields": [{"name": "value", "expression": expression}]}
     document = _document([dataset], [])
@@ -1405,14 +1405,14 @@ def test_portable_expression_is_validated_as_ossie_sql_2026(
 
 
 def test_schema_accepts_portable_only_expression(core_schema: dict) -> None:
-    # The portable `sql` may stand alone, with no `dialects` (schema anyOf).
+    # The portable `sql` may stand alone, with no `nonportable_dialects` (schema anyOf).
     dataset = {**_ORDERS, "fields": [{"name": "f", "expression": {"sql": "amount"}}]}
 
     assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) == []
 
 
 def test_schema_rejects_expression_with_neither_form(core_schema: dict) -> None:
-    # An expression object carrying neither `sql` nor `dialects` is invalid.
+    # An expression object carrying neither `sql` nor `nonportable_dialects` is invalid.
     dataset = {**_ORDERS, "fields": [{"name": "f", "expression": {}}]}
 
     assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) == [
@@ -1421,11 +1421,11 @@ def test_schema_rejects_expression_with_neither_form(core_schema: dict) -> None:
 
 
 def test_schema_rejects_empty_dialects_without_portable_form(core_schema: dict) -> None:
-    # An explicitly empty `dialects` list still fails min_length.
-    dataset = {**_ORDERS, "fields": [{"name": "f", "expression": {"dialects": []}}]}
+    # An explicitly empty `nonportable_dialects` list still fails min_length.
+    dataset = {**_ORDERS, "fields": [{"name": "f", "expression": {"nonportable_dialects": []}}]}
 
     assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) == [
-        "[Schema] datasets -> 0 -> fields -> 0 -> expression -> dialects: [] should be non-empty"
+        "[Schema] datasets -> 0 -> fields -> 0 -> expression -> nonportable_dialects: [] should be non-empty"
     ]
 
 
@@ -1442,21 +1442,21 @@ def test_schema_rejects_empty_portable_sql(core_schema: dict) -> None:
 def test_schema_rejects_empty_dialect(core_schema: dict) -> None:
     # `dialect` requires minLength 1, so an empty dialect fails the schema rather
     # than producing an "is not supported by this validator" warning.
-    expression = {"dialects": [{"dialect": "", "expression": "x"}]}
+    expression = {"nonportable_dialects": [{"dialect": "", "expression": "x"}]}
     dataset = {**_ORDERS, "fields": [{"name": "f", "expression": expression}]}
 
     assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) == [
-        "[Schema] datasets -> 0 -> fields -> 0 -> expression -> dialects -> 0 -> dialect: '' should be non-empty"
+        "[Schema] datasets -> 0 -> fields -> 0 -> expression -> nonportable_dialects -> 0 -> dialect: '' should be non-empty"
     ]
 
 
 def test_schema_rejects_empty_dialect_expression(core_schema: dict) -> None:
     # The per-dialect `expression` requires minLength 1, like `sql`.
-    expression = {"dialects": [{"dialect": "ANSI_SQL", "expression": ""}]}
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ""}]}
     dataset = {**_ORDERS, "fields": [{"name": "f", "expression": expression}]}
 
     assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) == [
-        "[Schema] datasets -> 0 -> fields -> 0 -> expression -> dialects -> 0 -> expression: '' should be non-empty"
+        "[Schema] datasets -> 0 -> fields -> 0 -> expression -> nonportable_dialects -> 0 -> expression: '' should be non-empty"
     ]
 
 
@@ -1474,7 +1474,7 @@ def test_unsupported_dialect_emits_one_deduped_warning(monkeypatch: pytest.Monke
     # reports that its expressions went unchecked. The field and metric below share
     # the dialect, so they collapse into a single warning carrying the count.
     monkeypatch.setattr(_VALIDATE, "SQLGLOT_AVAILABLE", True)
-    expression = {"dialects": [{"dialect": "ACME_SQL", "expression": "x"}]}
+    expression = {"nonportable_dialects": [{"dialect": "ACME_SQL", "expression": "x"}]}
     dataset = {**_ORDERS, "fields": [{"name": "f", "expression": expression}]}
     document = _document([dataset], [])
     document["metrics"] = [{"name": "total", "expression": expression}]
@@ -1489,8 +1489,8 @@ def test_distinct_unsupported_dialects_each_warn_once(monkeypatch: pytest.Monkey
     # Two different unsupported dialects produce two warnings, sorted by name.
     monkeypatch.setattr(_VALIDATE, "SQLGLOT_AVAILABLE", True)
     fields = [
-        {"name": "a", "expression": {"dialects": [{"dialect": "ZETA_SQL", "expression": "x"}]}},
-        {"name": "b", "expression": {"dialects": [{"dialect": "ACME_SQL", "expression": "y"}]}},
+        {"name": "a", "expression": {"nonportable_dialects": [{"dialect": "ZETA_SQL", "expression": "x"}]}},
+        {"name": "b", "expression": {"nonportable_dialects": [{"dialect": "ACME_SQL", "expression": "y"}]}},
     ]
     dataset = {**_ORDERS, "fields": fields}
 
@@ -1505,7 +1505,7 @@ def test_known_unparseable_dialect_is_not_flagged(
 ) -> None:
     # MDX is a known non-SQL dialect: it is skipped silently, not warned as unsupported.
     monkeypatch.setattr(_VALIDATE, "SQLGLOT_AVAILABLE", True)
-    expression = {"dialects": [{"dialect": "MDX", "expression": "[Measures].[Sales]"}]}
+    expression = {"nonportable_dialects": [{"dialect": "MDX", "expression": "[Measures].[Sales]"}]}
     dataset = {**_ORDERS, "fields": [{"name": "f", "expression": expression}]}
 
     assert _VALIDATE.validate_sql(_document([dataset], [])) == []
@@ -1516,7 +1516,7 @@ def test_unsupported_dialect_warning_suggests_a_close_match(
 ) -> None:
     # A near-miss of a known dialect gets a "did you mean" hint.
     monkeypatch.setattr(_VALIDATE, "SQLGLOT_AVAILABLE", True)
-    expression = {"dialects": [{"dialect": "SNOWFLKE", "expression": "x"}]}
+    expression = {"nonportable_dialects": [{"dialect": "SNOWFLKE", "expression": "x"}]}
     dataset = {**_ORDERS, "fields": [{"name": "f", "expression": expression}]}
 
     assert _VALIDATE.validate_sql(_document([dataset], [])) == [
@@ -1761,7 +1761,7 @@ def test_rejects_a_statement_rescued_by_select_wrap(expression: str) -> None:
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_validate_sql_rejects_a_delete_used_as_a_field_expression() -> None:
-    expression = {"dialects": [{"dialect": "ANSI_SQL", "expression": "DELETE FROM orders"}]}
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "DELETE FROM orders"}]}
     dataset = {
         **_ORDERS,
         "fields": [{"name": "evil", "expression": expression}],
@@ -2309,7 +2309,7 @@ def test_sql_error_in_metric_with_warning_in_name_is_an_error(run_validator):
     document["metrics"] = [
         {
             "name": "Warning: broken_metric",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM("}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM("}]},
         }
     ]
 
@@ -2328,7 +2328,7 @@ def test_empty_field_expression_fails_validation(run_validator):
         "fields": [
             {
                 "name": "blank",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
             }
         ],
     }
@@ -2337,7 +2337,10 @@ def test_empty_field_expression_fails_validation(run_validator):
     exit_code, output = run_validator(document)
 
     assert exit_code == 1
-    assert "[Schema] datasets -> 0 -> fields -> 0 -> expression -> dialects -> 0 -> expression: '' should be non-empty" in output
+    assert (
+        "[Schema] datasets -> 0 -> fields -> 0 -> expression -> nonportable_dialects -> 0 -> expression: '' should be non-empty"
+        in output
+    )
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -2346,7 +2349,7 @@ def test_comment_only_metric_expression_fails_validation(run_validator):
     document["metrics"] = [
         {
             "name": "blank_total",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "-- TODO"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "-- TODO"}]},
         }
     ]
 
@@ -2363,7 +2366,7 @@ def test_field_expressed_only_in_ossie_sql_2026_validates(run_validator):
         "fields": [
             {
                 "name": "half_amount",
-                "expression": {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "amount * 0.5"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "amount * 0.5"}]},
             }
         ],
     }
@@ -2381,7 +2384,7 @@ def test_metric_expressed_only_in_ossie_sql_2026_validates(run_validator):
     document["metrics"] = [
         {
             "name": "total_amount",
-            "expression": {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}]},
         }
     ]
 
@@ -2484,7 +2487,7 @@ def test_a_multi_statement_expression_fails_validation(run_validator):
         "fields": [
             {
                 "name": "amount",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "amount; DROP TABLE customers"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount; DROP TABLE customers"}]},
             }
         ],
     }
@@ -2593,6 +2596,91 @@ def test_built_in_concepts_resolve_without_being_declared() -> None:
     )
 
     assert validate_ontology(_ontology([amount, order])) == []
+
+
+def test_entity_type_cannot_extend_a_value_type() -> None:
+    errors = validate_ontology(_ontology([_concept("Bad", extends=["String"])]))
+
+    assert errors == ["[Reference] Entity type 'Bad' cannot extend value type 'String'"]
+
+
+def test_value_type_without_extends_is_reported() -> None:
+    floating = {"concept": "Floating", "type": "ValueType"}
+
+    errors = validate_ontology(_ontology([floating]))
+
+    assert errors == ["[Reference] Value type 'Floating' does not extend a built-in value type"]
+
+
+def test_value_type_cannot_extend_an_entity_type() -> None:
+    person = _concept("Person")
+    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Person"]}
+
+    errors = validate_ontology(_ontology([person, bad]))
+
+    assert errors == [
+        "[Reference] Value type 'BadVT' cannot extend entity type 'Person'",
+        "[Reference] Value type 'BadVT' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_may_extend_another_value_type_that_reaches_a_builtin() -> None:
+    money = {"concept": "Money", "type": "ValueType", "extends": ["Decimal"]}
+    salary = {"concept": "Salary", "type": "ValueType", "extends": ["Money"]}
+
+    assert validate_ontology(_ontology([money, salary])) == []
+
+
+def test_entity_type_without_extends_is_accepted() -> None:
+    assert validate_ontology(_ontology([_concept("Person")])) == []
+
+
+def test_entity_type_cannot_extend_a_declared_value_type() -> None:
+    amount = {"concept": "Amount", "type": "ValueType", "extends": ["Decimal"]}
+    order = _concept("Order", extends=["Amount"])
+
+    errors = validate_ontology(_ontology([amount, order]))
+
+    assert errors == ["[Reference] Entity type 'Order' cannot extend value type 'Amount'"]
+
+
+def test_value_type_cycle_without_built_in_root_terminates() -> None:
+    a = {"concept": "A", "type": "ValueType", "extends": ["B"]}
+    b = {"concept": "B", "type": "ValueType", "extends": ["A"]}
+
+    errors = validate_ontology(_ontology([a, b]))
+
+    assert errors == [
+        "[Reference] Value type 'A' does not extend a built-in value type",
+        "[Reference] Value type 'B' does not extend a built-in value type",
+        "[Reference] Concept 'A' extends itself: A -> B -> A",
+    ]
+
+
+def test_value_type_cannot_extend_any() -> None:
+    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Any"]}
+
+    errors = validate_ontology(_ontology([bad]))
+
+    assert errors == [
+        "[Reference] Value type 'BadVT' cannot extend entity type 'Any'",
+        "[Reference] Value type 'BadVT' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_with_empty_extends_is_reported() -> None:
+    floating = {"concept": "Floating", "type": "ValueType", "extends": []}
+
+    errors = validate_ontology(_ontology([floating]))
+
+    assert errors == ["[Reference] Value type 'Floating' does not extend a built-in value type"]
+
+
+def test_long_value_type_chain_reaches_built_in() -> None:
+    components = [{"concept": f"VT{i}", "type": "ValueType", "extends": [f"VT{i + 1}"]} for i in range(_LONG_CHAIN)]
+    components.append({"concept": f"VT{_LONG_CHAIN}", "type": "ValueType", "extends": ["Decimal"]})
+
+    assert validate_ontology(_ontology(components)) == []
 
 
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
@@ -3014,7 +3102,7 @@ def test_validate_document_runs_semantic_checks_on_a_valid_shape(core_schema, of
 
 
 def _ds_expr(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
-    return {"dialects": [{"dialect": dialect, "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
 
 
 def _ds_portable(sql: str) -> dict:
@@ -3381,7 +3469,7 @@ def _metric_with_sql_and_ossie_dialect(sql: str, dialect_sql: str) -> dict:
                 "name": "total",
                 "expression": {
                     "sql": sql,
-                    "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": dialect_sql}],
+                    "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": dialect_sql}],
                 },
             }
         ],
@@ -3423,7 +3511,7 @@ def test_superseded_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
     # reference does not fail the document.
     expression = {
         "sql": "SUM(amount)",
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(customers.id)"}],
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(customers.id)"}],
     }
     doc = _orders_with(
         fields=[{"name": "amount", "expression": _ds_expr("amount")}],
@@ -3460,7 +3548,7 @@ def test_iter_expressions_yields_each_dialect_entry() -> None:
     exprs = _iter(
         _one_field(
             {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "SNOWFLAKE", "expression": "amount::number"},
                     {"dialect": "DATABRICKS", "expression": "CAST(amount AS DECIMAL)"},
                 ]
@@ -3480,7 +3568,7 @@ def test_iter_expressions_yields_sql_before_dialects_and_marks_superseded_entry(
         _one_field(
             {
                 "sql": "amount",
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "SNOWFLAKE", "expression": "amount::number"},
                     {"dialect": "OSSIE_SQL_2026", "expression": "amount + 0"},
                 ],
@@ -3529,7 +3617,7 @@ def test_iter_expressions_yields_empty_text_and_skips_missing_expressions() -> N
                 "fields": [
                     {"name": "blank", "expression": {"sql": ""}},
                     {"name": "no_expression"},
-                    {"name": "no_text", "expression": {"dialects": [{"dialect": "SNOWFLAKE"}]}},
+                    {"name": "no_text", "expression": {"nonportable_dialects": [{"dialect": "SNOWFLAKE"}]}},
                 ],
             }
         ],
@@ -3572,7 +3660,9 @@ def _metric_model(name: str, dialects: list[tuple[str, str]]) -> dict:
     document["metrics"] = [
         {
             "name": name,
-            "expression": {"dialects": [{"dialect": dialect, "expression": expression} for dialect, expression in dialects]},
+            "expression": {
+                "nonportable_dialects": [{"dialect": dialect, "expression": expression} for dialect, expression in dialects]
+            },
         }
     ]
     return document
@@ -3655,6 +3745,17 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(CASE WHEN NOT is_active THEN amount END)",
             ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['NOT(EQ(is_active,1))']"],
         ),
+        # A simple CASE compares its operand to each WHEN value.
+        (
+            "SUM(CASE region WHEN 'EU' THEN amount END)",
+            "SUM(CASE region WHEN 'US' THEN amount END)",
+            ["EQ(region,'EU')", "EQ(region,'US')"],
+        ),
+        (
+            "SUM(CASE is_active WHEN TRUE THEN amount END)",
+            "SUM(CASE is_active WHEN FALSE THEN amount END)",
+            ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['EQ(is_active,0)']"],
+        ),
         (
             "SUM(CASE WHEN orders.region = 'EU' THEN orders.amount ELSE 0 END)",
             "SUM(CASE WHEN returns.region = 'EU' THEN orders.amount ELSE 0 END)",
@@ -3727,6 +3828,26 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("SNOWFLAKE", "SUM(amt) FILTER (WHERE is_active = TRUE)"),
             ("DATABRICKS", "SUM(CASE WHEN is_active THEN amt END)"),
             ("BIGQUERY", "SUM(IF(is_active = TRUE, amt, NULL))"),
+            ("POSTGRES", "SUM(CASE is_active WHEN TRUE THEN amt END)"),
+        ],
+        [
+            # A simple CASE is the comparison it spells out.
+            ("ANSI_SQL", "SUM(CASE region WHEN 'EU' THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN region = 'EU' THEN amt END)"),
+        ],
+        [
+            ("ANSI_SQL", "SUM(CASE status WHEN 1 THEN amt WHEN 2 THEN 0 END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN status = 1 THEN amt WHEN status = 2 THEN 0 END)"),
+        ],
+        [
+            # Its WHEN value is compared to the operand, not tested as a boolean.
+            ("ANSI_SQL", "SUM(CASE region WHEN home_region THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN home_region = region THEN amt END)"),
+        ],
+        [
+            # An IF used as the operand is still a condition.
+            ("ANSI_SQL", "SUM(CASE IF(is_active, 1, 0) WHEN 1 THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN IF(is_active, 1, 0) = 1 THEN amt END)"),
         ],
         [
             ("ANSI_SQL", "amt > 100"),
@@ -3822,7 +3943,7 @@ def test_dataset_metric_source_column_and_field_are_not_the_same_column(core_sch
         {
             "name": "revenue",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "ANSI_SQL", "expression": "SUM(amount)"},
                     {"dialect": "SNOWFLAKE", "expression": "SUM(source.amount)"},
                 ]
@@ -3871,7 +3992,7 @@ def test_metric_portable_sql_and_dialect_drift_is_reported(core_schema, offline)
             "name": "revenue",
             "expression": {
                 "sql": "SUM(amount)",
-                "dialects": [{"dialect": "SNOWFLAKE", "expression": "AVG(amount)"}],
+                "nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "AVG(amount)"}],
             },
         }
     ]
@@ -3957,7 +4078,7 @@ def test_accepts_metrics_and_fields_that_name_declared_fields() -> None:
 
 def test_field_reference_findings_are_warnings_for_now() -> None:
     document = _renamed_model()
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(total_usd)"
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(total_usd)"
     document["datasets"][0]["fields"].append(_field("total", "total_usd"))
     findings = _field_reference_findings(document)
     assert len(findings) == 2
@@ -3966,7 +4087,7 @@ def test_field_reference_findings_are_warnings_for_now() -> None:
 
 def test_warns_on_metric_that_references_a_source_column() -> None:
     document = _renamed_model()
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(orders.o_totalprice)"
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(orders.o_totalprice)"
     errors = _field_reference_findings(document)
     assert len(errors) == 1
     assert "'orders.o_totalprice' is not a declared field of dataset 'orders'" in errors[0]
@@ -4358,14 +4479,14 @@ def test_field_aggregates_skips_other_dialects() -> None:
 
 
 def test_field_aggregates_reads_an_ossie_sql_dialect_entry() -> None:
-    document = _orders_with_field({"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]})
+    document = _orders_with_field({"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]})
 
     assert len(_VALIDATE.validate_field_aggregates(document)) == 1
 
 
 def test_field_aggregates_skips_a_superseded_dialect_entry() -> None:
     # The top-level `sql` is authoritative, so it is the one that is checked.
-    superseded = {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
+    superseded = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
 
     scalar = _orders_with_field({"sql": "total_cents", **superseded})
     assert _VALIDATE.validate_field_aggregates(scalar) == []
@@ -4412,7 +4533,7 @@ def test_a_field_aggregate_fails_the_model() -> None:
 
 def test_warns_on_metric_with_unqualified_field_reference() -> None:
     document = _renamed_model()
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(total_usd)"
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(total_usd)"
     errors = _field_reference_findings(document)
     assert len(errors) == 1
     assert "'total_usd' is not qualified" in errors[0]
@@ -4420,7 +4541,7 @@ def test_warns_on_metric_with_unqualified_field_reference() -> None:
 
 def test_warns_on_metric_that_references_an_unknown_dataset() -> None:
     document = _renamed_model()
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(order.total_usd)"
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(order.total_usd)"
     errors = _field_reference_findings(document)
     assert len(errors) == 1
     assert "references unknown dataset 'order'" in errors[0]
@@ -4429,13 +4550,13 @@ def test_warns_on_metric_that_references_an_unknown_dataset() -> None:
 def test_metric_check_skips_dialects_that_are_not_sql() -> None:
     document = _renamed_model()
     dax = {"dialect": "DAX", "expression": "SUM(Orders[Total])"}
-    document["metrics"][0]["expression"]["dialects"].append(dax)
+    document["metrics"][0]["expression"]["nonportable_dialects"].append(dax)
     assert _field_reference_findings(document) == []
 
 
 def test_metric_check_leaves_unparseable_sql_to_the_sql_check() -> None:
     document = _renamed_model()
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(CASE WHEN"
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(CASE WHEN"
     assert _field_reference_findings(document) == []
 
 
@@ -4469,7 +4590,7 @@ def test_field_shadowing_check_reads_the_same_dialect_as_the_expression() -> Non
     amount = {
         "name": "amount",
         "expression": {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "amount"},
                 {"dialect": "SNOWFLAKE", "expression": "AMT"},
             ]
@@ -4478,7 +4599,7 @@ def test_field_shadowing_check_reads_the_same_dialect_as_the_expression() -> Non
     taxed = {
         "name": "amount_with_tax",
         "expression": {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "amount * 1.1"},
                 {"dialect": "SNOWFLAKE", "expression": "amount * 1.1"},
             ]
@@ -4497,7 +4618,7 @@ def test_field_shadowing_check_skips_dialects_that_are_not_sql_and_unparseable_s
         {
             "name": "x",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "DAX", "expression": "[total_usd] * 2"},
                     {"dialect": "ANSI_SQL", "expression": "total_usd * ("},
                 ]
@@ -4603,7 +4724,9 @@ def test_metric_that_names_another_metric_is_told_so() -> None:
     document["metrics"].append(
         {
             "name": "revenue_share",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "total_revenue / SUM(orders.total_usd)"}]},
+            "expression": {
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "total_revenue / SUM(orders.total_usd)"}]
+            },
         }
     )
     errors = _field_reference_findings(document)
@@ -4617,7 +4740,7 @@ def test_metric_that_names_another_metric_is_told_so() -> None:
 def test_metric_check_skips_star_and_reports_more_than_two_parts() -> None:
     document = _renamed_model()
     expression = "COUNT(orders.*) + SUM(db.orders.total_usd)"
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = expression
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = expression
     errors = _field_reference_findings(document)
     assert errors == [
         "[Reference] Warning: Metric 'total_revenue' in model 'm' (ANSI_SQL): "
@@ -4629,7 +4752,7 @@ def test_metric_check_skips_star_and_reports_more_than_two_parts() -> None:
 def test_field_references_are_looked_up_on_the_named_dataset_only() -> None:
     document = _renamed_model()
     # id is a field of customers, not of orders.
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(orders.id)"
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(orders.id)"
     errors = _field_reference_findings(document)
     assert len(errors) == 1
     assert "'orders.id' is not a declared field of dataset 'orders'" in errors[0]
@@ -4637,7 +4760,7 @@ def test_field_references_are_looked_up_on_the_named_dataset_only() -> None:
 
 def test_every_undeclared_name_is_reported_and_each_only_once() -> None:
     document = _renamed_model()
-    document["metrics"][0]["expression"]["dialects"] = [
+    document["metrics"][0]["expression"]["nonportable_dialects"] = [
         {"dialect": "ANSI_SQL", "expression": "SUM(orders.a) + SUM(orders.b)"},
         {"dialect": "SNOWFLAKE", "expression": "SUM(orders.c)"},
     ]
@@ -4908,7 +5031,7 @@ def test_metric_check_still_reports_a_bare_column_named_like_a_unit() -> None:
                     "primary_key": [["a"]],
                     "fields": [{"name": "a", "expression": "a"}],
                 },
-                {"name": None, "fields": [{"name": "b", "expression": {"dialects": None}}]},
+                {"name": None, "fields": [{"name": "b", "expression": {"nonportable_dialects": None}}]},
             ],
             "metrics": [{"name": "m", "expression": "SUM(orders.a)"}, "not a metric"],
             "relationships": [{"name": "r", "from": ["orders"], "to": "orders", "to_columns": "a"}],
@@ -4921,7 +5044,7 @@ def test_field_reference_checks_tolerate_shapes_the_schema_rejects(document) -> 
 
 def test_cli_prints_reference_warnings_and_still_passes(run_validator) -> None:
     document = _renamed_model()
-    document["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(total_usd)"
+    document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(total_usd)"
 
     exit_code, output = run_validator(document)
 
@@ -4953,7 +5076,7 @@ def test_metric_check_skips_a_dialect_entry_the_portable_sql_supersedes() -> Non
                 "name": "revenue",
                 "expression": {
                     "sql": "SUM(orders.total_usd)",
-                    "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_usd)"}],
+                    "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_usd)"}],
                 },
             }
         ]
@@ -5109,7 +5232,7 @@ def test_field_shadowing_check_falls_back_past_an_empty_definition() -> None:
         {
             "name": "total",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "ANSI_SQL", "expression": ""},
                     {"dialect": "SNOWFLAKE", "expression": "total_cents / 100"},
                 ]
@@ -5150,7 +5273,7 @@ def _regex_match_document(dialect: str) -> dict:
     # sqlglot's default reader rejects, so a dialect passing it shows its own
     # reader was used. (`::` and ILIKE parse under the default too.)
     body = "orders.status ~ '^deliv'"
-    expression = {"dialects": [{"dialect": dialect, "expression": body}]}
+    expression = {"nonportable_dialects": [{"dialect": dialect, "expression": body}]}
     dataset = {**_ORDERS, "fields": [{"name": "delivered", "expression": expression}]}
     return _document([dataset], [])
 
@@ -5178,7 +5301,7 @@ def test_the_regex_match_is_invalid_under_ansi_sql() -> None:
 
 
 def _unparseable_document(dialect: str) -> dict:
-    expression = {"dialects": [{"dialect": dialect, "expression": "SELECT FROM WHERE"}]}
+    expression = {"nonportable_dialects": [{"dialect": dialect, "expression": "SELECT FROM WHERE"}]}
     dataset = {**_ORDERS, "fields": [{"name": "broken", "expression": expression}]}
     return _document([dataset], [])
 

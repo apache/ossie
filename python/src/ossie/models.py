@@ -251,6 +251,7 @@ class OssieVendor(str, Enum):  # noqa: UP042
     OMNI = "OMNI"
     PRECISELY = "PRECISELY"
     GASP = "GASP"
+    CARTO = "CARTO"
 
 
 class OssieDesiredDirection(str, Enum):  # noqa: UP042
@@ -344,12 +345,12 @@ class OssieExpression(BaseModel):
 
     # Primary, portable expression written in OSSIE_SQL_2026.
     sql: str | None = Field(default=None, min_length=1)
-    dialects: list[OssieDialectExpression] | None = Field(default=None, min_length=1)
+    nonportable_dialects: list[OssieDialectExpression] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
-    def _require_sql_or_dialects(self) -> OssieExpression:
-        if self.sql is None and not self.dialects:
-            raise ValueError("expression requires at least one of 'sql' or 'dialects'")
+    def _require_sql_or_nonportable_dialects(self) -> OssieExpression:
+        if self.sql is None and not self.nonportable_dialects:
+            raise ValueError("expression requires at least one of 'sql' or 'nonportable_dialects'")
         return self
 
 
@@ -474,6 +475,15 @@ class OssieRelationship(BaseModel):
     cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+    @model_validator(mode="after")
+    def _require_equal_column_arity(self) -> Self:
+        if len(self.from_columns) != len(self.to_columns):
+            raise ValueError(
+                f"relationship {self.name!r}: from_columns ({len(self.from_columns)}) and "
+                f"to_columns ({len(self.to_columns)}) must have the same number of columns"
+            )
+        return self
 
 
 # The specification version every Ossie document declares. Each schema pins it with
