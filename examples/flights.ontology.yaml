@@ -107,7 +107,7 @@ value_types:
 - name: RouteId
   description: "A unique identifier for a route between two airports. Constructed by concatenating the IATA codes of the departure and destination airports (e.g., 'ATL -> DCA')"
   extends: [ String ]
-entities:
+entity_types:
 - name: CancelationReason
   description: "A curated set of reasons that explain why a flight is canceled"
   identify_by: [ code ]

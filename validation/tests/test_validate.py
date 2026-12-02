@@ -2196,7 +2196,7 @@ def test_ontology_cli_validates_embedded_documents_offline(run_validator, offlin
         "version": "0.3.0.dev0",
         "name": "sales",
         "ai_context": {"instructions": "Use for sales analysis"},
-        "entities": [{"name": "Order"}],
+        "entity_types": [{"name": "Order"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
     }
 
@@ -2214,7 +2214,7 @@ def _ontology_with_embedded_model(model: dict) -> dict:
         "version": "0.3.0.dev0",
         "name": "sales",
         "ai_context": {"instructions": "Use for sales analysis"},
-        "entities": [{"name": "Order"}],
+        "entity_types": [{"name": "Order"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
     }
 
@@ -2503,8 +2503,8 @@ validate_ontology = _VALIDATE.validate_ontology
 _ONTOLOGY_SCHEMA = Path(__file__).parents[2] / "ontology/ontology.json"
 
 
-def _ontology(entities: list[dict] | None = None, **extra) -> dict:
-    lists = {} if entities is None else {"entities": entities}
+def _ontology(entity_types: list[dict] | None = None, **extra) -> dict:
+    lists = {} if entity_types is None else {"entity_types": entity_types}
     return {"version": "0.3.0.dev0", "name": "o", **lists, **extra}
 
 
@@ -2534,7 +2534,7 @@ def test_ontology_checks_accept_the_flights_example() -> None:
         [],
         {},
         {"datasets": []},
-        {"entities": {"name": "A"}},
+        {"entity_types": {"name": "A"}},
         # The former shape declares no concepts the checks read.
         {"ontology": [{"concept": "A", "type": "EntityType", "extends": ["Ghost"]}]},
     ],
@@ -2782,7 +2782,7 @@ def test_long_extends_chain_does_not_exceed_recursion_limit() -> None:
 
 def test_cycle_closing_a_long_extends_chain_is_reported_once() -> None:
     ontology = _long_ontology_chain(_LONG_CHAIN)
-    ontology["entities"][-1]["extends"] = ["Concept0"]
+    ontology["entity_types"][-1]["extends"] = ["Concept0"]
     cycle = [f"Concept{i}" for i in range(_LONG_CHAIN + 1)] + ["Concept0"]
 
     assert validate_ontology(ontology) == [f"[Reference] Concept 'Concept0' extends itself: {' -> '.join(cycle)}"]

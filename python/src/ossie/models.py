@@ -627,7 +627,7 @@ class OssieConceptComponent(BaseModel):
 
     The schema calls this node `OntologyComponent`. Whether the concept is an
     entity type or a value type follows from the list that holds it:
-    `OssieOntologyModel.entities` or `OssieOntologyModel.value_types`.
+    `OssieOntologyModel.entity_types` or `OssieOntologyModel.value_types`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -736,7 +736,7 @@ class OssieOntologyModel(OssieDocument):
     ai_context: OssieAIContext | None = None
     requires: DistinctNames | None = None
     # The schema requires at least one of the two lists; see `_require_a_concept`.
-    entities: list[OssieConceptComponent] | None = Field(default=None, min_length=1)
+    entity_types: list[OssieConceptComponent] | None = Field(default=None, min_length=1)
     value_types: list[OssieConceptComponent] | None = Field(default=None, min_length=1)
     # Deprecated by the schema; see `OssieOntologyMapping`.
     ontology_mappings: list[OssieOntologyMapping] | None = None
@@ -746,7 +746,7 @@ class OssieOntologyModel(OssieDocument):
 
     @model_validator(mode="after")
     def _require_a_concept(self) -> OssieOntologyModel:
-        _require_any(self, "entities", "value_types")
+        _require_any(self, "entity_types", "value_types")
         return self
 
     @classmethod

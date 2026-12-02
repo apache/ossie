@@ -53,7 +53,7 @@ def ontology_data(document_data: dict) -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "events",
-        "entities": [
+        "entity_types": [
             {
                 "name": "Event",
                 "identify_by": ["at"],
@@ -383,9 +383,9 @@ def test_link_mappings_nest() -> None:
 @pytest.mark.parametrize(
     ("path", "key"),
     [
-        (("entities", 0), "name"),
-        (("entities", 0, "relationships", 0), "verbalizes"),
-        (("entities", 0, "relationships", 0, "roles", 0), "concept"),
+        (("entity_types", 0), "name"),
+        (("entity_types", 0, "relationships", 0), "verbalizes"),
+        (("entity_types", 0, "relationships", 0, "roles", 0), "concept"),
         (("ontology_mappings", 0), "semantic_model"),
     ],
 )
@@ -402,13 +402,13 @@ def test_required_properties(ontology_data: dict, path: tuple, key: str) -> None
 
 
 def test_ontology_requires_a_concept(ontology_data: dict) -> None:
-    del ontology_data["entities"]
+    del ontology_data["entity_types"]
 
-    with pytest.raises(ValidationError, match="requires at least one of 'entities' or 'value_types'"):
+    with pytest.raises(ValidationError, match="requires at least one of 'entity_types' or 'value_types'"):
         OssieOntologyModel.model_validate(ontology_data)
 
 
-@pytest.mark.parametrize("key", ["entities", "value_types"])
+@pytest.mark.parametrize("key", ["entity_types", "value_types"])
 def test_concept_lists_cannot_be_empty(ontology_data: dict, key: str) -> None:
     ontology_data[key] = []
 
@@ -417,13 +417,13 @@ def test_concept_lists_cannot_be_empty(ontology_data: dict, key: str) -> None:
 
 
 def test_value_types_alone_declare_an_ontology(ontology_data: dict) -> None:
-    del ontology_data["entities"]
+    del ontology_data["entity_types"]
     del ontology_data["ontology_mappings"]
     ontology_data["value_types"] = [{"name": "Amount", "extends": ["Decimal"]}]
 
     ontology = OssieOntologyModel.model_validate(ontology_data)
 
-    assert ontology.entities is None
+    assert ontology.entity_types is None
     assert [concept.name for concept in ontology.value_types] == ["Amount"]
     assert _dump(ontology) == ontology_data
 
@@ -433,7 +433,7 @@ def test_entities_and_value_types_partition_the_concepts(ontology_data: dict) ->
 
     ontology = OssieOntologyModel.model_validate(ontology_data)
 
-    assert [concept.name for concept in ontology.entities] == ["Event"]
+    assert [concept.name for concept in ontology.entity_types] == ["Event"]
     assert [concept.name for concept in ontology.value_types] == ["Amount"]
     assert OssieOntologyModel.model_validate(_dump(ontology)) == ontology
 
@@ -458,7 +458,7 @@ def test_a_concept_is_named_by_name() -> None:
 
 
 def test_the_ontology_list_is_no_longer_accepted(ontology_data: dict) -> None:
-    ontology_data["ontology"] = ontology_data.pop("entities")
+    ontology_data["ontology"] = ontology_data.pop("entity_types")
 
     with pytest.raises(ValidationError) as error:
         OssieOntologyModel.model_validate(ontology_data)
@@ -468,7 +468,7 @@ def test_the_ontology_list_is_no_longer_accepted(ontology_data: dict) -> None:
 
 
 def test_invalid_multiplicity_is_rejected(ontology_data: dict) -> None:
-    ontology_data["entities"][0]["relationships"][0]["multiplicity"] = "ManyToMany"
+    ontology_data["entity_types"][0]["relationships"][0]["multiplicity"] = "ManyToMany"
 
     with pytest.raises(ValidationError):
         OssieOntologyModel.model_validate(ontology_data)
@@ -504,7 +504,7 @@ name: events
 annotations:
   owl:imports: [http://example.com/base]
   missing: null
-entities:
+entity_types:
 - name: Event
   annotations:
     rdfs:label: {en: Event, de: null}
@@ -530,7 +530,7 @@ def test_annotations_hold_any_json_and_round_trip() -> None:
         "owl:imports": ["http://example.com/base"],
         "missing": None,
     }
-    assert ontology.entities[0].relationships[0].roles[0].annotations == {"order": 1}
+    assert ontology.entity_types[0].relationships[0].roles[0].annotations == {"order": 1}
     assert yaml.safe_load(ontology.to_ossie_yaml()) == yaml.safe_load(_ANNOTATED)
     assert OssieOntologyModel.from_ossie_json(ontology.to_ossie_json()) == ontology
 

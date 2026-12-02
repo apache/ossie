@@ -80,16 +80,16 @@ the first one does not already say.
 | `description` | string | No | Human-readable description |
 | `ai_context` | string/object | No | Additional context for AI tools |
 | `requires` | list | No | Expressions that constrain the population of this ontology; each must be non-empty and listed once |
-| `entities` | list | if no `value_types` | The [entity types](#concepts) of this ontology and the relationships they group; must be non-empty when present |
-| `value_types` | list | if no `entities` | The [value types](#concepts) of this ontology and the relationships they group; must be non-empty when present |
+| `entity_types` | list | if no `value_types` | The [entity types](#concepts) of this ontology and the relationships they group; must be non-empty when present |
+| `value_types` | list | if no `entity_types` | The [value types](#concepts) of this ontology and the relationships they group; must be non-empty when present |
 | `prefixes` | object | No | Namespace prefixes used to abbreviate [IRIs](#global-identifiers); each prefix's IRI must be non-empty |
 | `ontology_mappings` | list | No | Deprecated; accepted only so existing documents continue to validate. Write mappings as [mapping documents](#mapping-documents) instead |
 | `annotations` | object | No | Open set of annotations for data not covered by this spec (see [Annotations](#annotations)) |
 
 Each entity or value type declares its name in the `name` field and lists the relationships
 where it plays the first role; its remaining fields are declared alongside them. An ontology
-document declares at least one entity or value type. Entities are listed under `entities`, and
-value types are listed under `value_types`.
+document declares at least one entity or value type. Entity types are listed under `entity_types`,
+and value types are listed under `value_types`.
 
 ### Concepts
 
@@ -102,7 +102,7 @@ Ontologies distinguish two kinds of concepts, and list each kind separately:
 - An **entity type** is a concept that represents real-world objects that must be referenced using
   other information. For instance, a person might be referenced by their social security number or
   private e-mail address. In some modeling languages these are called entities, object types, or classes.
-  Entity types are listed under `entities`.
+  Entity types are listed under `entity_types`.
 - A **value type** is a concept that represents instances of some data type (i.e SQL types like
   Integer or String) with additional semantics. For instance, a social-security number is a string or
   positive integer that comprises exactly nine digits. In some modeling languages these are called
@@ -143,7 +143,7 @@ name: EnterpriseOntology
 value_types:
   - name: SocialSecurityNr
     extends: [Integer]
-entities:
+entity_types:
   - name: Employee
     extends: [Person]
 ```
@@ -173,7 +173,7 @@ Each relationship is uniquely identified by prepending its declared name with th
 concept. For instance, in:
 
 ```yaml
-entities:
+entity_types:
   - name: Person
     identify_by: [ nr ]
     relationships:
@@ -215,7 +215,7 @@ using this schema:
 For instance, in:
 
 ```yaml
-entities:
+entity_types:
   - name: Person
     relationships:
       - name: files_married_joint
@@ -238,7 +238,7 @@ any additional role whose player's name does not distinguish it from other roles
 the same relationship. For instance, in:
 
 ```yaml
-entities:
+entity_types:
   - name: Store
     relationships:
       - name: ships_to_in_days
@@ -293,7 +293,7 @@ relationship as a view whose objects or links are derived from those of other co
 relationships. For instance:
 
 ```yaml
-entities:
+entity_types:
   - name: Person
     relationships:
       - name: parent_of
@@ -342,7 +342,7 @@ A derived concept is one whose population is derived from that of its supertype 
 using one or more expressions. For instance:
 
 ```yaml
-entities:
+entity_types:
   - name: Employee
     extends: [Person]
     derived_by: [ "EXISTS ( Person.earns )" ]
@@ -368,7 +368,7 @@ When applied to a relationship, each expression must reference one or more roles
 relationship. For instance, in:
 
 ```yaml
-entities:
+entity_types:
   - name: Item
     relationships:
       - name: offers_in
@@ -411,7 +411,7 @@ name: OrganizationOntology
 prefixes:
   foaf: http://xmlns.com/foaf/0.1/
   org: http://www.w3.org/ns/org#
-entities:
+entity_types:
   - name: Agent
     iri: foaf:Agent
     description: "A generic agent (person, organization, etc.)"
@@ -464,7 +464,7 @@ prefixes:
   rdfs: "http://www.w3.org/2000/01/rdf-schema#"
   owl: "http://www.w3.org/2002/07/owl#"
   vs: "http://www.w3.org/2003/06/sw-vocab-status/ns#"
-entities:
+entity_types:
   - name: Person
     description: A person.
     iri: foaf:Person
@@ -562,7 +562,7 @@ value_types:
   - name: SocialSecurityNr
     extends: [ Integer ]
     requires: [ "0 < SocialSecurityNr", "SocialSecurityNr <= 999999999" ]
-entities:
+entity_types:
   - name: Person
     identify_by: [ nr ]
     relationships:
@@ -605,7 +605,7 @@ Referent mappings have the following schema:
 For instance, consider this ontology snippet:
 
 ```yaml
-entities:
+entity_types:
   - name: OrderLineItem
     identify_by: [ "nr", "order" ]
     requires: [ "OrderLineItem.nr", "OrderLineItem.order" ]
@@ -666,7 +666,7 @@ relationship, and so forth.
 For instance, this ontology snippet:
 
 ```yaml
-entities:
+entity_types:
   - name: Item
     identify_by: [ nr ]
     relationships:
@@ -727,7 +727,7 @@ though `Store` plays a role in three of the relationships.
 ## Version History
 
 - **0.3.0.dev0** (Unreleased; started as 0.2.0.dev0 on 2026-05-29): Basic support for ontologies and logical schema mappings
-  - Breaking: the `ontology` list is replaced by two lists, `entities` and `value_types`, which
+  - Breaking: the `ontology` list is replaced by two lists, `entity_types` and `value_types`, which
     partition the concepts by kind. The concept `type` field (`EntityType`/`ValueType`) is removed,
     because the list that holds a concept already says which kind it is. Move each concept to the
     list its `type` named and drop `type`; an ontology still declares at least one concept.

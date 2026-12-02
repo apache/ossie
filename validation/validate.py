@@ -2643,7 +2643,7 @@ def validate_semantic_model(data: dict) -> list[str]:
 
 
 # The list that holds a concept gives its kind (ontology.md, "Concepts").
-ONTOLOGY_CONCEPT_KINDS = {"entities": "EntityType", "value_types": "ValueType"}
+ONTOLOGY_CONCEPT_KINDS = {"entity_types": "EntityType", "value_types": "ValueType"}
 
 
 def is_ontology_document(data: object) -> bool:
@@ -2663,7 +2663,7 @@ def validate_ontology(data: dict) -> list[str]:
     validate_references: concept names are unique within the ontology,
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
-    Concept names are unique across entities and value_types together, so a
+    Concept names are unique across entity_types and value_types together, so a
     concept cannot be both an entity type and a value type. Also enforces
     ontology.md extends rules, with a concept's kind given by the list that
     holds it: entity types extend only entity types, and every value type

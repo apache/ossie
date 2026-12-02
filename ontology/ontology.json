@@ -30,7 +30,7 @@
       "uniqueItems": true,
       "description": "Expressions that constrain the population of this ontology"
     },
-    "entities": {
+    "entity_types": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/OntologyComponent"
@@ -68,7 +68,7 @@
     }
   },
   "required": ["version", "name"],
-  "anyOf": [{ "required": ["entities"] }, { "required": ["value_types"] }],
+  "anyOf": [{ "required": ["entity_types"] }, { "required": ["value_types"] }],
   "additionalProperties": false,
   "$defs": {
     "Annotations": {
@@ -78,7 +78,7 @@
     },
     "OntologyComponent": {
       "type": "object",
-      "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept. Whether the concept is an entity type or a value type follows from the list that holds it: entities or value_types",
+      "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept. Whether the concept is an entity type or a value type follows from the list that holds it: entity_types or value_types",
       "properties": {
         "name": {
           "type": "string",

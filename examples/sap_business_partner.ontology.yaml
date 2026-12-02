@@ -112,7 +112,7 @@ value_types:
     description: "Full name of the business partner (BUT000 name fields, concatenated business view)."
     extends: [ String ]
 
-entities:
+entity_types:
   - name: BusinessPartner
     description: >
       A person, organization, or group with which the company has a business
