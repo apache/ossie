@@ -26,7 +26,7 @@ from antlr4.error.ErrorListener import ErrorListener
 REPO = Path(__file__).resolve().parents[3]
 FIXTURES = REPO / "compliance" / "expressions"
 EXAMPLES = REPO / "examples"
-PORTABLE_DIALECTS = {"ANSI_SQL", "OSSIE_SQL_2026"}
+PORTABLE_DIALECTS = {"ANSI_SQL"}
 
 
 class Collect(ErrorListener):

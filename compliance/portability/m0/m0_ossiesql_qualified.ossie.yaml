@@ -18,7 +18,7 @@
 # yaml-language-server: $schema=../../../../core-spec/ossie-schema.json
 #
 # M0 ladder rung -- one dataset, one field, one SUM metric.
-# Variant: OSSIE_SQL_2026 tag, QUALIFIED reference form (dataset.field).
+# Variant: OSSIE_SQL_2026 (the top-level sql), QUALIFIED reference form (dataset.field).
 # This is the variant that RELABELED on kayemkim's M0 run (dbt, wisdom,
 # honeydew, orionbelt returned it tagged ANSI_SQL with the text unchanged;
 # only cube kept the OSSIE_SQL_2026 tag). "tag preserved" is tracked as a
@@ -32,14 +32,10 @@ datasets:
     fields:
       - name: amount
         expression:
-          nonportable_dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: amount
+          sql: amount
         datatype: Decimal
 metrics:
   - name: total_amount
     expression:
-      nonportable_dialects:
-        - dialect: OSSIE_SQL_2026
-          expression: SUM(sales.amount)
+      sql: SUM(sales.amount)
     datatype: Decimal

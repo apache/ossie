@@ -74,7 +74,7 @@ Use this map to find the document for the layer you are reading or implementing:
 | Query interfaces | [Relational semantics](../core-spec/relational_semantics.md), [wide-table semantics](../core-spec/wide_table_semantics.md) |
 | Machine-readable schemas | [JSON Schema](../core-spec/ossie-schema.json), [YAML reference](../core-spec/spec.yaml) |
 | Ontology | [Ontology specification](../ontology/ontology.md), [ontology schema](../ontology/ontology.json), [mapping schema](../ontology/mapping.json) |
-| Extensions | [Overview](../extensions/README.md), [dialects](../extensions/dialects.md), [vendors](../extensions/vendors.md), [non-portable extensions](../extensions/nonportable_extensions.md) |
+| Extensions | [Overview](../extensions/README.md), [dialects](../extensions/nonportable_dialects.md), [vendors](../extensions/vendors.md), [non-portable extensions](../extensions/nonportable_extensions.md) |
 | Compliance | [Overview](../compliance/README.md), [expression cases](../compliance/expressions/), [portability ladder](../compliance/portability/), [query cases](../compliance/query/), [wide-table cases](../compliance/wide_table/) |
 | Examples | [Examples guide](../examples/README.md), [minimal model](../examples/minimal.yaml), [TPC-DS model](../examples/tpcds_semantic_model.yaml), [BI SQL shapes](../bi-sql-examples/README.md) |
 | Tooling | [Validator](../validation/validate.py), [Python SDK](../python/README.md) |
@@ -209,7 +209,7 @@ expression:
       expression: lower(email)
 ```
 
-This allows a single semantic model to be consumed natively by different platforms without expression translation. Each converter selects the dialect that matches its target platform, falling back to the portable `OSSIE_SQL_2026` form when a platform-specific dialect is not available. The `dialect` label is a free-form string; `OSSIE_SQL_2026` is the only dialect Ossie defines, and all others are opaque.
+This allows a single semantic model to be consumed natively by different platforms without expression translation. Each converter selects the dialect that matches its target platform, falling back to the portable `OSSIE_SQL_2026` form when a platform-specific dialect is not available. The `dialect` label is a free-form string, and every dialect is opaque to Ossie: `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect.
 
 ---
 
@@ -252,7 +252,7 @@ Through `nonportable_extensions`. Each vendor can store structured metadata, wit
 In the expression, only a model-scoped metric can — it uses multi-part `dataset.field` references and combines datasets. A dataset-scoped metric's expression stays within its own dataset. See [Metric Scoping](../core-spec/spec.md#metric-scoping).
 
 **What SQL dialects are supported?**
-The `dialect` label is a free-form string, so any dialect can be used without a specification change. `OSSIE_SQL_2026` is the only dialect Ossie defines; all others are opaque and an implementation MAY ignore them. For a non-normative catalog of dialects well-known tools use, see [extensions/dialects.md](../extensions/dialects.md).
+The `dialect` label is a free-form string, so any dialect can be used without a specification change. Every dialect is opaque to Ossie, and an implementation MAY ignore it; Ossie's own `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect. For a non-normative catalog of dialects well-known tools use, see [extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
 
 ---
 
@@ -326,7 +326,7 @@ A practical guide for organizations looking to adopt Ossie.
 | **Dimension** | A categorical attribute used to slice and filter data (e.g., region, product category, date). In Ossie, dimensions are represented as fields with optional metadata such as `is_time`. |
 | **Metric** | A quantitative measure computed by aggregating fields (e.g., total revenue, average order value). A dataset-scoped metric is defined on an individual dataset's relation, for a measure that semantically belongs to the dataset: it aggregates the dataset's rows, or derives from measures of the dataset's `source`; a model-scoped metric is defined at the model root and may span datasets. |
 | **Relationship** | Equality conditions between the fields of two datasets, defining how they can be joined. Its optional `cardinality` is `ManyToOne` (the default), `OneToMany`, or `OneToOne`. |
-| **Dialect** | A SQL or expression language variant an expression is written in (e.g., `ANSI_SQL`). A free-form string; `OSSIE_SQL_2026` is the only dialect Ossie defines, and all others are opaque. |
+| **Dialect** | A SQL or expression language variant an expression is written in (e.g., `ANSI_SQL`). A free-form string, opaque to Ossie. Ossie's own `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect. |
 | **Non-portable Extension** | Vendor-specific metadata on a model, dataset, field, relationship, or metric, stored as `nonportable_extensions`. The core specification does not interpret it, and portable behavior does not depend on it. |
 | **AI Context** | Optional annotations on any Ossie construct (model, dataset, field, relationship, metric) that provide additional context for AI tools — including natural language instructions, synonyms, and example queries. |
 | **Converter** | A tool that translates between the Ossie format and a specific vendor's semantic model format. Converters come in pairs: import (vendor → Ossie) and export (Ossie → vendor). |

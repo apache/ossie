@@ -31,7 +31,7 @@ object. This dialect is intended only for boolean field expressions, not for non
 fields or metric calculations.
 
 A model author or converter working from Iceberg tables can supply a boolean field with
-two forms: an `ANSI_SQL` or `OSSIE_SQL_2026` expression as the portable definition, and a
+two forms: a top-level `sql` or an `ANSI_SQL` entry as the portable definition, and a
 `PYICEBERG` predicate alongside it where an equivalent predicate exists. A PyIceberg-based
 consumer can pass the latter string directly to a table scan as its `row_filter`, without
 translating SQL. This does not provide PyIceberg equivalents for arbitrary SQL expressions.

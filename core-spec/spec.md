@@ -55,14 +55,15 @@ Standard enumeration values used throughout the specification.
 The `dialect` field is a free-form string, allowing any expression language to be used
 without requiring changes to the core specification.
 
-`OSSIE_SQL_2026` is the only dialect whose semantics this specification defines (Ossie's
-portable SQL expression language, see `expression_language.md`). All other values identify
-vendor or third-party expression languages, which Ossie treats as opaque and implementations
-MAY ignore. Registering a dialect does not mean Ossie supports querying in it (see
+`OSSIE_SQL_2026` is the only expression language whose semantics this specification defines
+(Ossie's portable SQL expression language, see `expression_language.md`), and it is written in
+an expression's top-level `sql`, not as a dialect entry. Every `dialect` value identifies a
+vendor or third-party expression language, which Ossie treats as opaque and implementations
+MAY ignore, whatever its name; an entry whose `dialect` is `OSSIE_SQL_2026` is no exception. Registering a dialect does not mean Ossie supports querying in it (see
 [Model Declaration vs. Querying](expression_language.md#model-declaration-vs-querying)).
 
 For a non-normative catalog of dialects well-known tools use, see
-[extensions/dialects.md](../extensions/dialects.md).
+[extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
 
 ### Data types
 
@@ -318,9 +319,8 @@ Within a dataset, field names and dataset-scoped metric names share one namespac
 
 Use `sql` for the primary, portable expression. Optional vendor-specific variants
 can be supplied in `nonportable_dialects` (see the multi-dialect example below).
-Entries in `nonportable_dialects` for a dialect other than `OSSIE_SQL_2026` are useful for
-preserving converter round trips, but their semantics are undefined to Ossie itself (see
-[Dialects](#dialects)).
+Entries in `nonportable_dialects` are useful for preserving converter round trips, but their
+semantics are undefined to Ossie itself, whatever the `dialect` (see [Dialects](#dialects)).
 
 **Structure:**
 
@@ -335,7 +335,7 @@ expression:
 - Can be simple column references (e.g., `customer_id`) or computed expressions (e.g., `first_name || ' ' || last_name`)
 - The optional top-level `sql` is the primary, portable form, written in OSSIE_SQL_2026
 - At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone
-- If both the top-level `sql` and an `OSSIE_SQL_2026` entry in `nonportable_dialects` are present, the top-level `sql` is authoritative and consumers MUST use it as the OSSIE_SQL_2026 form
+- The top-level `sql` is the only portable form. An entry in `nonportable_dialects` never stands in for it, whatever its `dialect`
 - Identifiers refer to columns of the dataset's `source`, not to other fields. See [Name Resolution](#name-resolution).
 - A field expression MUST NOT refer to a measure column of the `source`, because a field is never a measure. A dataset-scoped metric evaluates a source measure with `AGG(source.measure)`. A consumer that generates SQL against the `source` checks this rule (see [Metric Scoping](#metric-scoping), rule 9).
 - Multiple dialect versions can be provided for the same field
@@ -457,9 +457,8 @@ Model-scoped metric expressions refer to dataset fields. Dataset-scoped metric e
 
 Use `sql` for the primary, portable metric expression. Optional vendor-specific
 variants can be supplied in `nonportable_dialects`.
-Entries in `nonportable_dialects` for a dialect other than `OSSIE_SQL_2026` are useful for
-preserving converter round trips, but their semantics are undefined to Ossie itself (see
-[Dialects](#dialects)).
+Entries in `nonportable_dialects` are useful for preserving converter round trips, but their
+semantics are undefined to Ossie itself, whatever the `dialect` (see [Dialects](#dialects)).
 
 ```yaml
 expression:
@@ -469,7 +468,7 @@ expression:
       expression: "SAFE_DIVIDE(SUM(order.sales), COUNT(DISTINCT order.customer_id))"
 ```
 
-At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone. When both a top-level `sql` and an `OSSIE_SQL_2026` entry in `nonportable_dialects` are present, the top-level `sql` is authoritative.
+At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone. The top-level `sql` is the only portable form; an entry in `nonportable_dialects` never stands in for it, whatever its `dialect`.
 
 ### Examples
 
@@ -952,6 +951,7 @@ including rationale and migration impact for consumers, see the
   - Replaces `0.2.0.dev0`: there is no 0.2.0 release. Documents that declare `version: 0.2.0.dev0` must declare `0.3.0.dev0`.
   - Breaking: `custom_extensions` is renamed to `nonportable_extensions`. The old name is not accepted. `data` is an object, not a JSON-encoded string. A date, a timestamp, or a non-finite float under `data` is a schema error. See [Non-portable Extensions](#non-portable-extensions).
   - Breaking: the `dialects` key of an expression is renamed to `nonportable_dialects`. The old name is not accepted. Only the key changes; its entries and the rules for `sql` are the same. See [Expression Object](#expression-object).
+  - Breaking: an `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque like any other entry. The top-level `sql` is the only portable form, and the rule that it is authoritative over such an entry is removed. A document whose portable form was such an entry moves its text into `sql`. See [Expression Object](#expression-object).
   - Breaking: each standalone document contains one model directly at the root; the `semantic_model` array is removed.
   - Breaking: in `OSSIE_SQL_2026`, `ROUND(x, d)` breaks ties half away from zero and `/` is true division (`5 / 2` is `2.5`). Earlier versions did not specify either, and engines differ on both; an engine with another default must evaluate an equivalent expression. See [Numeric Semantics](expression_language.md#numeric-semantics).
   - Breaking: metric expressions, `primary_key`, `unique_keys`, and relationship `from_columns`/`to_columns` refer to dataset fields, not columns of the dataset's `source`. Model-scoped metric expressions must use qualified `dataset.field` references; dataset-scoped metric expressions use unqualified field names. Earlier versions did not specify this, and some converters read these names as source columns; those converters must now resolve them as fields. See [Name Resolution](#name-resolution).
