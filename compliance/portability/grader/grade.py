@@ -27,15 +27,14 @@ It does NOT drive the converters: that is the thin runner's job (modelled on
 document a converter returned, and diffs them element by element into the outcome
 vocabulary in ``../manifest.yaml``:
 
-* PORTABLE             an authored portable form (the ``sql`` form or an ANSI_SQL
-                       entry) returned unchanged under its tag, and no authored
-                       portable form returned changed. An OSSIE_SQL_2026 entry in
-                       ``nonportable_dialects`` is not the ``sql`` form: it is
-                       opaque like any other entry (spec.md, Dialects). When
-                       ``sql`` is present, PORTABLE also requires that its text
-                       survived: returning only a differing ANSI_SQL sibling is
-                       not enough
-* TAG_PRESERVED        sub-flag of PORTABLE: an ``sql`` input came back as ``sql``
+* PORTABLE             the authored ``sql`` form returned unchanged as ``sql``. It
+                       is the only portable form: every ``nonportable_dialects``
+                       entry, ANSI_SQL and OSSIE_SQL_2026 included, is opaque like
+                       any other dialect (spec.md, Dialects; #870), so the same
+                       text returned only as an ANSI_SQL entry is RELABELED
+* TAG_PRESERVED        sub-flag of PORTABLE: an ``sql`` input came back as ``sql``.
+                       Set with every PORTABLE, since only the ``sql`` form is
+                       portable; kept so reports keep their columns
 * REWRITTEN            same portable tag, expression text changed. A change the
                        normalized comparison proves is only spelling (requalify,
                        unquote, reorder) is marked benign; anything it cannot
@@ -67,7 +66,10 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-PORTABLE_DIALECTS = frozenset({"ANSI_SQL", "OSSIE_SQL_2026"})
+# The portable forms, by the key _dialect_map reads them under: the top-level
+# `sql` alone (OSSIE_SQL_2026 by definition). ANSI_SQL is opaque like any other
+# dialect (#870), and an OSSIE_SQL_2026 entry is read under NONPORTABLE_OSSIE_SQL.
+PORTABLE_DIALECTS = frozenset({"OSSIE_SQL_2026"})
 
 # The key an OSSIE_SQL_2026 entry in nonportable_dialects is read under. The
 # OSSIE_SQL_2026 key is the `sql` form, and the entry is not that form: it is
