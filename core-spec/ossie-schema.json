@@ -149,6 +149,66 @@
       ],
       "description": "Logical data type for fields and metrics, independent of role (e.g. dimension vs fact) and physical representation. `Decimal` is exact base-10 with unspecified precision and scale; `Float` is approximate. `DateTime` has no timezone or offset, while `DateTimeTz` identifies an instant using offset or timezone context but does not guarantee preservation of a named timezone. Omit `datatype` when unknown. `Opaque` means the type is outside the portable vocabulary. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type."
     },
+    "DesiredDirection": {
+      "type": "string",
+      "enum": ["higher_is_better", "lower_is_better", "neutral"],
+      "description": "Whether a higher value of the metric is better"
+    },
+    "DefaultAggregation": {
+      "type": "string",
+      "enum": ["sum", "avg", "min", "max", "count", "count_distinct", "median", "stddev", "variance", "none"],
+      "description": "Aggregation a consumer should suggest for the field. `stddev` and `variance` are sample statistics. `none`: do not aggregate implicitly. Omitted: no preference."
+    },
+    "DefaultTimeGranularity": {
+      "type": "string",
+      "enum": ["day", "week", "month", "quarter", "year", "auto"],
+      "description": "Time bucket to suggest for a time dimension. `auto`: the consumer chooses from the query's time range. Omitted: no preference."
+    },
+    "FieldExtendedMetadata": {
+      "type": "object",
+      "description": "Optional field metadata that does not change query results. See core-spec/spec.md#extended-metadata.",
+      "properties": {
+        "default_aggregation": {
+          "$ref": "#/$defs/DefaultAggregation"
+        },
+        "default_time_granularity": {
+          "$ref": "#/$defs/DefaultTimeGranularity"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "When true, omit the field from field lists. Still queryable; not access control."
+        },
+        "group_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "UI groups, such as folders. Not a hierarchy."
+        }
+      },
+      "additionalProperties": false
+    },
+    "MetricExtendedMetadata": {
+      "type": "object",
+      "description": "Optional metric metadata that does not change query results. See core-spec/spec.md#extended-metadata.",
+      "properties": {
+        "desired_direction": {
+          "$ref": "#/$defs/DesiredDirection"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "When true, omit the metric from field lists. Still queryable; not access control."
+        },
+        "group_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "UI groups, such as folders. Not a hierarchy."
+        }
+      },
+      "additionalProperties": false
+    },
     "Dimension": {
       "type": "object",
       "description": "Dimension metadata",
@@ -179,6 +239,10 @@
           "type": "string",
           "description": "Label for categorization"
         },
+        "display_name": {
+          "type": "string",
+          "description": "Name shown to users. Not an identifier; references use `name`."
+        },
         "description": {
           "type": "string",
           "description": "Human-readable description"
@@ -188,6 +252,9 @@
         },
         "ai_context": {
           "$ref": "#/$defs/AIContext"
+        },
+        "extended_metadata": {
+          "$ref": "#/$defs/FieldExtendedMetadata"
         },
         "nonportable_extensions": {
           "type": "array",
@@ -338,6 +405,10 @@
         "expression": {
           "$ref": "#/$defs/Expression"
         },
+        "display_name": {
+          "type": "string",
+          "description": "Name shown to users. Not an identifier; references use `name`."
+        },
         "description": {
           "type": "string",
           "description": "Human-readable description of what the metric measures"
@@ -347,6 +418,9 @@
         },
         "ai_context": {
           "$ref": "#/$defs/AIContext"
+        },
+        "extended_metadata": {
+          "$ref": "#/$defs/MetricExtendedMetadata"
         },
         "nonportable_extensions": {
           "type": "array",
