@@ -1709,11 +1709,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         # expression as a measure, which a metrics entry already does, so an
         # expression has nothing to say with it and must not call it. The name
         # is reserved in every capitalization; _function_name upper-cases it.
+        # This parse does not know whether the expression is a field or a
+        # metric, so the advice covers both. A metric drops the wrapper. A
+        # field cannot hold an aggregate, so dropping the wrapper would only
+        # trade this error for the field-aggregate one; it moves the
+        # aggregation to a metric instead.
         if name == "METRIC":
             return (
                 f"[SQL] {context}: METRIC is reserved for metric definition and cannot be called. "
-                f"A metrics entry already marks its expression as a measure, so a metric is "
-                f"written as SUM(amount), not METRIC(SUM(amount))"
+                f"A metrics entry already marks its expression as a measure: in a metric, remove "
+                f"the METRIC wrapper, as in SUM(amount) rather than METRIC(SUM(amount)); in a "
+                f"field, define the aggregation as a metric instead"
             )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
@@ -1727,9 +1733,10 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     statement. Multi-statement strings, DDL/DML/session statements, and an
     Alias root (juxtaposition or a trailing `AS`) are rejected in every
     dialect. Top-level SELECT is not rejected here. OSSIE_SQL_2026 is also
-    checked against the portable language: INTERVAL, an empty IN list, a
-    nested alias, DISTINCT with no argument, and a window function without an
-    OVER clause are errors.
+    checked against the portable language (see `_portable_sql_construct_error`):
+    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
+    window function without an OVER clause, a call to the reserved METRIC
+    function, and vendor syntax the grammar has no rule for are errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error

@@ -1194,6 +1194,14 @@ def test_window_function_without_over_is_left_to_other_dialects() -> None:
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
 
 
+_METRIC_CALL_ERROR = (
+    "METRIC is reserved for metric definition and cannot be called. A metrics entry already "
+    "marks its expression as a measure: in a metric, remove the METRIC wrapper, as in "
+    "SUM(amount) rather than METRIC(SUM(amount)); in a field, define the aggregation as a "
+    "metric instead"
+)
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
@@ -1225,11 +1233,7 @@ def test_window_function_without_over_is_left_to_other_dialects() -> None:
 def test_rejects_a_portable_metric_call(expression: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
-    assert error == (
-        "[SQL] ctx: METRIC is reserved for metric definition and cannot be called. "
-        "A metrics entry already marks its expression as a measure, so a metric is "
-        "written as SUM(amount), not METRIC(SUM(amount))"
-    )
+    assert error == f"[SQL] ctx: {_METRIC_CALL_ERROR}"
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1275,9 +1279,22 @@ def test_validate_sql_rejects_a_metric_call_and_keeps_the_name_free() -> None:
     }
 
     assert _VALIDATE.validate_sql(_document([dataset], [])) == [
-        "[SQL] Metric 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): METRIC is reserved for metric "
-        "definition and cannot be called. A metrics entry already marks its expression as a measure, "
-        "so a metric is written as SUM(amount), not METRIC(SUM(amount))"
+        f"[SQL] Metric 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): {_METRIC_CALL_ERROR}"
+    ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_validate_semantic_model_rejects_a_metric_call_in_a_field() -> None:
+    # The error is the only one reported for the field. Its advice must not be
+    # to drop the wrapper alone: SUM(amount) in a field is the field-aggregate
+    # error, so the message also points a field at a metric.
+    dataset = {
+        **_ORDERS,
+        "fields": [*_ORDERS["fields"], {"name": "wrapped", "expression": {"sql": "METRIC(SUM(amount))"}}],
+    }
+
+    assert _VALIDATE.validate_semantic_model(_document([dataset], [])) == [
+        f"[SQL] Field 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): {_METRIC_CALL_ERROR}"
     ]
 
 
