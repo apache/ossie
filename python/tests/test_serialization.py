@@ -337,9 +337,16 @@ def _fully_populated_document() -> dict:
                         "expression": dict(expression),
                         "dimension": {"is_time": False},
                         "label": "l",
+                        "display_name": "Amount",
                         "description": "d",
                         "datatype": "Decimal",
                         "ai_context": dict(ai_context),
+                        "extended_metadata": {
+                            "default_aggregation": "sum",
+                            "default_time_granularity": "month",
+                            "hidden": False,
+                            "group_labels": ["g"],
+                        },
                         "nonportable_extensions": list(extensions),
                     }
                 ],
@@ -350,6 +357,8 @@ def _fully_populated_document() -> dict:
                         "description": "d",
                         "datatype": "Decimal",
                         "ai_context": dict(ai_context),
+                        "display_name": "Total Amount",
+                        "extended_metadata": {"desired_direction": "higher_is_better", "hidden": False, "group_labels": ["g"]},
                         "nonportable_extensions": list(extensions),
                     }
                 ],
@@ -374,6 +383,8 @@ def _fully_populated_document() -> dict:
                 "description": "d",
                 "datatype": "Decimal",
                 "ai_context": dict(ai_context),
+                "display_name": "Revenue",
+                "extended_metadata": {"desired_direction": "higher_is_better", "hidden": False, "group_labels": ["g"]},
                 "nonportable_extensions": list(extensions),
             }
         ],
