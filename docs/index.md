@@ -252,7 +252,7 @@ Through `nonportable_extensions`. Each vendor can store structured metadata, wit
 In the expression, only a model-scoped metric can — it uses multi-part `dataset.field` references and combines datasets. A dataset-scoped metric's expression stays within its own dataset. See [Metric Scoping](../core-spec/spec.md#metric-scoping).
 
 **What SQL dialects are supported?**
-The `dialect` label is a free-form string, so any dialect can be used without a specification change. Every dialect is opaque to Ossie, and an implementation MAY ignore it; Ossie's own `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect. For a non-normative catalog of dialects well-known tools use, see [extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
+The `dialect` label is a free-form string, so any dialect can be used without a specification change. Every dialect is opaque to Ossie, and an implementation MAY ignore it; Ossie's own `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect. For a non-normative catalog of dialects, see [extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
 
 ---
 

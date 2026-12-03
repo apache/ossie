@@ -59,10 +59,10 @@ without requiring changes to the core specification.
 (Ossie's portable SQL expression language, see `expression_language.md`), and it is written in
 an expression's top-level `sql`, not as a dialect entry. Every `dialect` value identifies a
 vendor or third-party expression language, which Ossie treats as opaque and implementations
-MAY ignore, whatever its name; an entry whose `dialect` is `OSSIE_SQL_2026` is no exception. Registering a dialect does not mean Ossie supports querying in it (see
+MAY ignore. Registering a dialect does not mean Ossie supports querying in it (see
 [Model Declaration vs. Querying](expression_language.md#model-declaration-vs-querying)).
 
-For a non-normative catalog of dialects well-known tools use, see
+For a non-normative catalog of dialects, see
 [extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
 
 ### Data types
@@ -320,7 +320,7 @@ Within a dataset, field names and dataset-scoped metric names share one namespac
 Use `sql` for the primary, portable expression. Optional vendor-specific variants
 can be supplied in `nonportable_dialects` (see the multi-dialect example below).
 Entries in `nonportable_dialects` are useful for preserving converter round trips, but their
-semantics are undefined to Ossie itself, whatever the `dialect` (see [Dialects](#dialects)).
+semantics are undefined to Ossie itself (see [Dialects](#dialects)).
 
 **Structure:**
 
@@ -335,7 +335,7 @@ expression:
 - Can be simple column references (e.g., `customer_id`) or computed expressions (e.g., `first_name || ' ' || last_name`)
 - The optional top-level `sql` is the primary, portable form, written in OSSIE_SQL_2026
 - At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone
-- The top-level `sql` is the only portable form. An entry in `nonportable_dialects` never stands in for it, whatever its `dialect`
+- The top-level `sql` is the only portable form. An entry in `nonportable_dialects` never stands in for it
 - Identifiers refer to columns of the dataset's `source`, not to other fields. See [Name Resolution](#name-resolution).
 - A field expression MUST NOT refer to a measure column of the `source`, because a field is never a measure. A dataset-scoped metric evaluates a source measure with `AGG(source.measure)`. A consumer that generates SQL against the `source` checks this rule (see [Metric Scoping](#metric-scoping), rule 9).
 - Multiple dialect versions can be provided for the same field
@@ -458,7 +458,7 @@ Model-scoped metric expressions refer to dataset fields. Dataset-scoped metric e
 Use `sql` for the primary, portable metric expression. Optional vendor-specific
 variants can be supplied in `nonportable_dialects`.
 Entries in `nonportable_dialects` are useful for preserving converter round trips, but their
-semantics are undefined to Ossie itself, whatever the `dialect` (see [Dialects](#dialects)).
+semantics are undefined to Ossie itself (see [Dialects](#dialects)).
 
 ```yaml
 expression:
@@ -468,7 +468,7 @@ expression:
       expression: "SAFE_DIVIDE(SUM(order.sales), COUNT(DISTINCT order.customer_id))"
 ```
 
-At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone. The top-level `sql` is the only portable form; an entry in `nonportable_dialects` never stands in for it, whatever its `dialect`.
+At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone. The top-level `sql` is the only portable form; an entry in `nonportable_dialects` never stands in for it.
 
 ### Examples
 

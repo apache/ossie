@@ -117,7 +117,7 @@
         "sql": {
           "type": "string",
           "minLength": 1,
-          "description": "Primary, portable expression written in OSSIE_SQL_2026. It is the only portable form: entries in `nonportable_dialects` are opaque, whatever their dialect."
+          "description": "Primary, portable expression written in OSSIE_SQL_2026. It is the only portable form: entries in `nonportable_dialects` are opaque."
         },
         "nonportable_dialects": {
           "type": "array",

@@ -3483,20 +3483,29 @@ def _metric_with_sql_and_ossie_dialect(sql: str, dialect_sql: str) -> dict:
     )
 
 
+_OSSIE_SQL_ENTRY_UNCHECKED = "dialect 'OSSIE_SQL_2026' is not supported by this validator; 1 expression not syntax-checked"
+
+
 def test_ossie_sql_2026_dialect_entry_is_not_syntax_checked() -> None:
-    # A nonportable_dialects entry is opaque whatever its dialect, so an
-    # OSSIE_SQL_2026 entry that is not valid SQL neither fails nor warns.
-    assert _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM(")) == []
+    # A nonportable_dialects entry is opaque, and OSSIE_SQL_2026 is not in the
+    # registry: an entry that is not valid SQL does not fail, and it gets the
+    # warning any other unlisted dialect gets.
+    issues = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM("))
+    assert [str(issue) for issue in issues] == [f"[SQL] Warning: {_OSSIE_SQL_ENTRY_UNCHECKED}"]
+    assert all(isinstance(issue, _VALIDATE.ValidationWarning) for issue in issues)
 
 
 def test_ossie_sql_2026_dialect_entry_is_not_compared_with_sql() -> None:
-    # The entry is not the portable form, so it may differ from the `sql`.
-    assert _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "AVG(amount)")) == []
+    # The entry is not the portable form, so it may differ from the `sql`:
+    # the only issue is the unlisted-dialect warning.
+    issues = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "AVG(amount)"))
+    assert [str(issue) for issue in issues] == [f"[SQL] Warning: {_OSSIE_SQL_ENTRY_UNCHECKED}"]
 
 
 def test_ossie_sql_2026_dialect_entry_without_sql_is_not_read() -> None:
     # Without a top-level `sql` the entry still does not stand in for it: an
-    # invalid one is carried, and an unknown name in it is not reported.
+    # invalid one is carried, and an unknown name in it is not reported. Both
+    # entries are counted in one unlisted-dialect warning.
     doc = _orders_with(
         fields=[{"name": "amount", "expression": _ds_expr("amount")}],
         metrics=[
@@ -3508,7 +3517,9 @@ def test_ossie_sql_2026_dialect_entry_without_sql_is_not_read() -> None:
         ],
     )
 
-    assert _VALIDATE.validate_sql(doc) == []
+    assert [str(issue) for issue in _VALIDATE.validate_sql(doc)] == [
+        "[SQL] Warning: dialect 'OSSIE_SQL_2026' is not supported by this validator; 2 expressions not syntax-checked"
+    ]
     assert _VALIDATE.validate_metric_scoping(doc) == []
 
 

@@ -1882,9 +1882,11 @@ def validate_sql(data: dict) -> list[str]:
 
     for expression in iter_expressions(data):
         dialect = expression.dialect
-        if expression.opaque or dialect in NON_SQL_DIALECTS:
+        if dialect in NON_SQL_DIALECTS:
             continue
-        if dialect not in SQLGLOT_DIALECTS:
+        # An opaque OSSIE_SQL_2026 entry is not in the registry either, so it
+        # gets the same warning as any other unlisted name.
+        if expression.opaque or dialect not in SQLGLOT_DIALECTS:
             unsupported_dialects[dialect] += 1
             continue
         error = validate_sql_expression(expression.text, dialect, expression.context(model_name))
