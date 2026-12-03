@@ -37,12 +37,13 @@
 4. [Relationships](#relationships)
 5. [Fields](#fields)
 6. [Metrics](#metrics)
-7. [Non-portable Extensions](#non-portable-extensions)
-8. [Name Resolution](#name-resolution)
-9. [Complete Example](#complete-example)
-10. [AI Context Structure](#ai-context-structure)
-11. [Version History](#version-history)
-12. [License](#license)
+7. [Extended Metadata](#extended-metadata)
+8. [Non-portable Extensions](#non-portable-extensions)
+9. [Name Resolution](#name-resolution)
+10. [Complete Example](#complete-example)
+11. [AI Context Structure](#ai-context-structure)
+12. [Version History](#version-history)
+13. [License](#license)
 
 ---
 
@@ -235,17 +236,18 @@ datasets:
 
 ## Relationships
 
-Relationships define how logical datasets are connected through foreign key constraints. They support both simple and composite keys.
+Relationships connect logical datasets through equality conditions between their fields. They support simple and composite keys.
 
 ### Schema
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the relationship |
-| `from` | string | Yes | The logical dataset on the many side of the relationship |
-| `to` | string | Yes | The logical dataset on the one side of the relationship |
-| `from_columns` | array | Yes | Array of field names in the "from" dataset (foreign key fields) |
-| `to_columns` | array | Yes | Array of field names in the "to" dataset (primary or unique key fields) |
+| `from` | string | Yes | The logical dataset containing `from_columns` |
+| `to` | string | Yes | The logical dataset containing `to_columns` |
+| `from_columns` | array | Yes | Array of field names in the "from" dataset |
+| `to_columns` | array | Yes | Array of field names in the "to" dataset |
+| `cardinality` | string (enum) | No | `ManyToOne`, `OneToMany`, or `OneToOne`. See [Cardinality](#cardinality). |
 | `ai_context` | string/object | No | Additional context for AI tools |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
 
@@ -256,6 +258,18 @@ Relationships define how logical datasets are connected through foreign key cons
 - Both arrays must have the same number of fields
 - For simple relationships, use a single field: `[field1]`
 - For composite relationships, use multiple fields: `[field1, field2]`
+
+### Cardinality
+
+`cardinality` describes the maximum number of matching rows on each side of a relationship:
+
+| Value | Meaning |
+|-------|---------|
+| `ManyToOne` | Each `from` row matches at most one `to` row. |
+| `OneToMany` | Each `to` row matches at most one `from` row. |
+| `OneToOne` | Both conditions hold. |
+
+The default is `ManyToOne`. Cardinality is informational and does not imply referential integrity, join type, or filter propagation. Many-to-many cardinality is unsupported.
 
 ### Examples
 
@@ -296,15 +310,20 @@ Within a dataset, field names and dataset-scoped metric names share one namespac
 | `expression` | object | Yes | Expression definition with dialect support |
 | `dimension` | object | No | Dimension metadata (e.g., `is_time` flag) |
 | `label` | string | No | Label for categorization |
+| `display_name` | string | No | Name shown to users in place of `name`. Not an identifier; references use `name`. |
 | `description` | string | No | Human-readable description |
 | `datatype` | string (enum) | No | Logical data type for this field. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
+| `extended_metadata` | object | No | Metadata that does not change query results. See [Extended Metadata](#extended-metadata). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
 
 Use `sql` for the primary, portable expression. Optional vendor-specific variants
-can be supplied in `dialects` (see the multi-dialect example below).
+can be supplied in `nonportable_dialects` (see the multi-dialect example below).
+Entries in `nonportable_dialects` for a dialect other than `OSSIE_SQL_2026` are useful for
+preserving converter round trips, but their semantics are undefined to Ossie itself (see
+[Dialects](#dialects)).
 
 **Structure:**
 
@@ -318,8 +337,8 @@ expression:
 - Use scalar SQL expressions (no aggregations)
 - Can be simple column references (e.g., `customer_id`) or computed expressions (e.g., `first_name || ' ' || last_name`)
 - The optional top-level `sql` is the primary, portable form, written in OSSIE_SQL_2026
-- At least one of the top-level `sql` or `dialects` MUST be present; either MAY stand alone
-- If both the top-level `sql` and an `OSSIE_SQL_2026` entry in `dialects` are present, the top-level `sql` is authoritative and consumers MUST use it as the OSSIE_SQL_2026 form
+- At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone
+- If both the top-level `sql` and an `OSSIE_SQL_2026` entry in `nonportable_dialects` are present, the top-level `sql` is authoritative and consumers MUST use it as the OSSIE_SQL_2026 form
 - Identifiers refer to columns of the dataset's `source`, not to other fields. See [Name Resolution](#name-resolution).
 - A field expression MUST NOT refer to a measure column of the `source`, because a field is never a measure. A dataset-scoped metric evaluates a source measure with `AGG(source.measure)`. A consumer that generates SQL against the `source` checks this rule (see [Metric Scoping](#metric-scoping), rule 9).
 - Multiple dialect versions can be provided for the same field
@@ -378,7 +397,7 @@ expression:
 - name: email_normalized
   expression:
     sql: LOWER(email)
-    dialects:
+    nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: LOWER(email)::VARCHAR
       - dialect: BIGQUERY
@@ -432,25 +451,30 @@ Model-scoped metric expressions refer to dataset fields. Dataset-scoped metric e
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the metric |
 | `expression` | object | Yes | Expression definition with dialect support |
+| `display_name` | string | No | Name shown to users in place of `name`. Not an identifier; references use `name`. |
 | `description` | string | No | Human-readable description of what the metric measures |
 | `datatype` | string (enum) | No | Logical data type for this metric. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
+| `extended_metadata` | object | No | Metadata that does not change query results. See [Extended Metadata](#extended-metadata). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
 
 Use `sql` for the primary, portable metric expression. Optional vendor-specific
-variants can be supplied in `dialects`.
+variants can be supplied in `nonportable_dialects`.
+Entries in `nonportable_dialects` for a dialect other than `OSSIE_SQL_2026` are useful for
+preserving converter round trips, but their semantics are undefined to Ossie itself (see
+[Dialects](#dialects)).
 
 ```yaml
 expression:
   sql: "SUM(order.sales) / COUNT(DISTINCT order.customer_id)"  # Primary, portable OSSIE_SQL_2026 form
-  dialects:
+  nonportable_dialects:
     - dialect: BIGQUERY
       expression: "SAFE_DIVIDE(SUM(order.sales), COUNT(DISTINCT order.customer_id))"
 ```
 
-At least one of the top-level `sql` or `dialects` MUST be present; either MAY stand alone. When both a top-level `sql` and an `OSSIE_SQL_2026` entry in `dialects` are present, the top-level `sql` is authoritative.
+At least one of the top-level `sql` or `nonportable_dialects` MUST be present; either MAY stand alone. When both a top-level `sql` and an `OSSIE_SQL_2026` entry in `nonportable_dialects` are present, the top-level `sql` is authoritative.
 
 ### Examples
 
@@ -599,6 +623,108 @@ An engine that conforms to the Relational Query Interface (Section 12 of that do
 The conditions apply to each `source`, and to the results that its queries return. The Layer 3 wide table ([Wide Table Query Interface](wide_table_semantics.md)) is not a measure relation, even if a query can name it in `FROM` and evaluate its metrics with `AGG`: the groups that a query returns depend on the metrics that it evaluates (Section 6.1 of that document), so condition 1 does not hold.
 
 The relation of an Ossie dataset that has dataset-scoped metrics is a measure relation (Section 3.4 of the Relational Query Interface). This version still does not support a dataset that uses another dataset as its `source` (see [Name Resolution](#name-resolution)).
+
+---
+
+## Extended Metadata
+
+`extended_metadata` on a field or metric holds optional properties that do not change query results: an implementation MUST NOT change query results because one is set. Rationale: [Extended Metadata](extended_metadata.md).
+
+| Property | Applies to | Type |
+|----------|------------|------|
+| `group_labels` | field, metric | array of strings |
+| `hidden` | field, metric | boolean |
+| `desired_direction` | metric | string (enum) |
+| `default_aggregation` | field | string (enum) |
+| `default_time_granularity` | field | string (enum) |
+
+A property on the wrong kind of object, such as `desired_direction` on a field, is a schema error.
+
+### Group labels
+
+One or more groups, such as field-list folders (`Revenue`, `Financial Metrics`). Groups do not form a hierarchy or a drill path.
+
+### Hidden
+
+`hidden: true` asks consumers to leave the field or metric out of field lists. A hidden field or metric can still be queried and referenced by name. `hidden` is not access control; consumers MUST NOT rely on it to protect data.
+
+### Desired direction
+
+Whether a higher value of the metric is better. It is set on the metric, not the field, because one field can back metrics with opposite directions, such as revenue and refunds.
+
+| Value | Meaning |
+|-------|---------|
+| `higher_is_better` | An increase is better |
+| `lower_is_better` | A decrease is better |
+| `neutral` | Neither direction is better |
+
+### Default aggregation
+
+The aggregation a consumer should suggest for the field.
+
+| Value | Meaning |
+|-------|---------|
+| `sum`, `avg`, `min`, `max`, `count`, `count_distinct` | The corresponding aggregate |
+| `median` | `MEDIAN` |
+| `stddev`, `variance` | `STDDEV`, `VARIANCE` (sample statistics) |
+| `none` | Do not aggregate implicitly |
+
+Omitting the property means no preference, and the consumer applies its own default. `none`, for example on a numeric identifier such as `customer_id`, means a consumer SHOULD NOT add an aggregate unless the user requests one.
+
+### Default time granularity
+
+The time bucket a consumer should suggest for a time dimension (see [Dimension Object](#dimension-object)).
+
+| Value | Meaning |
+|-------|---------|
+| `day`, `week`, `month`, `quarter`, `year` | Suggest that bucket |
+| `auto` | The consumer chooses the bucket from the query's time range |
+
+Omitting the property means no preference. A consumer that does not support `auto` uses its own default.
+
+### Example
+
+```yaml
+datasets:
+  - name: orders
+    source: sales.public.orders
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+        display_name: Customer ID
+        extended_metadata:
+          default_aggregation: none
+      - name: order_date
+        expression:
+          sql: order_date
+        datatype: Date
+        dimension:
+          is_time: true
+        display_name: Order Date
+        extended_metadata:
+          default_time_granularity: auto
+      - name: amount
+        expression:
+          sql: amount
+        display_name: Sales Amount
+        extended_metadata:
+          default_aggregation: sum
+          group_labels: [Revenue, Financial Metrics]
+      - name: refund_amount
+        expression:
+          sql: refund_amount
+        extended_metadata:
+          hidden: true
+    metrics:
+      - name: total_refunds
+        expression:
+          sql: SUM(refund_amount)
+        display_name: Total Refunds
+        extended_metadata:
+          desired_direction: lower_is_better
+          group_labels: [Revenue]
+```
 
 ---
 
@@ -932,6 +1058,7 @@ including rationale and migration impact for consumers, see the
 - **0.3.0.dev0** (Unreleased): In-development next minor release. Schema is mutable; do not depend on this version in production.
   - Replaces `0.2.0.dev0`: there is no 0.2.0 release. Documents that declare `version: 0.2.0.dev0` must declare `0.3.0.dev0`.
   - Breaking: `custom_extensions` is renamed to `nonportable_extensions`. The old name is not accepted. `data` is an object, not a JSON-encoded string. A date, a timestamp, or a non-finite float under `data` is a schema error. See [Non-portable Extensions](#non-portable-extensions).
+  - Breaking: the `dialects` key of an expression is renamed to `nonportable_dialects`. The old name is not accepted. Only the key changes; its entries and the rules for `sql` are the same. See [Expression Object](#expression-object).
   - Breaking: each standalone document contains one model directly at the root; the `semantic_model` array is removed.
   - Breaking: in `OSSIE_SQL_2026`, `ROUND(x, d)` breaks ties half away from zero and `/` is true division (`5 / 2` is `2.5`). Earlier versions did not specify either, and engines differ on both; an engine with another default must evaluate an equivalent expression. See [Numeric Semantics](expression_language.md#numeric-semantics).
   - Breaking: in `OSSIE_SQL_2026`, the `DAYOFWEEK` part of `EXTRACT` and `DATE_PART` is the ISO 8601 day number: Monday is `1` and Sunday is `7`. Earlier versions did not specify the numbering, and engines differ; an engine with another numbering must evaluate an equivalent expression. See [Alternative Extraction Syntax](expression_language.md#alternative-extraction-syntax-required).
@@ -940,6 +1067,8 @@ including rationale and migration impact for consumers, see the
   - Model-scoped metric expressions may evaluate a dataset-scoped metric with `AGG(dataset.metric)`. See [Metric Scoping](#metric-scoping).
   - Breaking: a key names each field once. `primary_key` and each `unique_keys` definition may no longer repeat a field, and because field names resolve case-insensitively, `[email, EMAIL]` repeats one. Documents that named a field twice declared fewer columns than they appeared to and now fail validation. A `unique_keys` definition that restates another remains valid and is reported as a warning. See [Datasets](#datasets).
   - Dataset-scoped metric expressions may evaluate a measure of the dataset's `source` with `AGG(source.measure)` when the `source` is a measure relation. A field expression must not refer to a measure column. See [Metric Scoping](#metric-scoping).
+  - Relationships may declare `cardinality`: `ManyToOne` (the default), `OneToMany`, or `OneToOne`. Consumers that assume that `from` is the many side must read it. See [Cardinality](#cardinality).
+  - Fields and metrics may carry `display_name` and an `extended_metadata` object: `group_labels` and `hidden`, plus `desired_direction` on metrics and `default_aggregation` and `default_time_granularity` on fields. Neither changes query results. See [Extended Metadata](#extended-metadata).
 - **0.1.1** (2025-12-11): Initial release
   - Core semantic model structure
   - Support for datasets, relationships, fields, and metrics
