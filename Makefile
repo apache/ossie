@@ -74,7 +74,7 @@ clean: python-clean ## Remove caches, build artifacts, and virtual environments
 	@echo "--- Cleanup complete ---"
 
 .PHONY: test
-test: test-validation test-python test-scripts compliance-test ## Run all test suites
+test: test-validation test-python test-scripts test-examples compliance-test ## Run all test suites
 
 .PHONY: check
 check: test validate spec-check compliance-validate ## Run tests, validation, and generated-spec checks
@@ -95,7 +95,16 @@ validate: ## Validate all canonical example documents
 	@$(UV) run --no-project validation/validate.py examples/sap_business_partner.ontology.yaml --schema $(ONTOLOGY_SCHEMA)
 	@$(UV) run --no-project validation/validate.py examples/sap_business_partner.semantic_model.yaml
 	@$(UV) run --no-project validation/validate.py examples/sap_business_partner.mapping.yaml --schema $(MAPPING_SCHEMA)
+	@$(UV) run --no-project validation/validate.py examples/procurement_fulfillment.ontology.yaml --schema $(ONTOLOGY_SCHEMA)
+	@$(UV) run --no-project validation/validate.py examples/procurement_fulfillment.semantic_model.yaml
+	@$(UV) run --no-project validation/validate.py examples/procurement_fulfillment.mapping.yaml --schema $(MAPPING_SCHEMA)
 	@echo "--- Canonical example validation complete ---"
+
+.PHONY: test-examples
+test-examples: DEPENDENCIES := $(UV)
+test-examples: ## Run the executable examples
+	$(call check_deps,$(DEPENDENCIES))
+	@$(UV) run --project ost --locked ost -v -d examples examples
 
 .PHONY: test-validation
 test-validation: DEPENDENCIES := $(UV)
