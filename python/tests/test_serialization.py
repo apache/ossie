@@ -341,10 +341,12 @@ def _fully_populated_document() -> dict:
                         "description": "d",
                         "datatype": "Decimal",
                         "ai_context": dict(ai_context),
-                        "default_aggregation": "sum",
-                        "default_time_granularity": "month",
-                        "hidden": False,
-                        "group_labels": ["g"],
+                        "extended_metadata": {
+                            "default_aggregation": "sum",
+                            "default_time_granularity": "month",
+                            "hidden": False,
+                            "group_labels": ["g"],
+                        },
                         "nonportable_extensions": list(extensions),
                     }
                 ],
@@ -356,9 +358,7 @@ def _fully_populated_document() -> dict:
                         "datatype": "Decimal",
                         "ai_context": dict(ai_context),
                         "display_name": "Total Amount",
-                        "desired_direction": "higher_is_better",
-                        "hidden": False,
-                        "group_labels": ["g"],
+                        "extended_metadata": {"desired_direction": "higher_is_better", "hidden": False, "group_labels": ["g"]},
                         "nonportable_extensions": list(extensions),
                     }
                 ],
@@ -384,9 +384,7 @@ def _fully_populated_document() -> dict:
                 "datatype": "Decimal",
                 "ai_context": dict(ai_context),
                 "display_name": "Revenue",
-                "desired_direction": "higher_is_better",
-                "hidden": False,
-                "group_labels": ["g"],
+                "extended_metadata": {"desired_direction": "higher_is_better", "hidden": False, "group_labels": ["g"]},
                 "nonportable_extensions": list(extensions),
             }
         ],

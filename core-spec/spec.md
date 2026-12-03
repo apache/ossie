@@ -37,7 +37,7 @@
 4. [Relationships](#relationships)
 5. [Fields](#fields)
 6. [Metrics](#metrics)
-7. [Presentation Metadata](#presentation-metadata)
+7. [Extended Metadata](#extended-metadata)
 8. [Non-portable Extensions](#non-portable-extensions)
 9. [Name Resolution](#name-resolution)
 10. [Complete Example](#complete-example)
@@ -310,14 +310,11 @@ Within a dataset, field names and dataset-scoped metric names share one namespac
 | `expression` | object | Yes | Expression definition with dialect support |
 | `dimension` | object | No | Dimension metadata (e.g., `is_time` flag) |
 | `label` | string | No | Label for categorization |
-| `display_name` | string | No | Name shown to users. See [Presentation Metadata](#presentation-metadata). |
+| `display_name` | string | No | Name shown to users in place of `name`. Not an identifier; references use `name`. |
 | `description` | string | No | Human-readable description |
 | `datatype` | string (enum) | No | Logical data type for this field. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
-| `default_aggregation` | string (enum) | No | Aggregation to suggest when used as a measure. See [Presentation Metadata](#presentation-metadata). |
-| `default_time_granularity` | string (enum) | No | Time bucket to suggest. See [Presentation Metadata](#presentation-metadata). |
-| `hidden` | boolean | No | Omit from field lists; still queryable. See [Presentation Metadata](#presentation-metadata). |
-| `group_labels` | array of strings | No | UI groups, such as folders. See [Presentation Metadata](#presentation-metadata). |
+| `extended_metadata` | object | No | Metadata that does not change query results. See [Extended Metadata](#extended-metadata). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
@@ -454,13 +451,11 @@ Model-scoped metric expressions refer to dataset fields. Dataset-scoped metric e
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the metric |
 | `expression` | object | Yes | Expression definition with dialect support |
+| `display_name` | string | No | Name shown to users in place of `name`. Not an identifier; references use `name`. |
 | `description` | string | No | Human-readable description of what the metric measures |
 | `datatype` | string (enum) | No | Logical data type for this metric. See [Data types](#data-types). |
 | `ai_context` | string/object | No | Additional context for AI tools (e.g., synonyms) |
-| `display_name` | string | No | Name shown to users. See [Presentation Metadata](#presentation-metadata). |
-| `desired_direction` | string (enum) | No | Whether higher is better: `higher_is_better`, `lower_is_better`, `neutral`. See [Presentation Metadata](#presentation-metadata). |
-| `hidden` | boolean | No | Omit from field lists; still queryable. See [Presentation Metadata](#presentation-metadata). |
-| `group_labels` | array of strings | No | UI groups, such as folders. See [Presentation Metadata](#presentation-metadata). |
+| `extended_metadata` | object | No | Metadata that does not change query results. See [Extended Metadata](#extended-metadata). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
 
 ### Expression Object
@@ -631,22 +626,19 @@ The relation of an Ossie dataset that has dataset-scoped metrics is a measure re
 
 ---
 
-## Presentation Metadata
+## Extended Metadata
 
-Optional properties that tell consumers how to present fields and metrics. They are non-executional: an implementation MUST NOT change query results because one is set. Rationale: [Extended Metadata](extended_metadata.md).
+`extended_metadata` on a field or metric holds optional properties that do not change query results: an implementation MUST NOT change query results because one is set. Rationale: [Extended Metadata](extended_metadata.md).
 
 | Property | Applies to | Type |
 |----------|------------|------|
-| `display_name` | field, metric | string |
 | `group_labels` | field, metric | array of strings |
 | `hidden` | field, metric | boolean |
 | `desired_direction` | metric | string (enum) |
 | `default_aggregation` | field | string (enum) |
 | `default_time_granularity` | field | string (enum) |
 
-### Display name
-
-The name shown in place of `name`, for example `Total Sales` for `total_sales`. It is not an identifier: expressions, keys, relationships and queries use `name`. It is distinct from `label`, which categorizes.
+A property on the wrong kind of object, such as `desired_direction` on a field, is a schema error.
 
 ### Group labels
 
@@ -668,7 +660,7 @@ Whether a higher value of the metric is better. It is set on the metric, not the
 
 ### Default aggregation
 
-The aggregation a consumer should suggest when the field is used as a measure.
+The aggregation a consumer should suggest for the field.
 
 | Value | Meaning |
 |-------|---------|
@@ -693,37 +685,45 @@ Omitting the property means no preference. A consumer that does not support `aut
 ### Example
 
 ```yaml
-fields:
-  - name: customer_id
-    expression:
-      sql: customer_id
-    display_name: Customer ID
-    default_aggregation: none
-  - name: order_date
-    expression:
-      sql: order_date
-    datatype: Date
-    dimension:
-      is_time: true
-    display_name: Order Date
-    default_time_granularity: auto
-  - name: amount
-    expression:
-      sql: amount
-    display_name: Sales Amount
-    default_aggregation: sum
-    group_labels: [Revenue, Financial Metrics]
-  - name: cost_basis
-    expression:
-      sql: raw_cost * adjustment_factor
-    hidden: true
-metrics:
-  - name: total_refunds
-    expression:
-      sql: SUM(orders.refund_amount)
-    display_name: Total Refunds
-    desired_direction: lower_is_better
-    group_labels: [Revenue]
+datasets:
+  - name: orders
+    source: sales.public.orders
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+        display_name: Customer ID
+        extended_metadata:
+          default_aggregation: none
+      - name: order_date
+        expression:
+          sql: order_date
+        datatype: Date
+        dimension:
+          is_time: true
+        display_name: Order Date
+        extended_metadata:
+          default_time_granularity: auto
+      - name: amount
+        expression:
+          sql: amount
+        display_name: Sales Amount
+        extended_metadata:
+          default_aggregation: sum
+          group_labels: [Revenue, Financial Metrics]
+      - name: refund_amount
+        expression:
+          sql: refund_amount
+        extended_metadata:
+          hidden: true
+    metrics:
+      - name: total_refunds
+        expression:
+          sql: SUM(refund_amount)
+        display_name: Total Refunds
+        extended_metadata:
+          desired_direction: lower_is_better
+          group_labels: [Revenue]
 ```
 
 ---
@@ -1067,7 +1067,7 @@ including rationale and migration impact for consumers, see the
   - Breaking: a key names each field once. `primary_key` and each `unique_keys` definition may no longer repeat a field, and because field names resolve case-insensitively, `[email, EMAIL]` repeats one. Documents that named a field twice declared fewer columns than they appeared to and now fail validation. A `unique_keys` definition that restates another remains valid and is reported as a warning. See [Datasets](#datasets).
   - Dataset-scoped metric expressions may evaluate a measure of the dataset's `source` with `AGG(source.measure)` when the `source` is a measure relation. A field expression must not refer to a measure column. See [Metric Scoping](#metric-scoping).
   - Relationships may declare `cardinality`: `ManyToOne` (the default), `OneToMany`, or `OneToOne`. Consumers that assume that `from` is the many side must read it. See [Cardinality](#cardinality).
-  - Fields and metrics may carry optional presentation metadata: `display_name`, `group_labels`, `hidden`, `desired_direction` (metrics), `default_aggregation` and `default_time_granularity` (fields). It does not change query results. See [Presentation Metadata](#presentation-metadata).
+  - Fields and metrics may carry `display_name` and an `extended_metadata` object: `group_labels` and `hidden`, plus `desired_direction` on metrics and `default_aggregation` and `default_time_granularity` on fields. Neither changes query results. See [Extended Metadata](#extended-metadata).
 - **0.1.1** (2025-12-11): Initial release
   - Core semantic model structure
   - Support for datasets, relationships, fields, and metrics

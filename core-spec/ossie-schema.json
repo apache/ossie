@@ -157,12 +157,57 @@
     "DefaultAggregation": {
       "type": "string",
       "enum": ["sum", "avg", "min", "max", "count", "count_distinct", "median", "stddev", "variance", "none"],
-      "description": "Aggregation to suggest when the field is used as a measure. `stddev` and `variance` are sample statistics. `none`: do not aggregate implicitly. Omitted: no preference."
+      "description": "Aggregation a consumer should suggest for the field. `stddev` and `variance` are sample statistics. `none`: do not aggregate implicitly. Omitted: no preference."
     },
     "DefaultTimeGranularity": {
       "type": "string",
       "enum": ["day", "week", "month", "quarter", "year", "auto"],
       "description": "Time bucket to suggest for a time dimension. `auto`: the consumer chooses from the query's time range. Omitted: no preference."
+    },
+    "FieldExtendedMetadata": {
+      "type": "object",
+      "description": "Optional field metadata that does not change query results. See core-spec/spec.md#extended-metadata.",
+      "properties": {
+        "default_aggregation": {
+          "$ref": "#/$defs/DefaultAggregation"
+        },
+        "default_time_granularity": {
+          "$ref": "#/$defs/DefaultTimeGranularity"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "When true, omit the field from field lists. Still queryable; not access control."
+        },
+        "group_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "UI groups, such as folders. Not a hierarchy."
+        }
+      },
+      "additionalProperties": false
+    },
+    "MetricExtendedMetadata": {
+      "type": "object",
+      "description": "Optional metric metadata that does not change query results. See core-spec/spec.md#extended-metadata.",
+      "properties": {
+        "desired_direction": {
+          "$ref": "#/$defs/DesiredDirection"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "When true, omit the metric from field lists. Still queryable; not access control."
+        },
+        "group_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "UI groups, such as folders. Not a hierarchy."
+        }
+      },
+      "additionalProperties": false
     },
     "Dimension": {
       "type": "object",
@@ -208,22 +253,8 @@
         "ai_context": {
           "$ref": "#/$defs/AIContext"
         },
-        "default_aggregation": {
-          "$ref": "#/$defs/DefaultAggregation"
-        },
-        "default_time_granularity": {
-          "$ref": "#/$defs/DefaultTimeGranularity"
-        },
-        "hidden": {
-          "type": "boolean",
-          "description": "When true, omit from field lists. Still queryable; not access control."
-        },
-        "group_labels": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "UI groups, such as folders. Not a hierarchy."
+        "extended_metadata": {
+          "$ref": "#/$defs/FieldExtendedMetadata"
         },
         "nonportable_extensions": {
           "type": "array",
@@ -374,6 +405,10 @@
         "expression": {
           "$ref": "#/$defs/Expression"
         },
+        "display_name": {
+          "type": "string",
+          "description": "Name shown to users. Not an identifier; references use `name`."
+        },
         "description": {
           "type": "string",
           "description": "Human-readable description of what the metric measures"
@@ -384,23 +419,8 @@
         "ai_context": {
           "$ref": "#/$defs/AIContext"
         },
-        "display_name": {
-          "type": "string",
-          "description": "Name shown to users. Not an identifier; references use `name`."
-        },
-        "desired_direction": {
-          "$ref": "#/$defs/DesiredDirection"
-        },
-        "hidden": {
-          "type": "boolean",
-          "description": "When true, omit from field lists. Still queryable; not access control."
-        },
-        "group_labels": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "UI groups, such as folders. Not a hierarchy."
+        "extended_metadata": {
+          "$ref": "#/$defs/MetricExtendedMetadata"
         },
         "nonportable_extensions": {
           "type": "array",

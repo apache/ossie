@@ -263,7 +263,7 @@ class OssieDesiredDirection(str, Enum):  # noqa: UP042
 
 
 class OssieDefaultAggregation(str, Enum):  # noqa: UP042
-    """Aggregation a consumer should suggest when a field is used as a measure.
+    """Aggregation a consumer should suggest for a field.
 
     ``NONE`` means do not aggregate implicitly; leaving the property unset means
     no preference. ``STDDEV`` and ``VARIANCE`` are the sample statistics.
@@ -366,6 +366,28 @@ class OssieDimension(BaseModel):
     is_time: StrictBool | None = None
 
 
+class OssieFieldExtendedMetadata(BaseModel):
+    """Field metadata that does not change query results."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    default_aggregation: OssieDefaultAggregation | None = None
+    default_time_granularity: OssieTimeGranularity | None = None
+    # StrictBool for the reason given on OssieDimension.is_time.
+    hidden: StrictBool | None = None
+    group_labels: list[str] | None = None
+
+
+class OssieMetricExtendedMetadata(BaseModel):
+    """Metric metadata that does not change query results."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    desired_direction: OssieDesiredDirection | None = None
+    hidden: StrictBool | None = None
+    group_labels: list[str] | None = None
+
+
 class OssieField(BaseModel):
     """Row-level attribute for grouping, filtering, and metric expressions."""
 
@@ -379,12 +401,7 @@ class OssieField(BaseModel):
     description: str | None = None
     datatype: OssieDataType | None = None
     ai_context: OssieAIContext | None = None
-    # Presentation metadata; none of it changes query results.
-    default_aggregation: OssieDefaultAggregation | None = None
-    default_time_granularity: OssieTimeGranularity | None = None
-    # StrictBool for the reason given on OssieDimension.is_time.
-    hidden: StrictBool | None = None
-    group_labels: list[str] | None = None
+    extended_metadata: OssieFieldExtendedMetadata | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
     def is_time_dimension(self) -> bool:
@@ -408,14 +425,11 @@ class OssieMetric(BaseModel):
 
     name: str = Field(..., min_length=1)
     expression: OssieExpression
+    display_name: str | None = None
     description: str | None = None
     datatype: OssieDataType | None = None
     ai_context: OssieAIContext | None = None
-    # Presentation metadata; none of it changes query results.
-    display_name: str | None = None
-    desired_direction: OssieDesiredDirection | None = None
-    hidden: StrictBool | None = None
-    group_labels: list[str] | None = None
+    extended_metadata: OssieMetricExtendedMetadata | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
