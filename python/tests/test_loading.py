@@ -19,6 +19,7 @@ import json
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from ossie import OssieSemanticModel
 
@@ -73,7 +74,7 @@ datasets:
 metrics:
   - name: revenue
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(orders.amount)
           expression: AVG(orders.amount)
@@ -130,7 +131,7 @@ def test_yaml_rejects_duplicate_keys(text: str, key: str | bool | int) -> None:
             (
                 '{"version":"0.3.0.dev0","name":"sales",'
                 '"datasets":[{"name":"orders","source":"orders"}],'
-                '"metrics":[{"name":"revenue","expression":{"dialects":['
+                '"metrics":[{"name":"revenue","expression":{"nonportable_dialects":['
                 '{"dialect":"ANSI_SQL","expression":"SUM(orders.amount)",'
                 '"expression":"AVG(orders.amount)"}]}}]}'
             ),
@@ -281,3 +282,27 @@ def test_json_number_and_boolean_types_are_preserved() -> None:
     assert isinstance(document.ai_context.number, float)
     assert document.ai_context.flag is True
     assert document.ai_context.missing is None
+
+
+@pytest.mark.parametrize(
+    ("load", "dump"),
+    [
+        (OssieSemanticModel.from_ossie_yaml, yaml.safe_dump),
+        (OssieSemanticModel.from_ossie_json, json.dumps),
+    ],
+    ids=["yaml", "json"],
+)
+def test_unequal_relationship_columns_are_rejected_with_the_relationship_name(load, dump) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["relationships"] = [
+        {"name": "ok", "from": "orders", "to": "orders", "from_columns": ["a", "b"], "to_columns": ["x", "y"]},
+        {"name": "uneven", "from": "orders", "to": "orders", "from_columns": ["a", "b"], "to_columns": ["x"]},
+    ]
+    with pytest.raises(ValidationError) as exc_info:
+        load(dump(data))
+
+    (error,) = exc_info.value.errors()
+    assert error["loc"] == ("relationships", 1)
+    assert error["msg"].endswith(
+        "relationship 'uneven': from_columns (2) and to_columns (1) must have the same number of columns"
+    )

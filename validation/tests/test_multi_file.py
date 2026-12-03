@@ -53,7 +53,7 @@ def offline(monkeypatch):
 
 
 def _expression(sql: str) -> dict:
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
 
 
 def _orders(name: str = "orders") -> dict:

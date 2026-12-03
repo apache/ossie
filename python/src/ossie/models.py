@@ -229,6 +229,14 @@ _TEMPORAL_DATA_TYPES = frozenset(
 )
 
 
+class OssieCardinality(str, Enum):  # noqa: UP042
+    """Relationship cardinality, from `from` to `to`; absent means `MANY_TO_ONE`."""
+
+    MANY_TO_ONE = "ManyToOne"
+    ONE_TO_ONE = "OneToOne"
+    ONE_TO_MANY = "OneToMany"
+
+
 class OssieVendor(str, Enum):  # noqa: UP042
     """Well-known vendor values.
 
@@ -251,6 +259,49 @@ class OssieVendor(str, Enum):  # noqa: UP042
     OMNI = "OMNI"
     PRECISELY = "PRECISELY"
     GASP = "GASP"
+    CARTO = "CARTO"
+
+
+class OssieDesiredDirection(str, Enum):  # noqa: UP042
+    """KPI polarity: whether a higher value of a metric is a better outcome."""
+
+    HIGHER_IS_BETTER = "higher_is_better"
+    LOWER_IS_BETTER = "lower_is_better"
+    NEUTRAL = "neutral"
+
+
+class OssieDefaultAggregation(str, Enum):  # noqa: UP042
+    """Aggregation a consumer should suggest for a field.
+
+    ``NONE`` means do not aggregate implicitly; leaving the property unset means
+    no preference. ``STDDEV`` and ``VARIANCE`` are the sample statistics.
+    """
+
+    SUM = "sum"
+    AVG = "avg"
+    MIN = "min"
+    MAX = "max"
+    COUNT = "count"
+    COUNT_DISTINCT = "count_distinct"
+    MEDIAN = "median"
+    STDDEV = "stddev"
+    VARIANCE = "variance"
+    NONE = "none"
+
+
+class OssieTimeGranularity(str, Enum):  # noqa: UP042
+    """Time bucket a consumer should suggest for a temporal field.
+
+    ``AUTO`` means the consumer picks the bucket from the query's time range;
+    leaving the property unset means no preference.
+    """
+
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    QUARTER = "quarter"
+    YEAR = "year"
+    AUTO = "auto"
 
 
 class OssieAIContextObject(BaseModel):
@@ -302,12 +353,12 @@ class OssieExpression(BaseModel):
 
     # Primary, portable expression written in OSSIE_SQL_2026.
     sql: str | None = Field(default=None, min_length=1)
-    dialects: list[OssieDialectExpression] | None = Field(default=None, min_length=1)
+    nonportable_dialects: list[OssieDialectExpression] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
-    def _require_sql_or_dialects(self) -> OssieExpression:
-        if self.sql is None and not self.dialects:
-            raise ValueError("expression requires at least one of 'sql' or 'dialects'")
+    def _require_sql_or_nonportable_dialects(self) -> OssieExpression:
+        if self.sql is None and not self.nonportable_dialects:
+            raise ValueError("expression requires at least one of 'sql' or 'nonportable_dialects'")
         return self
 
 
@@ -323,6 +374,28 @@ class OssieDimension(BaseModel):
     is_time: StrictBool | None = None
 
 
+class OssieFieldExtendedMetadata(BaseModel):
+    """Field metadata that does not change query results."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    default_aggregation: OssieDefaultAggregation | None = None
+    default_time_granularity: OssieTimeGranularity | None = None
+    # StrictBool for the reason given on OssieDimension.is_time.
+    hidden: StrictBool | None = None
+    group_labels: list[str] | None = None
+
+
+class OssieMetricExtendedMetadata(BaseModel):
+    """Metric metadata that does not change query results."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    desired_direction: OssieDesiredDirection | None = None
+    hidden: StrictBool | None = None
+    group_labels: list[str] | None = None
+
+
 class OssieField(BaseModel):
     """Row-level attribute for grouping, filtering, and metric expressions."""
 
@@ -332,9 +405,11 @@ class OssieField(BaseModel):
     expression: OssieExpression
     dimension: OssieDimension | None = None
     label: str | None = None
+    display_name: str | None = None
     description: str | None = None
     datatype: OssieDataType | None = None
     ai_context: OssieAIContext | None = None
+    extended_metadata: OssieFieldExtendedMetadata | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
     def is_time_dimension(self) -> bool:
@@ -358,9 +433,11 @@ class OssieMetric(BaseModel):
 
     name: str = Field(..., min_length=1)
     expression: OssieExpression
+    display_name: str | None = None
     description: str | None = None
     datatype: OssieDataType | None = None
     ai_context: OssieAIContext | None = None
+    extended_metadata: OssieMetricExtendedMetadata | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
@@ -407,7 +484,7 @@ class OssieDataset(BaseModel):
 
 
 class OssieRelationship(BaseModel):
-    """Foreign key relationship between datasets."""
+    """Equality conditions between the fields of two datasets."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -416,8 +493,19 @@ class OssieRelationship(BaseModel):
     to: str = Field(..., min_length=1)
     from_columns: list[str] = Field(..., min_length=1)
     to_columns: list[str] = Field(..., min_length=1)
+    # None when omitted, so a round trip does not add the key. None means MANY_TO_ONE.
+    cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+    @model_validator(mode="after")
+    def _require_equal_column_arity(self) -> Self:
+        if len(self.from_columns) != len(self.to_columns):
+            raise ValueError(
+                f"relationship {self.name!r}: from_columns ({len(self.from_columns)}) and "
+                f"to_columns ({len(self.to_columns)}) must have the same number of columns"
+            )
+        return self
 
 
 # The specification version every Ossie document declares. Each schema pins it with
