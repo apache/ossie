@@ -53,8 +53,13 @@ from ossie.models import (
     OssieRelationship,
     OssieRole,
     OssieSemanticModel,
+    OssieSource,
+    OssieStructuredSource,
+    OssieTableIdentifierPart,
+    OssieTableSource,
     OssieTimeGranularity,
     OssieVendor,
+    table_identifier,
     OssieVersion,
 )
 
@@ -89,7 +94,12 @@ __all__ = [
     "OssieRelationship",
     "OssieRole",
     "OssieSemanticModel",
+    "OssieSource",
+    "OssieStructuredSource",
+    "OssieTableIdentifierPart",
+    "OssieTableSource",
     "OssieTimeGranularity",
     "OssieVendor",
+    "table_identifier",
     "OssieVersion",
 ]
