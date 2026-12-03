@@ -342,10 +342,17 @@ Supported date parts for `EXTRACT` and `DATE_PART`:
 
 - `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `DAY`  
 - `DAYOFWEEK`, `DAYOFYEAR`  
-- `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND`
+- `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND`, `MICROSECOND`, `NANOSECOND`
 
-`MILLISECOND` is the millisecond component of the time: the fractional second truncated to
-whole milliseconds, from 0 to 999.
+A date part returns one field of the value as written in ISO 8601 form
+(`YYYY-MM-DD HH:MI:SS.fffffffff`). `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE` and `SECOND` each
+count within the next field up, with the ranges given under
+[Date/Time Extraction](#datetime-extraction-required); `YEAR` has no upper bound. `SECOND` is
+whole seconds, without the fraction. The sub-second parts are the fractional second truncated
+to that unit, each counting within the second: `MILLISECOND` is from 0 to 999, `MICROSECOND`
+from 0 to 999999 and `NANOSECOND` from 0 to 999999999. A digit finer than the value's
+precision is zero. `QUARTER`, `WEEK`, `DAYOFWEEK` and `DAYOFYEAR` are derived from the date
+rather than fields of it.
 
 ### Date Truncation (REQUIRED)
 
