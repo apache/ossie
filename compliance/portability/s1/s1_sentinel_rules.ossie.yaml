@@ -37,56 +37,56 @@ datasets:
       - name: customer
         description: "Customer key, CHAR(10) zero-padded; '0000000000' is the initial value."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: customer
         datatype: String
       - name: delivery_block
         description: "Delivery block code, CHAR(2); blank means not blocked, a real state."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: delivery_block
         datatype: String
       - name: planned_delivery_date_raw
         description: "DATS date as stored, 'YYYYMMDD'; '00000000' is the initial value."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: planned_delivery_date_raw
         datatype: String
       - name: valid_to
         description: "Validity end; '9999-12-31' means no validity end was specified."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: valid_to
         datatype: Date
       - name: customer_key
         description: "Rule: the initial key value is not a key."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: CASE WHEN customer = '0000000000' THEN NULL ELSE customer END
         datatype: String
       - name: is_delivery_blocked
         description: "Rule: blank is the 'not blocked' state, not an absence. This fixture treats an extracted NULL as a source blank."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: CASE WHEN COALESCE(TRIM(delivery_block), '') = '' THEN FALSE ELSE TRUE END
         datatype: Boolean
       - name: planned_delivery_date
         description: "Rule: recognise the initial date before converting, so conversion cannot fail first."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: CASE WHEN planned_delivery_date_raw = '00000000' THEN NULL ELSE CAST(CONCAT(SUBSTRING(planned_delivery_date_raw, 1, 4), '-', SUBSTRING(planned_delivery_date_raw, 5, 2), '-', SUBSTRING(planned_delivery_date_raw, 7, 2)) AS DATE) END
         datatype: Date
       - name: is_open_ended
         description: "Rule: the open-ended marker is a business state, not a missing value."
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: CASE WHEN valid_to = DATE '9999-12-31' THEN TRUE ELSE FALSE END
         datatype: Boolean
@@ -94,7 +94,7 @@ metrics:
   - name: customers_with_planned_date
     description: "Counts only customers whose planned date is set; a sentinel must not count as populated."
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: COUNT(DISTINCT CASE WHEN customer_sales_area.planned_delivery_date_raw <> '00000000' THEN customer_sales_area.customer END)
     datatype: Integer

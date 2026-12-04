@@ -32,7 +32,7 @@ _SPEC_HEAD = """# Enumerations
 
 """
 
-# `datatypes` is the one managed section: generate-spec-types.py syncs it from
+# These tests exercise `datatypes`, which generate-spec-types.py syncs from
 # ossie-schema.json ($defs.DataType.enum). `dialects` is intentionally NOT
 # generated -- `dialect` is a free-form string -- so it appears below only as an
 # unmanaged, hand-authored section the generator must leave untouched.
@@ -52,14 +52,17 @@ _UNMANAGED = 'dialects:\n  - "ANSI_SQL"\n\n'
 
 @pytest.fixture
 def generator():
-    """The script, loaded as a module so SPEC can be pointed at a temporary file."""
+    """Return the script, loaded as a module so SPEC can be pointed at a temporary file."""
     spec = spec_from_file_location("ossie_generate_spec_types", _SCRIPT)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def _write_spec(tmp_path: Path, text: str) -> Path:
+def _write_spec(tmp_path: Path, text: str, generator) -> Path:
+    # The generator needs every managed section, so append the others in sync.
+    for section in generator.SECTIONS[1:]:
+        text += generator._generate_block(section, generator._schema_values(section))
     path = tmp_path / "spec.yaml"
     path.write_text(text)
     return path
@@ -72,7 +75,7 @@ def test_apply_keeps_hand_written_comments_above_a_section(generator, monkeypatc
     not the hand-written comments above them, so the enumerations preamble survives and
     --check still reports the file as in sync.
     """
-    path = _write_spec(tmp_path, _SPEC_HEAD.rstrip("\n") + "\n" + _DATATYPES)
+    path = _write_spec(tmp_path, _SPEC_HEAD.rstrip("\n") + "\n" + _DATATYPES, generator)
     monkeypatch.setattr(generator, "SPEC", path)
 
     generator._apply()
@@ -96,16 +99,14 @@ def test_apply_keeps_hand_written_comments_above_a_section(generator, monkeypatc
         ("", "neither"),
     ],
 )
-def test_apply_rewrites_a_section_however_its_header_survives(
-    generator, monkeypatch, tmp_path, above_key, label
-):
+def test_apply_rewrites_a_section_however_its_header_survives(generator, monkeypatch, tmp_path, above_key, label):
     """Each of this script's own lines is consumed on its own, not only as a pair.
 
     Matching the marker alone would leave a stale header in place and insert a second
     copy above the key, which `--check` then accepts.
     """
     spec = _SPEC_HEAD + above_key + 'datatypes:\n  - "String"\n'
-    path = _write_spec(tmp_path, spec)
+    path = _write_spec(tmp_path, spec, generator)
     monkeypatch.setattr(generator, "SPEC", path)
 
     generator._apply()
@@ -120,24 +121,17 @@ def test_apply_rewrites_a_section_however_its_header_survives(
 @pytest.mark.parametrize("below", [0, 1, 2])
 @pytest.mark.parametrize("between", [0, 1, 2])
 @pytest.mark.parametrize("above", [0, 1, 2])
-def test_apply_steps_over_blank_lines_in_any_position(
-    generator, monkeypatch, tmp_path, above, between, below
-):
-    """This script writes no blank line among its headers; a hand edit can put one
-    above them, between them, or before the key, and stopping at any of those leaves
-    the old header in place and writes a second copy, with `--check` still green.
+def test_apply_steps_over_blank_lines_in_any_position(generator, monkeypatch, tmp_path, above, between, below):
+    """Apply the spec steps around blank lines in any position.
+
+    This script writes no blank line among its headers; a hand edit can put one
+    above them, between them, or before the key, and stopping at any of those
+    leaves the old header in place and writes a second copy, with `--check` still
+    green.
     """
-    above_key = (
-        "\n" * above
-        + _HEADER
-        + "\n"
-        + "\n" * between
-        + _MARKER
-        + "\n"
-        + "\n" * below
-    )
+    above_key = "\n" * above + _HEADER + "\n" + "\n" * between + _MARKER + "\n" + "\n" * below
     spec = _SPEC_HEAD + above_key + 'datatypes:\n  - "String"\n'
-    path = _write_spec(tmp_path, spec)
+    path = _write_spec(tmp_path, spec, generator)
     monkeypatch.setattr(generator, "SPEC", path)
 
     generator._apply()
@@ -156,7 +150,7 @@ def test_apply_does_not_eat_a_blank_line_it_did_not_write(generator, monkeypatch
     key is the author's and must survive.
     """
     spec = _SPEC_HEAD + _UNMANAGED + _DATATYPES
-    path = _write_spec(tmp_path, spec)
+    path = _write_spec(tmp_path, spec, generator)
     monkeypatch.setattr(generator, "SPEC", path)
 
     generator._apply()
@@ -169,7 +163,7 @@ def test_apply_does_not_eat_a_blank_line_it_did_not_write(generator, monkeypatch
 
 
 def test_apply_is_idempotent(generator, monkeypatch, tmp_path):
-    path = _write_spec(tmp_path, _SPEC_HEAD + _DATATYPES)
+    path = _write_spec(tmp_path, _SPEC_HEAD + _DATATYPES, generator)
     monkeypatch.setattr(generator, "SPEC", path)
 
     generator._apply()
@@ -184,7 +178,7 @@ def test_check_reports_a_file_that_is_out_of_sync(generator, monkeypatch, tmp_pa
     # value is the only thing out of sync (not a missing/incomplete section).
     section = generator.SECTIONS[0]
     in_sync = generator._generate_block(section, generator._schema_values(section))
-    path = _write_spec(tmp_path, _SPEC_HEAD + in_sync.replace("String", "MADE_UP", 1))
+    path = _write_spec(tmp_path, _SPEC_HEAD + in_sync.replace("String", "MADE_UP", 1), generator)
     monkeypatch.setattr(generator, "SPEC", path)
 
     assert generator._check() == 1
@@ -197,9 +191,7 @@ def test_check_accepts_the_repository_spec(generator):
 
 def test_running_without_a_flag_is_a_usage_error():
     """It printed help and exited 0, so a typo in CI would have looked like success."""
-    result = subprocess.run(
-        [sys.executable, str(_SCRIPT)], capture_output=True, text=True, cwd=_REPO
-    )
+    result = subprocess.run([sys.executable, str(_SCRIPT)], capture_output=True, text=True, cwd=_REPO)
 
     assert result.returncode != 0
     assert "--check" in result.stderr
