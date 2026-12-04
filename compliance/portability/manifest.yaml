@@ -201,7 +201,7 @@ rungs:
         construct: initial key value '0000000000' mapped to NULL
       - kind: field
         name: customer_sales_area.is_delivery_blocked
-        construct: blank or extracted-NULL code as the 'not blocked' state (COALESCE(TRIM(x), '') = '' is FALSE)
+        construct: A blank or extracted NULL delivery-block code yields is_delivery_blocked = FALSE.
       - kind: field
         name: customer_sales_area.planned_delivery_date
         construct: initial DATS '00000000' recognised before the ISO-8601 date is built and CAST to DATE
