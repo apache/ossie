@@ -39,13 +39,13 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 # e21. A reference error comes before a filter error.
 # Question: (An unknown reference and a filter over two datasets.)
-# Both E_NAME_NOT_FOUND (row 3) and E_CROSS_DATASET_FILTER (row 8) apply. Row
-# 3 comes first.
+# Both E_NAME_NOT_FOUND (row 4) and E_CROSS_DATASET_FILTER (row 9) apply. Row
+# 4 comes first.
 # Spec: 8
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
   "dimensions": ["customers.no_such_field"],
-  "filter": "orders.amount > 100 AND customers.region = 'EAST'"
+  "filters": ["orders.amount > 100 AND customers.region = 'EAST'"]
 });
 > error: E_NAME_NOT_FOUND: customers.no_such_field does not resolve
 

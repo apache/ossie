@@ -44,7 +44,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
   "dimensions": ["orders.order_id"],
-  "filter": "ROW_NUMBER() OVER (ORDER BY orders.amount) = 1"
+  "filters": ["ROW_NUMBER() OVER (ORDER BY orders.amount) = 1"]
 });
 > error: E_WINDOW_IN_WHERE: filter has a window function: ROW_NUMBER() OVER (ORDER BY orders.amount) = 1
 

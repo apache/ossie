@@ -46,7 +46,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 executeLower("retail_model", {
   "dimensions": ["customers.region"],
   "metrics": ["orders.total_revenue"],
-  "filter": "orders.amount > 100"
+  "filters": ["orders.amount > 100"]
 });
 > {_|
 SELECT

@@ -38,14 +38,14 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
 # e02. A null value is malformed.
-# Question: What is the order amount, with a null filter?
+# Question: What is the order amount, with null filters?
 # The JSON binding treats null values as malformed.
 # Spec: 3.7, 8
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
   "metrics": ["orders.total_revenue"],
-  "filter": null
+  "filters": null
 });
-> error: E_INVALID_QUERY: filter must be a string
+> error: E_INVALID_QUERY: filters must be an array
 
 # End e02_invalid_query_null.ost
