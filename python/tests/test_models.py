@@ -31,6 +31,7 @@ from ossie import (
     OssieDataset,
     OssieDataType,
     OssieDefaultAggregation,
+    OssieDefaultSort,
     OssieDesiredDirection,
     OssieDialect,
     OssieDialectExpression,
@@ -38,12 +39,19 @@ from ossie import (
     OssieExpression,
     OssieField,
     OssieFieldExtendedMetadata,
+    OssieGlossaryReference,
+    OssieMeasurement,
     OssieMetric,
     OssieMetricExtendedMetadata,
     OssieNonportableExtension,
+    OssieNullsOrder,
     OssieRelationship,
     OssieSemanticModel,
+    OssieSemanticTypeToken,
+    OssieSortDirection,
     OssieTimeGranularity,
+    OssieUnitReference,
+    OssieUnitSystem,
     OssieVendor,
 )
 
@@ -485,6 +493,10 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
         "Dimension": OssieDimension,
         "Field": OssieField,
         "FieldExtendedMetadata": OssieFieldExtendedMetadata,
+        "UnitReference": OssieUnitReference,
+        "Measurement": OssieMeasurement,
+        "DefaultSort": OssieDefaultSort,
+        "GlossaryReference": OssieGlossaryReference,
         "Dataset": OssieDataset,
         "Relationship": OssieRelationship,
         "Metric": OssieMetric,
@@ -960,3 +972,92 @@ def test_dataset_scoped_metrics_accept_extended_metadata(document_data: dict) ->
     assert metric.display_name == "Events"
     assert metric.extended_metadata.desired_direction is OssieDesiredDirection.NEUTRAL
     assert type(metric) is type(document.metrics[0])
+
+
+@pytest.mark.parametrize(
+    ("enum", "values"),
+    [
+        (OssieUnitSystem, lambda defs: defs["UnitSystem"]["enum"]),
+        (OssieSemanticTypeToken, lambda defs: defs["SemanticType"]["anyOf"][0]["enum"]),
+        (OssieSortDirection, lambda defs: defs["DefaultSort"]["properties"]["direction"]["enum"]),
+        (OssieNullsOrder, lambda defs: defs["DefaultSort"]["properties"]["nulls"]["enum"]),
+    ],
+    ids=["unit_system", "semantic_type", "direction", "nulls"],
+)
+def test_extended_metadata_value_enums_match_core_schema(enum: type[Enum], values) -> None:
+    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
+    defs = json.loads(schema_path.read_text())["$defs"]
+
+    assert [member.value for member in enum] == values(defs)
+
+
+@pytest.mark.parametrize("value", ["monetary", "https://schema.org/Country", "urn:isin:US0378331005"])
+def test_semantic_type_accepts_a_token_or_a_uri(value: str) -> None:
+    metadata = OssieFieldExtendedMetadata.model_validate({"semantic_type": value})
+
+    assert metadata.semantic_type == value
+
+
+@pytest.mark.parametrize("value", ["monetory", "Monetary", "schema.org/Country"])
+def test_semantic_type_rejects_a_misspelled_token(value: str) -> None:
+    with pytest.raises(ValidationError):
+        OssieFieldExtendedMetadata.model_validate({"semantic_type": value})
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["USD", "1", {"field": "currency_code"}],
+    ids=["fixed", "unity", "per-row"],
+)
+def test_measurement_unit_is_a_string_or_a_field(unit: object) -> None:
+    measurement = OssieMeasurement.model_validate({"quantity_kind": "currency", "unit": unit})
+
+    if isinstance(unit, dict):
+        assert measurement.unit == OssieUnitReference(field="currency_code")
+    else:
+        assert measurement.unit == unit
+    assert measurement.model_dump(exclude_none=True)["unit"] == unit
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{}, {"unit": ""}, {"unit": {"field": ""}}, {"unit": {"column": "x"}}],
+    ids=["empty", "empty-unit", "empty-field", "unknown-key"],
+)
+def test_measurement_rejects_what_the_schema_rejects(data: dict) -> None:
+    with pytest.raises(ValidationError):
+        OssieMeasurement.model_validate(data)
+
+
+def test_default_sort_holds_only_direction_and_nulls() -> None:
+    assert OssieDefaultSort.model_validate({"direction": "desc"}).direction is OssieSortDirection.DESC
+    for data in ({}, {"by_field": "month_number"}):
+        with pytest.raises(ValidationError):
+            OssieDefaultSort.model_validate(data)
+
+
+@pytest.mark.parametrize("sort_by", ["month_number", ["small", "medium", "large"], [3, 1, 2], ["1", 1]])
+def test_sort_by_is_a_field_name_or_a_value_list(sort_by: object) -> None:
+    assert OssieFieldExtendedMetadata.model_validate({"sort_by": sort_by}).sort_by == sort_by
+
+
+@pytest.mark.parametrize("sort_by", ["", [], ["small", "small"], [1, 1.0], [True], [None]])
+def test_sort_by_rejects_what_the_schema_rejects(sort_by: object) -> None:
+    with pytest.raises(ValidationError):
+        OssieFieldExtendedMetadata.model_validate({"sort_by": sort_by})
+
+
+def test_sort_by_is_not_accepted_on_a_metric() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieMetricExtendedMetadata.model_validate({"sort_by": "x"})
+    assert any(item["type"] == "extra_forbidden" for item in error.value.errors())
+
+
+def test_glossary_reference_requires_a_target() -> None:
+    reference = OssieGlossaryReference.model_validate(
+        {"target": "https://schema.org/MonetaryAmount", "predicate": "DISTINCT_FROM"}
+    )
+
+    assert reference.predicate == "DISTINCT_FROM"
+    with pytest.raises(ValidationError):
+        OssieGlossaryReference.model_validate({"predicate": "exactMatch"})
