@@ -429,7 +429,7 @@ Extensions should preserve this version's behavior by default. Controls over pat
 
 ### A.2 SQL table function
 
-A future binding could expose Layer 3 as a SQL table function accepting dimensions, metrics, and a filter. Its result would be an ordinary relation without measure columns, allowing surrounding SQL to filter, sort, or limit those rows.
+A future binding could expose Layer 3 as a SQL table function accepting dimensions, metrics, and filters. Its result would be an ordinary relation without measure columns, allowing surrounding SQL to filter, sort, or limit those rows.
 
 ---
 
