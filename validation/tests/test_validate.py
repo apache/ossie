@@ -1195,6 +1195,93 @@ def test_window_function_without_over_is_left_to_other_dialects() -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # expression_language.md, Metric Definition: METRIC is reserved, and the
+        # spec names this expression as the invalid one.
+        "METRIC(SUM(amount))",
+        # Function names are case insensitive, so the reservation covers every
+        # capitalization.
+        "metric(SUM(amount))",
+        "Metric(SUM(amount))",
+        # The call is rejected wherever it sits, not only at the root.
+        "SUM(METRIC(amount))",
+        "METRIC(SUM(amount)) + 1",
+        "COALESCE(METRIC(SUM(amount)), 0)",
+        # No aggregate inside, so only the reserved name makes this invalid.
+        "METRIC(amount)",
+    ],
+    ids=[
+        "spec-example",
+        "lower-case",
+        "mixed-case",
+        "inside-an-aggregate",
+        "as-an-operand",
+        "inside-a-scalar-call",
+        "no-aggregate",
+    ],
+)
+def test_rejects_a_portable_metric_call(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == (
+        "[SQL] ctx: METRIC is reserved for metric definition and cannot be called. "
+        "A metrics entry already marks its expression as a measure, so a metric is "
+        "written as SUM(amount), not METRIC(SUM(amount))"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        # The reservation applies only to OSSIE_SQL_2026.
+        ("METRIC(SUM(amount))", "SNOWFLAKE"),
+        ("METRIC(SUM(amount))", "POSTGRES"),
+        # It covers only the function name, so a column may still be named metric.
+        ("SUM(metric)", "OSSIE_SQL_2026"),
+        ("metric + 1", "OSSIE_SQL_2026"),
+        ('SUM("metric")', "OSSIE_SQL_2026"),
+        ("SUM(t.metric)", "OSSIE_SQL_2026"),
+        # A different function whose name only contains the reserved one.
+        ("METRICS(a)", "OSSIE_SQL_2026"),
+        ("MY_METRIC(a)", "OSSIE_SQL_2026"),
+    ],
+    ids=[
+        "snowflake",
+        "postgres",
+        "column-in-an-aggregate",
+        "column-in-arithmetic",
+        "quoted-column",
+        "qualified-column",
+        "longer-function-name",
+        "suffixed-function-name",
+    ],
+)
+def test_the_metric_reservation_covers_only_a_portable_call(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_validate_sql_rejects_a_metric_call_and_keeps_the_name_free() -> None:
+    # The reservation does not stop a metric from being named metric.
+    dataset = {
+        **_ORDERS,
+        "metrics": [
+            {"name": "wrapped", "expression": {"sql": "METRIC(SUM(amount))"}},
+            {"name": "metric", "expression": {"sql": "SUM(amount)"}},
+        ],
+    }
+
+    assert _VALIDATE.validate_sql(_document([dataset], [])) == [
+        "[SQL] Metric 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): METRIC is reserved for metric "
+        "definition and cannot be called. A metrics entry already marks its expression as a measure, "
+        "so a metric is written as SUM(amount), not METRIC(SUM(amount))"
+    ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_select_distinct_is_a_query_not_a_bare_distinct() -> None:
     # SELECT DISTINCT stores an empty Distinct on Select.args["distinct"]; it is
     # a query modifier rather than a bare DISTINCT inside a function call. The
