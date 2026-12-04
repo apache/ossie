@@ -70,25 +70,25 @@ datasets:
               expression: CASE WHEN customer = '0000000000' THEN NULL ELSE customer END
         datatype: String
       - name: is_delivery_blocked
-        description: "Rule: blank is the 'not blocked' state, not an absence."
+        description: "Rule: blank is the 'not blocked' state, not an absence. This fixture treats an extracted NULL as a source blank."
         expression:
           dialects:
             - dialect: ANSI_SQL
-              expression: CASE WHEN TRIM(delivery_block) = '' THEN FALSE ELSE TRUE END
+              expression: CASE WHEN COALESCE(TRIM(delivery_block), '') = '' THEN FALSE ELSE TRUE END
         datatype: Boolean
       - name: planned_delivery_date
         description: "Rule: recognise the initial date before converting, so conversion cannot fail first."
         expression:
           dialects:
             - dialect: ANSI_SQL
-              expression: CASE WHEN planned_delivery_date_raw = '00000000' THEN NULL ELSE CAST(planned_delivery_date_raw AS DATE) END
+              expression: CASE WHEN planned_delivery_date_raw = '00000000' THEN NULL ELSE CAST(CONCAT(SUBSTRING(planned_delivery_date_raw, 1, 4), '-', SUBSTRING(planned_delivery_date_raw, 5, 2), '-', SUBSTRING(planned_delivery_date_raw, 7, 2)) AS DATE) END
         datatype: Date
       - name: is_open_ended
         description: "Rule: the open-ended marker is a business state, not a missing value."
         expression:
           dialects:
             - dialect: ANSI_SQL
-              expression: CASE WHEN valid_to = '9999-12-31' THEN TRUE ELSE FALSE END
+              expression: CASE WHEN valid_to = DATE '9999-12-31' THEN TRUE ELSE FALSE END
         datatype: Boolean
 metrics:
   - name: customers_with_planned_date
