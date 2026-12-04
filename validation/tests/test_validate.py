@@ -3608,6 +3608,191 @@ def test_superseded_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
     assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
+# ---------------------------------------------------------------------------
+# Field expressions: qualified references.
+# ---------------------------------------------------------------------------
+
+
+def _orders_field(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
+    return _orders_with(fields=[{"name": "flag", "expression": _ds_expr(sql, dialect)}])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "qualifier"),
+    [
+        pytest.param("customers.id", "'customers'", id="another-datasets-field"),
+        pytest.param("customers.spend", "'customers'", id="another-datasets-name"),
+        pytest.param("orders.amount", "'orders'", id="its-own-dataset"),
+        pytest.param("ghost.col", "'ghost'", id="a-dataset-that-does-not-exist"),
+        pytest.param("db.orders.amount", "'db'", id="three-part"),
+        pytest.param("UPPER(ghost.col)", "'ghost'", id="inside-a-function"),
+        pytest.param("ghost.col + 1", "'ghost'", id="as-an-operand"),
+        pytest.param("COALESCE(customers.*, 0)", "'customers'", id="a-qualified-star"),
+        pytest.param('"Other".x', "'\"Other\"'", id="quoted"),
+    ],
+)
+def test_field_expression_rejects_a_qualified_reference(sql: str, qualifier: str) -> None:
+    errors = _VALIDATE.validate_field_scoping(_orders_field(sql))
+
+    assert len(errors) == 1
+    assert errors[0].startswith("[Scope]") and qualifier in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_error_names_the_field_and_its_qualifiers_once() -> None:
+    doc = _orders_with(fields=[{"name": "flag", "expression": _ds_portable("a.x + b.y + a.z")}])
+
+    assert _VALIDATE.validate_field_scoping(doc) == [
+        "[Scope] Field 'orders.flag' in model 'm' (OSSIE_SQL_2026) uses qualified reference(s) "
+        "'a', 'b'. A field expression references a column of its own dataset's source by "
+        "single-part (unqualified) name; this version does not support a field expression that "
+        "refers to another field, in the same or another dataset."
+    ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("amount", id="its-own-column"),
+        pytest.param("amount * 2", id="arithmetic"),
+        pytest.param("UPPER(region)", id="a-function-call"),
+        pytest.param("CASE WHEN amount > 0 THEN 1 ELSE 0 END", id="a-case-expression"),
+        pytest.param("EXTRACT(YEAR FROM order_date)", id="a-date-part"),
+        pytest.param("DATEDIFF(day, opened_at, closed_at)", id="a-datediff-unit"),
+        pytest.param("'customers.id'", id="a-string-literal-that-looks-qualified"),
+        pytest.param("source.amount", id="the-source-qualifier"),
+        pytest.param("SOURCE.amount", id="the-source-qualifier-in-another-case"),
+    ],
+)
+def test_field_expression_accepts_an_unqualified_or_source_reference(sql: str) -> None:
+    # `source.column` is left alone deliberately: spec.md, Name Resolution
+    # grants it to a dataset-scoped metric and says nothing about a field.
+    assert _VALIDATE.validate_field_scoping(_orders_field(sql)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS"])
+def test_the_field_scope_check_reads_every_dialect(dialect: str) -> None:
+    # Name resolution is the model's rule, not a dialect's, and the reported
+    # case (apache/ossie#459) was a vendor dialect expression.
+    errors = _VALIDATE.validate_field_scoping(_orders_field("customers.id", dialect))
+
+    assert len(errors) == 1
+    assert f"({dialect})" in errors[0] and "'customers'" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "dialect"),
+    [
+        pytest.param("address.city", "DATABRICKS", id="a-databricks-struct-field"),
+        pytest.param("address.city", "BIGQUERY", id="a-bigquery-struct-field"),
+        pytest.param("payload.items[0].name", "BIGQUERY", id="a-bigquery-nested-field"),
+        pytest.param("address.city", "TRINO", id="a-trino-row-field"),
+        pytest.param("items.price", "CLICKHOUSE", id="a-clickhouse-nested-column"),
+        pytest.param("customer_name COLLATE public.case_insensitive", "POSTGRES", id="a-collation-schema"),
+        pytest.param("db.customers.id", "BIGQUERY", id="a-longer-vendor-path"),
+    ],
+)
+def test_a_vendor_dialect_qualifier_that_names_no_dataset_is_left_alone(sql: str, dialect: str) -> None:
+    # An opaque dialect (spec.md, Dialects) parses each of these the way it
+    # parses a dataset reference, so the dialect keeps them. The last one is
+    # read by its first part, 'db', which names no dataset.
+    assert _VALIDATE.validate_field_scoping(_orders_field(sql, dialect)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("sql", ["orders.amount", "ORDERS.amount", "customers.id"])
+def test_a_vendor_dialect_qualifier_that_names_a_dataset_is_reported(sql: str) -> None:
+    # _declared_key reads the YAML name as _sql_ident reads the parsed one, so
+    # a case-insensitive dialect still matches ORDERS against orders.
+    errors = _VALIDATE.validate_field_scoping(_orders_field(sql, "BIGQUERY"))
+
+    assert len(errors) == 1 and errors[0].startswith("[Scope]")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("address.city", id="a-struct-field"),
+        pytest.param("ghost.col", id="a-name-that-is-not-a-dataset"),
+        pytest.param("db.customers.id", id="a-longer-path"),
+    ],
+)
+def test_the_portable_dialect_reports_a_qualifier_whatever_it_names(sql: str) -> None:
+    # OSSIE_SQL_2026 is the dialect this specification defines, and its
+    # expression language has no struct or nested access to read these as.
+    assert len(_VALIDATE.validate_field_scoping(_orders_field(sql))) == 1
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_an_unqualified_field_reference_is_left_to_validate_field_shadowing() -> None:
+    # The unqualified half is a warning about which reading was meant; only the
+    # qualified half is this check's.
+    doc = _orders_with(
+        fields=[
+            {"name": "net", "expression": _ds_expr("amount - cost")},
+            {"name": "flag", "expression": _ds_expr("net")},
+        ]
+    )
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+    assert any("is the source column, not the field 'net'" in str(w) for w in _VALIDATE.validate_field_shadowing(doc))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_agg_in_a_portable_field_expression_is_reported_once() -> None:
+    # validate_agg_placement reports the call itself, so the names inside it
+    # are not reported again. It skips the other dialects, which are read here.
+    portable = _orders_field("AGG(customers.spend)")
+
+    assert _VALIDATE.validate_field_scoping(portable) == []
+    assert [error for error in _VALIDATE.validate_agg_placement(portable) if "calls AGG" in error]
+    assert len(_VALIDATE.validate_field_scoping(_orders_field("AGG(customers.spend)", "ANSI_SQL"))) == 1
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_check_leaves_metric_expressions_alone() -> None:
+    doc = _orders_with(
+        fields=[{"name": "amount", "expression": _ds_expr("amount")}],
+        metrics=[{"name": "total", "expression": _ds_expr("SUM(source.amount)")}],
+    )
+    doc["metrics"] = [{"name": "revenue", "expression": _ds_expr("AGG(orders.total)")}]
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_field_expression_that_does_not_parse_is_left_to_the_sql_check() -> None:
+    doc = _orders_field("customers.id +")
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+    assert any(error.startswith("[SQL]") for error in _VALIDATE.validate_sql(doc))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_superseded_dialect_entry_is_not_field_scope_checked() -> None:
+    # As for a metric: the authoritative top-level `sql` is checked, and the
+    # OSSIE_SQL_2026 dialect entry it supersedes is not.
+    expression = {
+        "sql": "amount",
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "customers.id"}],
+    }
+    doc = _orders_with(fields=[{"name": "flag", "expression": expression}])
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_validate_semantic_model_runs_the_field_scope_check() -> None:
+    errors = _VALIDATE.validate_semantic_model(_orders_field("customers.id"))
+
+    assert [error for error in errors if error.startswith("[Scope]") and "'customers'" in error]
+
+
 # Direct tests for iter_expressions(), which validate_sql and
 # validate_metric_scoping both walk.
 
