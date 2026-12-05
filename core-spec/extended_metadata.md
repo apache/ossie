@@ -21,7 +21,7 @@
 
 **Current Status:** Part 1 accepted; part 2 proposed
 
-**Tracking:** [#100](https://github.com/apache/ossie/issues/100), [#287](https://github.com/apache/ossie/pull/287) (part 1), [#PR_NUMBER](https://github.com/apache/ossie/pull/PR_NUMBER) (part 2)
+**Tracking:** [#100](https://github.com/apache/ossie/issues/100), [#287](https://github.com/apache/ossie/pull/287) (part 1), [#880](https://github.com/apache/ossie/pull/880) (part 2)
 
 ## Overview
 
@@ -39,7 +39,7 @@ This proposal adds optional properties that describe how fields and metrics are 
 | Part | Properties |
 |------|------------|
 | 1 ([#287](https://github.com/apache/ossie/pull/287)) | `display_name`; under `extended_metadata`: `group_labels`, `hidden`, `desired_direction`, `default_aggregation`, `default_time_granularity` |
-| 2 ([#PR_NUMBER](https://github.com/apache/ossie/pull/PR_NUMBER)) | Under `extended_metadata`: `display_format`, `semantic_type`, `measurement`, `default_sort`, `sort_by`, `glossary_references`; localization rules |
+| 2 ([#880](https://github.com/apache/ossie/pull/880)) | Under `extended_metadata`: `display_format`, `semantic_type`, `measurement`, `default_sort`, `sort_by`, `glossary_references`; localization rules |
 
 The split follows review ([jbonofre](https://github.com/apache/ossie/pull/287#pullrequestreview-5939775500), [christianeu-db](https://github.com/apache/ossie/pull/287#pullrequestreview-5669663399)).
 
