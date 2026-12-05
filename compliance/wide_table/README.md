@@ -47,10 +47,16 @@ Layout
 | `<case>.ost` | A case, as a script for the [`ost`](../../ost/docs/ost.md) test runner |
 
 Cases `a*` return rows. Cases `e*` raise an error. `e01` to `e19` follow the
-order of the table in Section 8, and `e20` and `e21` test that order. `e22` to
-`e25` use the `stores` data and follow the same order; `e24` and `e25` cover
-`E_AMBIGUOUS_PATH` (Section 8, row 17). `a22` and `e26` use the `retail` data
-and test a `OneToMany` relationship (Section 4).
+order of the table in Section 8, without `e10`, and `e20` and `e21` test that
+order. `e22` to `e25` use the `stores` data and follow the same order; `e24`
+and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 16). `a22` and `e26` use the
+`retail` data and test a `OneToMany` relationship (Section 4). `a09`, `a23`,
+and `a24` test the column names of the SQL result binding (Section 3.8.1):
+default names and aliases, and equal names within a branch and across
+branches. `a25`, `a26`, and `e27` to `e29` test the JSON result binding
+(Section 3.8.2): metrics of the same name, aliases and the model's spelling,
+equal names from aliases and from an entry listed twice, and an error of
+Section 8 before an error of the binding.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -63,7 +69,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `e01` to `e21`, `e26` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22` to `a26`, `e01` to `e09`, `e11` to `e21`, `e26` to `e29` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 
@@ -102,18 +108,18 @@ scripts of [`../query/`](../query/README.md) do, so `162.5` in `a08` is
 written `162.50`. A comment block describes the case: its title, the question
 that the query asks in English, the rule under test and why the result has its
 values, and the sections of the specification that define the result. For
-codes 13, 14, and 16, Section 8 also requires the error to identify the
+rows 12, 13, and 15, Section 8 also requires the error to identify the
 dimension or the filter, and a metric or the anchor that does not reach its
 dataset; the comment names them.
 
-The argument of `executeLower` is the query under test, in the JSON binding of
-Section 3.7. `executeLower` lowers the query to a Layer 2 query by Section 5,
-expands that query with the view expander of `ost`, and executes the
-expansion. Its expected output is one of:
+The argument of `executeLower` is the query under test, in the JSON query
+representation of Section 3.7. `executeLower` lowers the query to a Layer 2
+query by Section 5, expands that query with the view expander of `ost`, and
+executes the expansion. Its expected output is one of:
 
 - For a case that returns rows, the lowering, between `{_|` and `|_}`, and
-  the expected result: a table with a header of the output names of
-  Section 3.3 in query order, and a line for each row. The lowering is not
+  the expected result: a table with a header of the column names of the SQL
+  result binding (Section 3.8.1), and a line for each row. The lowering is not
   normative: Section 5 fixes the datasets, joins, filters, groupings, and
   metric evaluation of the lowering, not its SQL text, so another lowering can
   differ and still conform. Each component of a model-scoped metric is a
@@ -123,6 +129,12 @@ expansion. Its expected output is one of:
 - For a case that raises an error, `> error: `, the code from Section 8 that
   the engine MUST raise, and the message of the `ost` lowering. The case
   requires only the code.
+
+Cases `a25`, `a26`, and `e27` to `e29` call `executeJson` instead. It runs
+the query as `executeLower` does, and writes the result in the JSON result
+binding (Section 3.8.2), with the rows sorted, or raises an error. `e27` and
+`e28` expect `E_NAME_COLLISION`, an error of the binding rather than of
+Section 8; `e29` expects the error of Section 8 that comes before it.
 
 A case that `ost` cannot run yet is preceded by `skip`, with the URL of the
 issue that tracks the gap. `ost` does not run it, and keeps its expected
@@ -145,8 +157,13 @@ not compared, so `350.00` from an implementation matches `350`. `ost` itself
 is stricter: it compares the text of each cell, so a script that expects
 `350.00` in `a05` fails.
 
+- The header asserts the SQL result binding (Section 3.8.1). The number and
+  order of the columns, and the rows, assert Section 3.6. An implementation
+  with another result binding compares the columns by position only.
+- In `a25` and `a26`, `columns` and the keys of each row assert the JSON
+  result binding (Section 3.8.2). Rows are compared as above, in any order.
 - A number is an exact numeric, unless its column is a metric that returns an
   approximate numeric. Among these cases only `revenue_per_customer` is one
-  (`162.50` in `a08_model_metric_components`), because its expression casts the
+  (`162.50` in `a08_model_metric_components`, and in `a09_aliases`), because its expression casts the
   numerator to DOUBLE.
 - An empty cell is SQL NULL. An empty string is written `""`.
