@@ -1631,9 +1631,10 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     INTERVAL or BigQuery DATE_ADD(..., INTERVAL ...) dialect entry still
     passes. getattr skips names a given sqlglot version does not ship.
 
-    A ranking or offset function without an OVER clause is rejected too. The
-    grammar reads it as an ordinary function call, since it does not know
-    function names, so the rule is not in the parser fixture.
+    A ranking or offset function without an OVER clause is rejected too, and so
+    is a call to METRIC, which expression_language.md reserves for metric
+    definition. The grammar reads either as an ordinary function call, since it
+    does not know function names, so neither rule is in the parser fixture.
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
@@ -1704,6 +1705,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
+        # expression_language.md, Metric Definition: METRIC marks an aggregate
+        # expression as a measure, which a metrics entry already does, so an
+        # expression has nothing to say with it and must not call it. The name
+        # is reserved in every capitalization; _function_name upper-cases it.
+        if name == "METRIC":
+            return (
+                f"[SQL] {context}: METRIC is reserved for metric definition and cannot be called. "
+                f"A metrics entry already marks its expression as a measure, so a metric is "
+                f"written as SUM(amount), not METRIC(SUM(amount))"
+            )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
     return None
@@ -2382,6 +2393,108 @@ def validate_metric_scoping(data: dict) -> list[str]:
     return errors
 
 
+def validate_field_scoping(data: dict) -> list[str]:
+    """Reject a qualified reference in a field expression.
+
+    A field expression names a column of its own dataset's `source`, by
+    single-part (unqualified) name (spec.md, Name Resolution), and this version
+    does not support "a field expression that refers to another field, in the
+    same or another dataset" (spec.md, Unsupported). A qualifier names
+    something a field expression cannot read: another dataset, the declaring
+    dataset, or nothing the document declares at all. In OSSIE_SQL_2026, whose
+    expression language this specification defines, every qualifier is an
+    error, whatever it names, and the message names it as written.
+
+    Every other dialect is a language "Ossie treats as opaque and
+    implementations MAY ignore" (spec.md, Dialects), where the same parse is
+    also how a struct, row or nested column, a collation's schema and a
+    subquery alias read. Only a qualifier that names a declared dataset is
+    reported there, which is the reference the rule is about and the shape
+    reported in #459; a name the document does not declare as a dataset is
+    left to the dialect. The qualifier read is the reference's first part, so
+    a longer vendor path stays with the dialect too.
+
+    `source.column` is the one qualifier left alone in every dialect. The Name
+    Resolution table grants it to a dataset-scoped metric and says nothing
+    about a field, so a field keeps reading it as it does today; a rule for it
+    belongs with the sentence that defines it, not here.
+
+    This is the field half of validate_metric_scoping, which reports the same
+    shape on the metric side and leaves the qualified half of a field
+    expression to this check, as validate_field_shadowing leaves it the
+    unqualified half. A reference is read exactly as that check reads one.
+
+    Checking the expression needs sqlglot; dialects it cannot parse are skipped
+    rather than reported.
+    """
+    if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
+        return []
+
+    model_name = data.get("name", "<unnamed>")
+    dataset_names = [
+        dataset["name"]
+        for dataset in as_list(data.get("datasets"))
+        if isinstance(dataset, dict) and isinstance(dataset.get("name"), str)
+    ]
+    declared_for: dict[str, frozenset[str]] = {}
+
+    def declared_datasets(dialect: str) -> frozenset[str]:
+        """Return the dataset names as SQL identifiers in this dialect compare them."""
+        if dialect not in declared_for:
+            declared_for[dialect] = frozenset(_declared_key(name, dialect) for name in dataset_names)
+        return declared_for[dialect]
+
+    errors = []
+    for expression in iter_expressions(data):
+        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
+        # top-level `sql` it defers to is scope-checked in its place.
+        if expression.kind != "field" or not expression.text or expression.superseded_by is not None:
+            continue
+        context = expression.context(model_name)
+        tree, _ = _parse_sql_expression(expression.text, expression.dialect, context)
+        if tree is None:
+            continue
+
+        # validate_agg_placement reports an OSSIE_SQL_2026 field expression that
+        # calls AGG at all, so the names inside the call are not reported again.
+        # It leaves the other dialects alone, where those names are read here.
+        inside_agg = set()
+        if expression.dialect == PORTABLE_DIALECT:
+            for call in tree.find_all(exp.Agg):
+                inside_agg.update(id(c) for c in call.find_all(exp.Column))
+        source_key = SOURCE_QUALIFIER if _uses_ossie_quoting(expression.dialect) else SOURCE_QUALIFIER.casefold()
+        qualifiers = set()
+        # iter_columns skips every `*`; a qualified one, `customers.*`, still
+        # names a dataset or the source and is checked like any other
+        # qualified reference.
+        qualified_stars = (col for col in tree.find_all(exp.Column) if isinstance(col.this, exp.Star) and col.table)
+        for col in (*iter_columns(tree, expression.dialect), *qualified_stars):
+            if id(col) in inside_agg or not col.table:
+                continue
+            idents = _column_idents(col)
+            first = _sql_ident(idents[0], expression.dialect) if idents else ""
+            written_first = _ident_written(idents[0]) if idents else (col.table or "")
+            if first == source_key and not col.db:
+                continue
+            # An opaque dialect parses a struct, row or nested column and a
+            # collation's schema the same way, so only a qualifier that names a
+            # declared dataset is read as a reference to one there.
+            if expression.dialect != PORTABLE_DIALECT and first not in declared_datasets(expression.dialect):
+                continue
+            if written_first:
+                qualifiers.add(written_first)
+        if qualifiers:
+            names = ", ".join(repr(q) for q in sorted(qualifiers))
+            errors.append(
+                f"[Scope] {context} uses qualified reference(s) {names}. A field expression "
+                f"references a column of its own dataset's source by single-part (unqualified) "
+                f"name; this version does not support a field expression that refers to another "
+                f"field, in the same or another dataset."
+            )
+
+    return errors
+
+
 def source_agg_problem(call, field_names: frozenset[str]) -> str | None:
     """Return why a dataset-scoped metric's AGG call is not AGG(source.measure).
 
@@ -2635,6 +2748,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_metric_references(data))
     errors.extend(validate_field_shadowing(data))
     errors.extend(validate_metric_scoping(data))
+    errors.extend(validate_field_scoping(data))
     errors.extend(validate_agg_placement(data))
     errors.extend(validate_field_aggregates(data))
     errors.extend(validate_sql(data))
