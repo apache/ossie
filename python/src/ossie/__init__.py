@@ -17,11 +17,6 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-try:
-    __version__ = version("apache-ossie")
-except PackageNotFoundError:
-    __version__ = "unknown"
-
 from ossie.models import (
     OssieAIContext,
     OssieAIContextObject,
@@ -30,6 +25,8 @@ from ossie.models import (
     OssieConceptMapping,
     OssieConceptType,
     OssieDataset,
+    OssieDatasetDocument,
+    OssieDatasetReference,
     OssieDataType,
     OssieDefaultAggregation,
     OssieDesiredDirection,
@@ -53,10 +50,16 @@ from ossie.models import (
     OssieRelationship,
     OssieRole,
     OssieSemanticModel,
+    OssieSplitSemanticModel,
     OssieTimeGranularity,
     OssieVendor,
     OssieVersion,
 )
+
+try:
+    __version__ = version("apache-ossie")
+except PackageNotFoundError:
+    __version__ = "unknown"
 
 __all__ = [
     "OssieAIContext",
@@ -67,6 +70,8 @@ __all__ = [
     "OssieConceptType",
     "OssieNonportableExtension",
     "OssieDataset",
+    "OssieDatasetDocument",
+    "OssieDatasetReference",
     "OssieDataType",
     "OssieDefaultAggregation",
     "OssieDesiredDirection",
@@ -89,6 +94,7 @@ __all__ = [
     "OssieRelationship",
     "OssieRole",
     "OssieSemanticModel",
+    "OssieSplitSemanticModel",
     "OssieTimeGranularity",
     "OssieVendor",
     "OssieVersion",
