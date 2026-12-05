@@ -44,6 +44,7 @@ from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
+from ossie_ost.function_mappings import OSSIE_FUNCTIONS
 
 # The dialects whose expressions the expander can read, in order of
 # preference.
@@ -258,9 +259,21 @@ def _is_cte(table: exp.Table) -> bool:
     return table.name.lower() in _ctes_in_scope(table)
 
 
+class OssieSql(Sql):
+    """SQL dialect with OSSIE_SQL_2026 function mappings."""
+
+    class Parser(Sql.Parser):
+        """Parse OSSIE_SQL_2026 functions into SQLGlot expressions."""
+
+        FUNCTIONS = {
+            **Sql.Parser.FUNCTIONS,
+            **OSSIE_FUNCTIONS,
+        }
+
+
 def _parse(sql: str) -> exp.Expression:
     try:
-        return sqlglot.parse_one(sql, read=Sql)
+        return sqlglot.parse_one(sql, read=OssieSql)
     except sqlglot.errors.ParseError as e:
         raise ValueError(str(e).splitlines()[0]) from None
 
