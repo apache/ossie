@@ -351,7 +351,18 @@ Supported date parts for `EXTRACT` and `DATE_PART`:
 
 - `YEAR`, `QUARTER`, `MONTH`, `WEEK`, `DAY`  
 - `DAYOFWEEK`, `DAYOFYEAR`  
-- `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND`
+- `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND`, `MICROSECOND`, `NANOSECOND`
+
+A date part returns one field of the value as written in ISO 8601 form
+(`YYYY-MM-DD HH:MI:SS.fffffffff`), as `EXTRACT` does in the SQL standard. `YEAR`, `MONTH`,
+`DAY`, `HOUR` and `MINUTE` are whole numbers; each but `YEAR` counts within the next field up,
+with the ranges given under [Date/Time Extraction](#datetime-extraction-required). `SECOND`
+includes the fraction, as in the SQL standard: an exact number whose scale is at least the
+value's fractional-seconds precision. The sub-second parts are the fraction of `SECOND`
+truncated to that unit, each counting within the second: `MILLISECOND` is from 0 to 999,
+`MICROSECOND` from 0 to 999999 and `NANOSECOND` from 0 to 999999999. A digit finer than the
+value's precision is zero. `QUARTER`, `WEEK`, `DAYOFWEEK` and `DAYOFYEAR` are derived from the
+date rather than fields of it.
 
 ### Date Truncation (REQUIRED)
 
