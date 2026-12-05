@@ -3645,10 +3645,56 @@ def test_the_field_scope_error_names_the_field_and_its_qualifiers_once() -> None
 
     assert _VALIDATE.validate_field_scoping(doc) == [
         "[Scope] Field 'orders.flag' in model 'm' (OSSIE_SQL_2026) uses qualified reference(s) "
-        "'a', 'b'. A field expression references a column of its own dataset's source by "
-        "single-part (unqualified) name; this version does not support a field expression that "
-        "refers to another field, in the same or another dataset."
+        "'a', 'b'. A field expression refers only to columns of its own dataset's source, by "
+        "unqualified name, and this version does not support one that refers to a field "
+        "(spec.md, Name Resolution)."
     ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "dialect", "kept", "dropped"),
+    [
+        pytest.param("A.x + a.y", "OSSIE_SQL_2026", "'A'", "'a'", id="portable-regular-identifiers"),
+        pytest.param("Customers.id || CUSTOMERS.name", "SNOWFLAKE", "'Customers'", "'CUSTOMERS'", id="case-insensitive-dialect"),
+    ],
+)
+def test_the_field_scope_message_names_one_qualifier_once_whatever_its_spelling(
+    sql: str, dialect: str, kept: str, dropped: str
+) -> None:
+    # The qualifiers compare equal in the dialect, so the message names one,
+    # in the spelling met first, rather than listing each spelling.
+    errors = _VALIDATE.validate_field_scoping(_orders_field(sql, dialect))
+
+    assert len(errors) == 1
+    assert kept in errors[0] and dropped not in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_message_keeps_two_qualifiers_the_portable_dialect_tells_apart() -> None:
+    # In OSSIE_SQL_2026 a quoted identifier is compared as written and a
+    # regular one upper-cased, so "a" and a are two names.
+    errors = _VALIDATE.validate_field_scoping(_orders_field('"a".x + a.y'))
+
+    assert len(errors) == 1
+    assert """reference(s) '"a"', 'a'.""" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_message_shows_a_quoted_qualifier_in_its_dialect() -> None:
+    errors = _VALIDATE.validate_field_scoping(_orders_field("`customers`.id", "BIGQUERY"))
+
+    assert len(errors) == 1
+    assert "reference(s) '`customers`' name a declared dataset" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_message_does_not_claim_a_field_the_qualifier_does_not_name() -> None:
+    # `ghost` names neither a dataset nor a field.
+    errors = _VALIDATE.validate_field_scoping(_orders_field("ghost.col"))
+
+    assert len(errors) == 1
+    assert "another field" not in errors[0]
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -3681,6 +3727,7 @@ def test_the_field_scope_check_reads_every_dialect(dialect: str) -> None:
 
     assert len(errors) == 1
     assert f"({dialect})" in errors[0] and "'customers'" in errors[0]
+    assert isinstance(errors[0], _VALIDATE.ValidationWarning)
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -3705,12 +3752,31 @@ def test_a_vendor_dialect_qualifier_that_names_no_dataset_is_left_alone(sql: str
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize("sql", ["orders.amount", "ORDERS.amount", "customers.id"])
-def test_a_vendor_dialect_qualifier_that_names_a_dataset_is_reported(sql: str) -> None:
+def test_a_vendor_dialect_qualifier_that_names_a_dataset_is_a_warning(sql: str) -> None:
     # _declared_key reads the YAML name as _sql_ident reads the parsed one, so
-    # a case-insensitive dialect still matches ORDERS against orders.
+    # a case-insensitive dialect still matches ORDERS against orders. A warning,
+    # not an error: in an opaque dialect a struct column can share the name.
     errors = _VALIDATE.validate_field_scoping(_orders_field(sql, "BIGQUERY"))
 
-    assert len(errors) == 1 and errors[0].startswith("[Scope]")
+    assert len(errors) == 1 and errors[0].startswith("[Scope] Warning:")
+    assert isinstance(errors[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_struct_column_named_like_a_dataset_does_not_fail_the_document() -> None:
+    # `customers` here is a STRUCT column of orders' source; the parse cannot
+    # tell it from the dataset of that name, so it is only a warning.
+    doc = _orders_with(
+        fields=[
+            {"name": "amount", "expression": _ds_expr("amount")},
+            {"name": "customer_name", "expression": _ds_expr("customers.name", "BIGQUERY")},
+        ]
+    )
+
+    scope = [error for error in _VALIDATE.validate_semantic_model(doc) if error.startswith("[Scope]")]
+
+    assert len(scope) == 1
+    assert all(isinstance(error, _VALIDATE.ValidationWarning) for error in scope)
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
