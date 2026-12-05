@@ -637,6 +637,12 @@ The relation of an Ossie dataset that has dataset-scoped metrics is a measure re
 | `desired_direction` | metric | string (enum) |
 | `default_aggregation` | field | string (enum) |
 | `default_time_granularity` | field | string (enum) |
+| `display_format` | field, metric | string |
+| `semantic_type` | field, metric | string |
+| `measurement` | field, metric | object |
+| `default_sort` | field, metric | object |
+| `sort_by` | field | string or array |
+| `glossary_references` | field, metric | array of objects |
 
 A property on the wrong kind of object, such as `desired_direction` on a field, is a schema error.
 
@@ -682,6 +688,174 @@ The time bucket a consumer should suggest for a time dimension (see [Dimension O
 
 Omitting the property means no preference. A consumer that does not support `auto` uses its own default.
 
+### Display format
+
+`display_format` is a number or date format pattern in the grammar of SpreadsheetML number formats ([ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/) Part 1, `numFmt`). Consumers SHOULD support the core subset:
+
+| Element | Meaning |
+|---------|---------|
+| `0`, `#`, `?` | Digit placeholders: `0` always shows a digit, `#` only significant digits, `?` pads with a space |
+| `.` and `,` | Decimal and grouping separators. A trailing `,` after the digits scales by 1,000 (`#,##0,` shows `12,345,678` as `12,346`) |
+| `%` | Multiplies by 100 and shows a percent sign (`0.0%` shows `0.123` as `12.3%`) |
+| `E+`, `E-` | Scientific notation |
+| `;` | Section separator: `positive;negative;zero` |
+| `"text"`, `\c` | Literal text, quoted, or one escaped character |
+| `yyyy`, `yy`, `mm`, `m`, `dd`, `d`, `hh`, `h`, `ss`, `AM/PM` | Date and time parts. `m` and `mm` are minutes next to `h` or `s`, and months otherwise. `hh` is a 24-hour clock unless `AM/PM` is present |
+
+Outside the core subset: bracketed codes (colors such as `[Red]`, conditions such as `[>=100]`, locale and currency tags such as `[$€-x]`, elapsed time such as `[h]`), and padding and fill (`_`, `*`).
+
+- **Locale-invariant.** `.` and `,` mean the decimal and grouping separators, not those characters. Consumers render them in the viewer's locale: `#,##0.00` displays as `1,234.56` for `en-AU` and `1 234,56` for `sv-SE`. A separator meant literally is quoted or escaped.
+- **Currency symbols.** A symbol written into the pattern, such as the `$` in `$#,##0.00`, is literal and renders the same in every locale. For a currency value, record the currency in `measurement.unit` and leave the symbol out of the pattern.
+- **Unsupported patterns.** A consumer that cannot render a pattern SHOULD use its own default formatting for the value and MUST NOT rewrite the pattern. A converter whose source format has no core equivalent SHOULD omit `display_format` and keep the source format under `nonportable_extensions`.
+
+| Pattern | Output (`en-US`) |
+|---------|------------------|
+| `#,##0.00` | `1,234.56` |
+| `#,##0.00;(#,##0.00)` | `1,234.56` or `(1,234.56)` |
+| `0.0%` | `0.123` → `12.3%` |
+| `#,##0,"K"` | `12,345` → `12K` |
+| `0.00E+00` | `1.23E+04` |
+| `yyyy-mm-dd` | `2024-01-15` |
+
+**Differences from ICU/LDML patterns:**
+
+| Meaning | `display_format` | ICU/LDML |
+|---------|------------------|----------|
+| Month, two digits | `mm` (not next to `h` or `s`) | `MM` |
+| Minutes, two digits | `mm` next to `h` or `s` | `mm` |
+| Hour, 24-hour clock | `hh` without `AM/PM` | `HH` |
+| Hour, 12-hour clock | `hh` with `AM/PM` | `hh` |
+| AM/PM marker | `AM/PM` | `a` |
+| Literal text | `"text"` or `\c` | `'text'` |
+
+Number placeholders (`0`, `#`, `.`, `,`, `%`, `E+`) have the same meaning in both.
+
+### Semantic type
+
+A classification of the value: a well-known token, or an absolute URI into an external type system.
+
+| Token | Values |
+|-------|--------|
+| `categorical` | Unordered categories, such as a status |
+| `ordinal` | Ordered categories, such as Low, Medium, High |
+| `quantitative` | Numeric quantities |
+| `monetary` | Amounts of money |
+| `temporal` | Dates or times |
+| `geographic` | Locations, such as a country or a latitude |
+| `identifier` | Identifiers and codes |
+
+A URI MUST include a scheme (`https:`, `urn:`), so a misspelled token, such as `monetory`, is a schema error rather than a URI. Use a URI where the token is too broad: `geographic` does not say whether `CA` is a country or a subdivision.
+
+```yaml
+semantic_type: https://schema.org/Country
+```
+
+When `semantic_type` is `monetary` and `measurement` is set, `measurement.quantity_kind` SHOULD be `currency`. Validation warns on a conflict.
+
+A converter whose source has a finer category with no portable URI SHOULD write the closest token and keep the source category under `nonportable_extensions`.
+
+### Measurement
+
+What a numeric value represents. At least one property is required.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `quantity_kind` | string | Kind of quantity (see below) |
+| `unit` | string or object | Unit of the value. A fixed unit: for currency, an [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html) code (`USD`); otherwise a [UCUM](https://ucum.org/) code (`m`, `kg`, `h`, `%`, `1`). Or `{field: name}`, a field holding each row's unit |
+| `unit_system` | string (enum) | `si`, `imperial`, `custom` |
+
+**Scale.** The scale of a value comes from `unit` alone; `quantity_kind` does not imply one. `unit: "1"` is a plain number, so a rate stored as a fraction (`1.07` for 107%) uses `"1"`. `unit: "%"` means the value is in hundredths (`107`). With no `unit`, the scale is unspecified. The `display_format` `0.0%` multiplies by 100, so it pairs with `unit: "1"`.
+
+**Recommended `quantity_kind` values.** `quantity_kind` is free text; producers SHOULD use these values where they apply.
+
+| `quantity_kind` | Typical `unit` | Example |
+|-----------------|----------------|---------|
+| `currency` | ISO 4217 code | revenue |
+| `duration` | `ms`, `s`, `min`, `h`, `d`, `mo` | time to close |
+| `length`, `weight`, `temperature`, `angle` | UCUM | distance, latitude |
+| `percentage` | `1` (fraction) or `%` (hundredths) | churn rate |
+| `ratio` | `1` | LTV to CAC |
+| `count` | `1` | customers |
+| `score` | `1` | NPS |
+
+**Currency.** When `quantity_kind` is `currency`:
+
+- `unit` is an ISO 4217 code. Consumers compare codes case-insensitively; authors SHOULD write them in uppercase. Other units are case-sensitive, as in UCUM.
+- Consumers SHOULD derive the currency symbol and its placement from `unit` and the viewer's locale ([Unicode CLDR](https://unicode.org/reports/tr35/tr35-numbers.html#Currencies)).
+- With no `unit`, the currency is unspecified. A consumer MUST NOT infer it from a symbol in `display_format` or from the viewer's locale.
+
+**Per-row unit.** `unit: {field: name}` reads each row's unit from a field, for a column holding amounts in several currencies. On a field or a dataset-scoped metric, `name` is a field of the same dataset; on a model-scoped metric, it is `dataset.field`. The field MUST exist. An aggregate over values with a per-row unit has a single unit only where the unit field is constant: the query groups by it or filters to one value. Otherwise the unit of the result is unspecified, and a consumer MUST NOT present it as one unit. Ossie does not convert units.
+
+```yaml
+- name: amount
+  expression:
+    sql: amount
+  extended_metadata:
+    semantic_type: monetary
+    measurement:
+      quantity_kind: currency
+      unit:
+        field: currency_code
+```
+
+### Default sort
+
+The ordering to use when results are sorted by the field or metric and the user has not specified one.
+
+| Property | Values |
+|----------|--------|
+| `direction` | `asc`, `desc` |
+| `nulls` | `first`, `last` |
+
+On a field with `sort_by`, they apply to the order `sort_by` defines: `desc` reverses it.
+
+### Sort by
+
+On a field only: the order of its values, when it is not their natural order. Either:
+
+- **A field name.** Another field of the same dataset whose values order this one's, such as `month_name` by `month_number`. The name MUST resolve to a field of the same dataset, MUST NOT name the owning field, and `sort_by` references MUST NOT form a cycle. Each value of the owning field MUST correspond to one value of the sort field; validation does not check this, and if it does not hold the order is undefined.
+- **A list of values,** in order, for an order no field encodes: `[small, medium, large]`. Values not listed sort after the listed ones, in their natural ascending order. A value MUST NOT be listed twice.
+
+`sort_by` is a name or a list, not an expression.
+
+```yaml
+- name: month_name
+  expression:
+    sql: month_name
+  extended_metadata:
+    sort_by: month_number
+- name: size
+  expression:
+    sql: size
+  extended_metadata:
+    sort_by: [small, medium, large]
+```
+
+### Glossary references
+
+Links to concepts in external glossaries, ontologies or standards.
+
+| Property | Type | Required | Description |
+|----------|------|----------|-------------|
+| `target` | string (URI) | Yes | URI of the concept |
+| `predicate` | string | No | Relationship to the concept. Defaults to `exactMatch` |
+| `provenance` | string | No | Origin of the reference, such as `manual` or a tool name |
+
+The baseline predicates are the [SKOS](https://www.w3.org/TR/skos-reference/#mapping) mapping properties: `exactMatch`, `closeMatch`, `broadMatch`, `narrowMatch` and `relatedMatch`. The vocabulary is open; other predicates, such as `DISTINCT_FROM`, are valid.
+
+```yaml
+glossary_references:
+  - target: https://schema.org/MonetaryAmount
+    predicate: exactMatch
+    provenance: manual
+```
+
+### Localization
+
+The string properties of a field or metric (`display_name`, `description`, `ai_context`, `group_labels`) are in the language the model is written in. This version does not define localized variants.
+
+Rendering a value for a locale changes how it is written, not what it is. A consumer MUST NOT present a value in a currency other than its `measurement.unit`, for example `USD` amounts with a `€` symbol.
+
 ### Example
 
 ```yaml
@@ -694,6 +868,7 @@ datasets:
           sql: customer_id
         display_name: Customer ID
         extended_metadata:
+          semantic_type: identifier
           default_aggregation: none
       - name: order_date
         expression:
@@ -704,6 +879,29 @@ datasets:
         display_name: Order Date
         extended_metadata:
           default_time_granularity: auto
+          display_format: yyyy-mm-dd
+      - name: order_month_name
+        expression:
+          sql: order_month_name
+        display_name: Month
+        extended_metadata:
+          sort_by: order_month_number
+      - name: order_month_number
+        expression:
+          sql: order_month_number
+        extended_metadata:
+          hidden: true
+      - name: size
+        expression:
+          sql: size
+        extended_metadata:
+          semantic_type: ordinal
+          sort_by: [small, medium, large]
+      - name: currency_code
+        expression:
+          sql: currency_code
+        extended_metadata:
+          semantic_type: https://schema.org/currency
       - name: amount
         expression:
           sql: amount
@@ -711,6 +909,12 @@ datasets:
         extended_metadata:
           default_aggregation: sum
           group_labels: [Revenue, Financial Metrics]
+          semantic_type: monetary
+          measurement:
+            quantity_kind: currency
+            unit:
+              field: currency_code
+          display_format: "#,##0.00"
       - name: refund_amount
         expression:
           sql: refund_amount
@@ -724,6 +928,22 @@ datasets:
         extended_metadata:
           desired_direction: lower_is_better
           group_labels: [Revenue]
+          default_sort:
+            direction: desc
+      - name: refund_rate
+        expression:
+          sql: SUM(refund_amount) / SUM(amount)
+        display_name: Refund Rate
+        extended_metadata:
+          desired_direction: lower_is_better
+          measurement:
+            quantity_kind: percentage
+            unit: "1"
+          display_format: 0.0%
+          glossary_references:
+            - target: https://schema.org/Rate
+              predicate: closeMatch
+              provenance: manual
 ```
 
 ---
@@ -1068,6 +1288,7 @@ including rationale and migration impact for consumers, see the
   - Dataset-scoped metric expressions may evaluate a measure of the dataset's `source` with `AGG(source.measure)` when the `source` is a measure relation. A field expression must not refer to a measure column. See [Metric Scoping](#metric-scoping).
   - Relationships may declare `cardinality`: `ManyToOne` (the default), `OneToMany`, or `OneToOne`. Consumers that assume that `from` is the many side must read it. See [Cardinality](#cardinality).
   - Fields and metrics may carry `display_name` and an `extended_metadata` object: `group_labels` and `hidden`, plus `desired_direction` on metrics and `default_aggregation` and `default_time_granularity` on fields. Neither changes query results. See [Extended Metadata](#extended-metadata).
+  - `extended_metadata` adds `display_format`, `semantic_type`, `measurement`, `default_sort` and `glossary_references` on fields and metrics, and `sort_by` on fields. See [Extended Metadata](#extended-metadata).
 - **0.1.1** (2025-12-11): Initial release
   - Core semantic model structure
   - Support for datasets, relationships, fields, and metrics

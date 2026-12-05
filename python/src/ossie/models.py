@@ -32,6 +32,9 @@ from pydantic import (
     SerializationInfo,
     SerializerFunctionWrapHandler,
     StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
     TypeAdapter,
     model_serializer,
     model_validator,
@@ -366,6 +369,114 @@ class OssieDimension(BaseModel):
     is_time: StrictBool | None = None
 
 
+class OssieSemanticTypeToken(str, Enum):  # noqa: UP042
+    """Well-known semantic type tokens."""
+
+    CATEGORICAL = "categorical"
+    QUANTITATIVE = "quantitative"
+    MONETARY = "monetary"
+    TEMPORAL = "temporal"
+    GEOGRAPHIC = "geographic"
+    ORDINAL = "ordinal"
+    IDENTIFIER = "identifier"
+
+
+# The URI form requires a scheme, which keeps it disjoint from the token form:
+# a misspelled token such as "monetory" matches neither and is rejected.
+OssieSemanticType = OssieSemanticTypeToken | Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9+.-]*:")]
+
+
+class OssieUnitSystem(str, Enum):  # noqa: UP042
+    """Unit system."""
+
+    SI = "si"
+    IMPERIAL = "imperial"
+    CUSTOM = "custom"
+
+
+class OssieSortDirection(str, Enum):  # noqa: UP042
+    """Sort direction."""
+
+    ASC = "asc"
+    DESC = "desc"
+
+
+class OssieNullsOrder(str, Enum):  # noqa: UP042
+    """Position of nulls in a sort."""
+
+    FIRST = "first"
+    LAST = "last"
+
+
+class OssieUnitReference(BaseModel):
+    """A unit read per row from a field."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    field: str = Field(min_length=1)
+
+
+class OssieMeasurement(BaseModel):
+    """What a numeric value represents. The scale comes from ``unit`` alone."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    quantity_kind: str | None = Field(default=None, min_length=1)
+    unit: Annotated[str, Field(min_length=1)] | OssieUnitReference | None = None
+    unit_system: OssieUnitSystem | None = None
+
+    @model_validator(mode="after")
+    def _has_a_property(self) -> OssieMeasurement:
+        # Mirrors the schema's minProperties: 1.
+        if self.quantity_kind is None and self.unit is None and self.unit_system is None:
+            raise ValueError("measurement must set at least one of quantity_kind, unit, unit_system")
+        return self
+
+
+class OssieDefaultSort(BaseModel):
+    """Ordering to use when results are sorted by a field or metric."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    direction: OssieSortDirection | None = None
+    nulls: OssieNullsOrder | None = None
+
+    @model_validator(mode="after")
+    def _has_a_property(self) -> OssieDefaultSort:
+        # Mirrors the schema's minProperties: 1.
+        if self.direction is None and self.nulls is None:
+            raise ValueError("default_sort must set direction or nulls")
+        return self
+
+
+def _distinct_values(values: list[str | int | float]) -> list[str | int | float]:
+    """Mirror the schema's uniqueItems on a sort_by value list."""
+    seen: list[str | int | float] = []
+    for value in values:
+        if value in seen:
+            raise ValueError(f"repeats {value!r}")
+        seen.append(value)
+    return values
+
+
+# A field name, or the values in order. Strict types keep 1 and "1" apart, as the schema does.
+OssieSortBy = (
+    Annotated[str, Field(min_length=1)]
+    | Annotated[list[StrictStr | StrictInt | StrictFloat], Field(min_length=1), AfterValidator(_distinct_values)]
+)
+
+
+class OssieGlossaryReference(BaseModel):
+    """Link to a concept in an external glossary, ontology or standard."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    target: str = Field(min_length=1)
+    # Open vocabulary; the SKOS mapping properties are the baseline.
+    predicate: str | None = Field(default=None, min_length=1)
+    provenance: str | None = Field(default=None, min_length=1)
+
+
 class OssieFieldExtendedMetadata(BaseModel):
     """Field metadata that does not change query results."""
 
@@ -376,6 +487,12 @@ class OssieFieldExtendedMetadata(BaseModel):
     # StrictBool for the reason given on OssieDimension.is_time.
     hidden: StrictBool | None = None
     group_labels: list[str] | None = None
+    display_format: str | None = Field(default=None, min_length=1)
+    semantic_type: OssieSemanticType | None = None
+    measurement: OssieMeasurement | None = None
+    default_sort: OssieDefaultSort | None = None
+    sort_by: OssieSortBy | None = None
+    glossary_references: list[OssieGlossaryReference] | None = None
 
 
 class OssieMetricExtendedMetadata(BaseModel):
@@ -386,6 +503,11 @@ class OssieMetricExtendedMetadata(BaseModel):
     desired_direction: OssieDesiredDirection | None = None
     hidden: StrictBool | None = None
     group_labels: list[str] | None = None
+    display_format: str | None = Field(default=None, min_length=1)
+    semantic_type: OssieSemanticType | None = None
+    measurement: OssieMeasurement | None = None
+    default_sort: OssieDefaultSort | None = None
+    glossary_references: list[OssieGlossaryReference] | None = None
 
 
 class OssieField(BaseModel):

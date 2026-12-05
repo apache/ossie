@@ -164,6 +164,153 @@
       "enum": ["day", "week", "month", "quarter", "year", "auto"],
       "description": "Time bucket to suggest for a time dimension. `auto`: the consumer chooses from the query's time range. Omitted: no preference."
     },
+    "SemanticType": {
+      "description": "Classification of a field or metric value: a well-known token, or an absolute URI into an external type system. The URI form requires a scheme, so a misspelled token is rejected rather than accepted as a URI.",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "categorical",
+            "quantitative",
+            "monetary",
+            "temporal",
+            "geographic",
+            "ordinal",
+            "identifier"
+          ],
+          "description": "Well-known semantic type"
+        },
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+          "description": "Absolute URI with a scheme, e.g. https://schema.org/Country"
+        }
+      ]
+    },
+    "UnitSystem": {
+      "type": "string",
+      "enum": [
+        "si",
+        "imperial",
+        "custom"
+      ],
+      "description": "Unit system"
+    },
+    "UnitReference": {
+      "type": "object",
+      "description": "A unit read per row from a field. See core-spec/spec.md#measurement.",
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Field holding each row's unit. On a field or a dataset-scoped metric, a field of the same dataset; on a model-scoped metric, dataset.field."
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "additionalProperties": false
+    },
+    "Measurement": {
+      "type": "object",
+      "description": "What a numeric value represents. See core-spec/spec.md#measurement.",
+      "properties": {
+        "quantity_kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Kind of quantity, e.g. currency, duration, percentage, ratio, count. Does not imply a scale."
+        },
+        "unit": {
+          "description": "Unit of the value, which sets its scale. A fixed unit (an ISO 4217 code for currency, otherwise UCUM), or a field that holds each row's unit.",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/$defs/UnitReference"
+            }
+          ]
+        },
+        "unit_system": {
+          "$ref": "#/$defs/UnitSystem"
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "DefaultSort": {
+      "type": "object",
+      "description": "Ordering to use when results are sorted by this field or metric and the user has not specified one",
+      "properties": {
+        "direction": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "description": "Sort direction"
+        },
+        "nulls": {
+          "type": "string",
+          "enum": [
+            "first",
+            "last"
+          ],
+          "description": "Position of nulls"
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "SortBy": {
+      "description": "Order of a field's values when it is not their natural order: the name of another field of the same dataset, or the values in order. See core-spec/spec.md#sort-by.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of a field of the same dataset whose values order this one's"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "The values in order. Values not listed sort after the listed ones."
+        }
+      ]
+    },
+    "GlossaryReference": {
+      "type": "object",
+      "description": "Link to a concept in an external glossary, ontology or standard",
+      "properties": {
+        "target": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1,
+          "description": "URI of the concept"
+        },
+        "predicate": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relationship to the concept. Baseline: the SKOS mapping properties exactMatch (the default), closeMatch, broadMatch, narrowMatch, relatedMatch. Open vocabulary."
+        },
+        "provenance": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Origin of the reference, e.g. manual or a tool name"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "additionalProperties": false
+    },
     "FieldExtendedMetadata": {
       "type": "object",
       "description": "Optional field metadata that does not change query results. See core-spec/spec.md#extended-metadata.",
@@ -184,6 +331,30 @@
             "type": "string"
           },
           "description": "UI groups, such as folders. Not a hierarchy."
+        },
+        "display_format": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Number or date format pattern in the SpreadsheetML (ECMA-376) grammar, read locale-invariantly. See core-spec/spec.md#display-format."
+        },
+        "semantic_type": {
+          "$ref": "#/$defs/SemanticType"
+        },
+        "measurement": {
+          "$ref": "#/$defs/Measurement"
+        },
+        "default_sort": {
+          "$ref": "#/$defs/DefaultSort"
+        },
+        "sort_by": {
+          "$ref": "#/$defs/SortBy"
+        },
+        "glossary_references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GlossaryReference"
+          },
+          "description": "Links to concepts in external glossaries or ontologies"
         }
       },
       "additionalProperties": false
@@ -205,6 +376,27 @@
             "type": "string"
           },
           "description": "UI groups, such as folders. Not a hierarchy."
+        },
+        "display_format": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Number or date format pattern in the SpreadsheetML (ECMA-376) grammar, read locale-invariantly. See core-spec/spec.md#display-format."
+        },
+        "semantic_type": {
+          "$ref": "#/$defs/SemanticType"
+        },
+        "measurement": {
+          "$ref": "#/$defs/Measurement"
+        },
+        "default_sort": {
+          "$ref": "#/$defs/DefaultSort"
+        },
+        "glossary_references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GlossaryReference"
+          },
+          "description": "Links to concepts in external glossaries or ontologies"
         }
       },
       "additionalProperties": false
