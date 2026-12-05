@@ -174,6 +174,22 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
 
+def test_grouping_keys_with_the_same_name_keep_their_names(catalog, connection):
+    # Two SELECT items named deptno. The expansion keeps both names, in
+    # SELECT list order, as SQL does.
+    query = (
+        "SELECT e.deptno, d.deptno, AGG(e.sum_sal) AS sum_sal FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno, d.deptno"
+    )
+    reference = (
+        "SELECT e.deptno, d.deptno, SUM(e.sal) AS sum_sal FROM scott.emp e "
+        "JOIN scott.dept d ON e.deptno = d.deptno GROUP BY e.deptno, d.deptno"
+    )
+    result = connection.execute(expand(query, catalog))
+    assert [c[0] for c in result.description] == ["deptno", "deptno", "sum_sal"]
+    assert sorted(result.fetchall()) == sorted(connection.execute(reference).fetchall())
+
+
 @pytest.mark.parametrize(
     ("query", "reference"),
     [
