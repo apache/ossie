@@ -1,0 +1,95 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: "0.3.0.dev0"
+name: procurement_fulfillment
+description: Purchase order fulfillment for a single item measured in individual units.
+
+datasets:
+  - name: order_lines
+    description: One row per purchase order line. Accepted quantity is the cumulative quantity at the sample snapshot.
+    source: |
+      SELECT line_id, supplier_code, status, planned_receipt_date,
+             item_code, ordered_qty, accepted_qty,
+             status = 'confirmed' AND accepted_qty > 1.05 * ordered_qty AS needs_review
+      FROM procurement.order_lines
+    primary_key: [line_id]
+    fields:
+      - name: line_id
+        datatype: String
+        expression: {sql: line_id}
+      - name: supplier_code
+        datatype: String
+        expression: {sql: supplier_code}
+      - name: status
+        datatype: String
+        expression: {sql: status}
+      - name: planned_receipt_date
+        datatype: Date
+        expression: {sql: planned_receipt_date}
+        dimension: {is_time: true}
+      - name: item_code
+        datatype: String
+        expression: {sql: item_code}
+      - name: ordered_qty
+        datatype: Integer
+        expression: {sql: ordered_qty}
+      - name: accepted_qty
+        datatype: Integer
+        expression: {sql: accepted_qty}
+      - name: needs_review
+        description: Confirmed line whose accepted quantity exceeds the example tolerance of 5% above ordered quantity.
+        datatype: Boolean
+        expression: {sql: needs_review}
+    metrics:
+      - name: eligible_lines
+        expression: {sql: "COUNT(CASE WHEN status = 'confirmed' THEN line_id END)"}
+      - name: distinct_eligible_lines
+        expression: {sql: "COUNT(DISTINCT CASE WHEN status = 'confirmed' THEN line_id END)"}
+      - name: accepted_units
+        expression: {sql: "SUM(CASE WHEN status = 'confirmed' THEN accepted_qty END)"}
+      - name: ordered_units
+        expression: {sql: "SUM(CASE WHEN status = 'confirmed' THEN ordered_qty END)"}
+
+  - name: suppliers
+    source: procurement.suppliers
+    primary_key: [supplier_id]
+    unique_keys: [[supplier_code]]
+    fields:
+      - name: supplier_id
+        datatype: String
+        expression: {sql: supplier_id}
+      - name: supplier_code
+        datatype: String
+        expression: {sql: supplier_code}
+      - name: supplier_name
+        datatype: String
+        expression: {sql: supplier_name}
+
+relationships:
+  - name: order_line_supplier
+    from: order_lines
+    to: suppliers
+    from_columns: [supplier_code]
+    to_columns: [supplier_code]
+    cardinality: ManyToOne
+
+metrics:
+  - name: fulfillment_pct
+    description: Accepted units as a percentage of ordered units for confirmed lines; NULL when the denominator is zero.
+    expression:
+      sql: 100.0 * AGG(order_lines.accepted_units) / NULLIF(AGG(order_lines.ordered_units), 0)
