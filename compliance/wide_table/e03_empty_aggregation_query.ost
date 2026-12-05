@@ -43,7 +43,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # Spec: 3.2, 8
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
-  "filter": "TRUE"
+  "filters": ["TRUE"]
 });
 > error: E_EMPTY_AGGREGATION_QUERY: the query has neither dimensions nor metrics
 

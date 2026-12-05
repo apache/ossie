@@ -39,7 +39,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 # e20. The first matching row of Section 8 wins.
 # Question: (An unknown part and an unknown reference.)
-# Both E_INVALID_QUERY (row 1) and E_NAME_NOT_FOUND (row 3) apply. Row 1 comes
+# Both E_INVALID_QUERY (row 1) and E_NAME_NOT_FOUND (row 4) apply. Row 1 comes
 # first.
 # Spec: 8
 # ----------------------------------------------------------------------------

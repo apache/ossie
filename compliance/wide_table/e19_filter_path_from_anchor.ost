@@ -45,7 +45,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
   "dimensions": ["customers.region"],
-  "filter": "orders.amount > 100"
+  "filters": ["orders.amount > 100"]
 });
 > error: E_UNSUPPORTED_FILTER_PATH: the anchor customers does not reach orders, the dataset of the filter
 

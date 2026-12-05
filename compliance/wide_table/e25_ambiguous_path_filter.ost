@@ -45,7 +45,7 @@ modelFile("stores_ambiguous_model", "stores/stores_ambiguous_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 executeLower("stores_ambiguous_model", {
   "metrics": ["store_sales.total_sales"],
-  "filter": "date_dim.year = 2024"
+  "filters": ["date_dim.year = 2024"]
 });
 > error: E_AMBIGUOUS_PATH: 2 paths lead from store_sales to date_dim
 
