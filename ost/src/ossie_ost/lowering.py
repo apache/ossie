@@ -98,7 +98,8 @@ class Entry:
     """A dimension or a metric of the query.
 
     ``parts`` are the identifiers of its reference, as written; ``name``
-    is its output name (Section 3.3), and ``key`` its normalized form.
+    is its column name in the SQL result binding (Section 3.8.1), and
+    ``key`` its normalized form.
     """
 
     text: str
@@ -125,7 +126,7 @@ def _invalid(detail: str) -> LoweringError:
 
 
 def parse_query(text: str) -> Query:
-    """Parse a query in the JSON binding of Section 3.7.
+    """Parse a query in the JSON query representation of Section 3.7.
 
     Raises E_INVALID_QUERY if it is malformed.
     """
@@ -426,7 +427,6 @@ class _Lowerer:
             raise LoweringError("E_EMPTY_AGGREGATION_QUERY", "the query has neither dimensions nor metrics")
         dimensions, metrics, columns = self._resolve()
         filter_dataset = self._check_filter(columns)
-        self._check_names()
         model_metrics = [(e, r) for e, r in metrics if r.kind == "model_metric"]
         trees = {id(e): _parse_expression(expression_text(r.metric.expression)) for e, r in model_metrics}
         self._check_model_metrics(model_metrics, trees)
@@ -495,22 +495,13 @@ class _Lowerer:
             raise LoweringError("E_CROSS_DATASET_FILTER", f"filter reads datasets {names}: {text}")
         return next(iter(datasets.values()), None)
 
-    # Row 9.
-
-    def _check_names(self) -> None:
-        seen: dict[str, Entry] = {}
-        for e in (*self.query.dimensions, *self.query.metrics):
-            if e.key in seen:
-                raise LoweringError("E_NAME_COLLISION", f"{seen[e.key].text} and {e.text} have output name {e.name}")
-            seen[e.key] = e
-
-    # Rows 10 to 12.
+    # Rows 9 to 11.
 
     def _check_model_metrics(self, metrics, trees) -> None:
         for e, r in metrics:
             for c in trees[id(e)].find_all(exp.Column):
                 # A column in a window's PARTITION BY or ORDER BY is the
-                # window's (row 11), as in the example of Section 5.2.
+                # window's (row 10), as in the example of Section 5.2.
                 if not _within_aggregate(c) and not c.find_ancestor(exp.Window):
                     raise LoweringError(
                         "E_UNAGGREGATED_FINER_GRAIN_REFERENCE",
@@ -527,7 +518,7 @@ class _Lowerer:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
-        """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
+        """Return the home dataset of an aggregate of a model-scoped metric (row 11)."""
         call = node.this if isinstance(node, exp.Filter) else node
         where = node.expression if isinstance(node, exp.Filter) else None
         args = self._datasets(metric, list(call.find_all(exp.Column)))
@@ -636,7 +627,7 @@ class _Lowerer:
         value = tree.copy().transform(replace).transform(fold)
         return None if isinstance(value, exp.Null) else value
 
-    # Rows 13 to 17.
+    # Rows 12 to 16.
 
     def _check_paths(self, dimensions, metrics: list[Metric], filter_dataset):
         """Check rows 13 to 17, and return the home dataset of each branch, and its join tree."""
@@ -875,7 +866,7 @@ class _Lowerer:
 
 
 def lower(model: OssieSemanticModel, query: str) -> Lowering:
-    """Lower a Layer 3 query over ``model``, in the JSON binding of Section 3.7.
+    """Lower a Layer 3 query over ``model``, in the JSON query representation of Section 3.7.
 
     Raises :class:`LoweringError` for an error of Section 8, and
     ValueError if the model is invalid or the query needs a feature
