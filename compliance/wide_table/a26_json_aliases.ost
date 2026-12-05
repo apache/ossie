@@ -1,0 +1,76 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Wide table compliance case a26
+#
+# A test case for core-spec/wide_table_semantics.md, the Wide Table Query
+# Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
+# executeJson is the query under test, in the JSON query representation of
+# Section 3.7.
+# executeJson lowers it to a Layer 2 query (Section 5), expands that query
+# with the view expander (apache/ossie#502), executes the expansion, and
+# writes the result in the JSON result binding (Section 3.8.2), with its rows
+# sorted. The text that follows is the expected result.
+# README.md gives the rules for cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a26_json_aliases.ost
+# ============================================================================
+
+# The "retail" fixture has the tables and values of retail/retail.sql.
+connect("retail");
+set("doubleDigits", 2);
+
+# The model is retail/retail_model.ossie.yaml.
+modelFile("retail_model", "retail/retail_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# a26. An alias names its column in the JSON result binding.
+# Question: What are the order amount, the return amount, and the order amount
+# per customer by customer region?
+# The region dimension and the returns metric have aliases, area and
+# returned, which name their columns in both result bindings. The other
+# columns are named by their references: orders.total_amount, and the
+# model-scoped metric revenue_per_customer. The columns are in query order.
+# Spec: 3.3, 3.6, 3.8.2
+# ----------------------------------------------------------------------------
+executeJson("retail_model", {
+  "dimensions": [{"field": "customers.region", "alias": "area"}],
+  "metrics": [
+    "orders.total_amount",
+    {"metric": "returns.total_amount", "alias": "returned"},
+    "revenue_per_customer"
+  ]
+});
+> {_|
+{
+  "columns": [
+    {"name": "area", "reference": "customers.region", "sql_name": "area"},
+    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
+    {"name": "returned", "reference": "returns.total_amount", "sql_name": "returned"},
+    {"name": "revenue_per_customer", "reference": "revenue_per_customer", "sql_name": "revenue_per_customer"}
+  ],
+  "rows": [
+    {"area": "EAST", "orders.total_amount": 350, "returned": 25, "revenue_per_customer": 175.00},
+    {"area": "NORTH", "orders.total_amount": null, "returned": 10, "revenue_per_customer": null},
+    {"area": "WEST", "orders.total_amount": 300, "returned": null, "revenue_per_customer": 300.00}
+  ]
+}
+|_} : string
+
+# End a26_json_aliases.ost

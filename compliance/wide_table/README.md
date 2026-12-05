@@ -53,7 +53,8 @@ and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 16). `a22` and `e26` use the
 `retail` data and test a `OneToMany` relationship (Section 4). `a09`, `a23`,
 and `a24` test the column names of the SQL result binding (Section 3.8.1):
 default names and aliases, and equal names within a branch and across
-branches.
+branches. `a25`, `a26`, and `e27` test the JSON result binding (Section
+3.8.2): metrics of the same name, aliases, and equal names.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -66,7 +67,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22` to `a24`, `e01` to `e09`, `e11` to `e21`, `e26` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22` to `a26`, `e01` to `e09`, `e11` to `e21`, `e26`, `e27` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 
@@ -127,6 +128,11 @@ executes the expansion. Its expected output is one of:
   the engine MUST raise, and the message of the `ost` lowering. The case
   requires only the code.
 
+Cases `a25`, `a26`, and `e27` call `executeJson` instead. It runs the query
+as `executeLower` does, and writes the result in the JSON result binding
+(Section 3.8.2), with the rows sorted, or raises an error. `e27` expects
+`E_NAME_COLLISION`, an error of the binding rather than of Section 8.
+
 A case that `ost` cannot run yet is preceded by `skip`, with the URL of the
 issue that tracks the gap. `ost` does not run it, and keeps its expected
 output as written. A pull request that fixes the issue removes the `skip`, and
@@ -151,6 +157,8 @@ is stricter: it compares the text of each cell, so a script that expects
 - The header asserts the SQL result binding (Section 3.8.1). The number and
   order of the columns, and the rows, assert Section 3.6. An implementation
   with another result binding compares the columns by position only.
+- In `a25` and `a26`, `columns` and the keys of each row assert the JSON
+  result binding (Section 3.8.2). Rows are compared as above, in any order.
 - A number is an exact numeric, unless its column is a metric that returns an
   approximate numeric. Among these cases only `revenue_per_customer` is one
   (`162.50` in `a08_model_metric_components`, and in `a09_aliases`), because its expression casts the
