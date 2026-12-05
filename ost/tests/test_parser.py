@@ -158,12 +158,8 @@ def test_table_without_row_count() -> None:
 
 
 def test_output_without_command() -> None:
-    assert problems("# comment\n> 1 : int\n") == [
-        Problem(2, 1, "output without a command")
-    ]
-    assert problems("select 1;\n> 1 : int\n\n> 2 : int\n") == [
-        Problem(4, 1, "output without a command")
-    ]
+    assert problems("# comment\n> 1 : int\n") == [Problem(2, 1, "output without a command")]
+    assert problems("select 1;\n> 1 : int\n\n> 2 : int\n") == [Problem(4, 1, "output without a command")]
 
 
 def test_unterminated_raw_string_output() -> None:
@@ -186,9 +182,7 @@ def test_whitespace_problems() -> None:
 
 
 def test_byte_order_mark() -> None:
-    assert check_whitespace("\ufeffselect 1;\n") == [
-        Problem(1, 1, "byte-order mark")
-    ]
+    assert check_whitespace("\ufeffselect 1;\n") == [Problem(1, 1, "byte-order mark")]
     with pytest.raises(ScriptError) as e:
         parse("\ufeffplus(1, 2);\n", path="bom.ost")
     assert str(e.value) == "bom.ost:1:1: byte-order mark"
@@ -217,9 +211,7 @@ def test_large_script() -> None:
     # time quadratic in the length of the script, this took over a
     # minute.
     n = 64_000
-    text = "".join(
-        f"select {i} as x;\n+---+\n| x |\n+---+\n| {i} |\n+---+\n\n" for i in range(n)
-    )
+    text = "".join(f"select {i} as x;\n+---+\n| x |\n+---+\n| {i} |\n+---+\n\n" for i in range(n))
     start = time.perf_counter()
     script = parse(text)
     assert time.perf_counter() - start < 10
@@ -248,6 +240,17 @@ def test_script_error_message() -> None:
         # Escaped quotes.
         ("select 'it''s;\n';\n", ["select 'it''s;\n'"]),
         ('select 1 as "x"";\n";\n', ['select 1 as "x"";\n"']),
+        # DuckDB escape strings can escape a quote with a backslash.
+        ("select E'a\\'b;\nc' as s;\n", ["select E'a\\'b;\nc' as s"]),
+        ("select e'a\\'b;\nc' as s;\n", ["select e'a\\'b;\nc' as s"]),
+        # Dollar-quoted strings may span lines and contain SQL delimiters.
+        ("select $$a;\nb$$ as s;\n", ["select $$a;\nb$$ as s"]),
+        # A dollar tag lets the string contain an untagged dollar delimiter.
+        ("select $tag$a;\n$$ b$tag$ as s;\n", ["select $tag$a;\n$$ b$tag$ as s"]),
+        # Dollar signs inside ordinary identifiers do not start a string.
+        ("select 1 as foo$bar$;\n", ["select 1 as foo$bar$"]),
+        # The same quoting rules apply while finding a function call's closing parenthesis.
+        ("query(select $$);\n$$);\n", ["query(select $$);\n$$)"]),
         # In double quotes, a backslash is not special.
         ('connect("a\\");\n', ['connect("a\\")']),
         ('f("a""b;");\n', ['f("a""b;")']),
@@ -305,6 +308,14 @@ def test_termination(text: str, expected: list[str]) -> None:
         (
             "select 1 /* ;\n",
             Problem(1, 1, "unterminated command (open '/*' at 1:10)"),
+        ),
+        (
+            "select E'a\\",
+            Problem(1, 1, "unterminated command (open ''' at 1:9)"),
+        ),
+        (
+            "select $$a;\n",
+            Problem(1, 1, "unterminated command (open '$$' at 1:8)"),
         ),
         (
             "ost({x|;\n|});\n",
@@ -372,6 +383,7 @@ def test_split_call_trailing_text() -> None:
         ("{|a\nb|}", [Kind.STRING], ["a\nb"]),
         ("\n  select a, b\n  from t\n", [Kind.QUERY], ["select a, b\n  from t"]),
         ('"scott", select 1, 2', [Kind.STRING, Kind.QUERY], ["scott", "select 1, 2"]),
+        ('true, -2, 1.5, 1e3, "x", {|y|}', [Kind.ANY] * 6, [True, -2, 1.5, 1000.0, "x", "y"]),
     ],
 )
 def test_parse_args(text: str, kinds: list[Kind], expected: list[object]) -> None:
@@ -389,6 +401,8 @@ def test_parse_args(text: str, kinds: list[Kind], expected: list[object]) -> Non
         ("1", [Kind.STRING], "expected a string"),
         ("yes", [Kind.BOOLEAN], "expected true or false"),
         ("trueish", [Kind.BOOLEAN], "expected true or false"),
+        ("yes", [Kind.ANY], "expected true or false"),
+        ("-x", [Kind.ANY], "expected a number"),
         ("", [Kind.QUERY], "expected a query"),
         ("1", [Kind.QUERY, Kind.INT], "a query must be the last parameter"),
     ],

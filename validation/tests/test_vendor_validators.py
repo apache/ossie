@@ -42,7 +42,7 @@ def _ext(vendor: str, data: object) -> dict:
 
 
 def _model() -> dict:
-    """A valid model with an ACME extension at each place the schema allows one."""
+    """Build a valid model with an ACME extension at each place the schema allows one."""
     return {
         "version": "0.3.0.dev0",
         "name": "sales",
@@ -332,10 +332,144 @@ def test_a_mapping_document_is_the_object_of_its_entries(mapping_schema: dict, m
     assert nodes == [expected]
 
 
-def test_an_ontology_document_has_no_entries_to_hand_over() -> None:
-    ontology = {"name": "sales", "ontology": [], "nonportable_extensions": [_ext("ACME", {})]}
+def _ontology_with_embedded_models(*models: dict) -> dict:
+    return {
+        "version": "0.3.0.dev0",
+        "name": "sales_ont",
+        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "ontology_mappings": [{"semantic_model": model, "concept_mappings": []} for model in models],
+    }
+
+
+def test_entries_on_the_ontology_root_are_ignored() -> None:
+    model = _model()
+    ontology = _ontology_with_embedded_models(model)
+    ontology["nonportable_extensions"] = [_ext("ACME", {"at": "ontology"})]
+
+    assert list(_VALIDATE.iter_nonportable_extensions(ontology)) == list(_VALIDATE.iter_nonportable_extensions(model))
+
+    del ontology["ontology_mappings"]
 
     assert list(_VALIDATE.iter_nonportable_extensions(ontology)) == []
+
+
+def test_embedded_model_entries_are_handed_over(ontology_schema: dict) -> None:
+    calls: list[object] = []
+
+    def check(payload: dict, site: object) -> list[str]:
+        calls.append(site)
+        return [f"saw {payload['at']}"]
+
+    errors = _VALIDATE.validate_document(_ontology_with_embedded_models(_model()), ontology_schema, vendors={"ACME": check})
+
+    assert calls == [site for site, _, _ in _EXPECTED]
+    assert errors == [
+        f"[Vendor ACME] ontology_mappings -> 0 -> semantic_model: {label}: saw {tag}" for _, label, tag in _EXPECTED
+    ]
+
+
+def test_embedded_model_vendor_errors_name_their_mapping_index(ontology_schema: dict) -> None:
+    document = _ontology_with_embedded_models(_model(), {**_model(), "name": "returns"})
+
+    errors = _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": lambda p, s: [f"saw {p['at']}"]})
+
+    labels = [(label, tag) for _, label, tag in _EXPECTED]
+    renamed = [(label.replace("'sales'", "'returns'"), tag) for label, tag in labels]
+    assert errors == [
+        f"[Vendor ACME] ontology_mappings -> {index} -> semantic_model: {label}: saw {tag}"
+        for index, expected in enumerate((labels, renamed))
+        for label, tag in expected
+    ]
+
+
+def test_the_site_of_an_embedded_model_carries_that_model(ontology_schema: dict) -> None:
+    nodes: list[dict] = []
+
+    def check(payload: dict, site: object) -> None:
+        if site.kind == "model":
+            nodes.append(site.node)
+
+    document = _ontology_with_embedded_models(_model(), {**_model(), "name": "returns"})
+
+    assert _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": check}) == []
+
+    assert nodes == [_VALIDATE.without_extensions(_model()), _VALIDATE.without_extensions({**_model(), "name": "returns"})]
+
+
+def test_a_vendor_warning_on_an_embedded_model_stays_a_warning(ontology_schema: dict) -> None:
+    def check(payload: dict, site: object) -> dict:
+        return {"message": "stale", "severity": "warning"}
+
+    document = _ontology_with_embedded_models(_model())
+
+    errors = _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": check})
+
+    assert errors == [
+        f"[Vendor ACME] Warning: ontology_mappings -> 0 -> semantic_model: {label}: stale" for _, label, _ in _EXPECTED
+    ]
+    assert all(isinstance(error, _VALIDATE.ValidationWarning) for error in errors)
+
+
+def test_a_validator_that_raises_or_exits_on_an_embedded_model_is_reported(
+    ontology_schema: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def check(payload: dict, site: object) -> list[str]:
+        if site.kind == "model":
+            raise KeyError("_v")
+        if site.kind == "dataset":
+            sys.exit(0)
+        return []
+
+    errors = _VALIDATE.validate_document(_ontology_with_embedded_models(_model()), ontology_schema, vendors={"ACME": check})
+
+    assert errors == [
+        "[Vendor ACME] ontology_mappings -> 0 -> semantic_model: Model 'sales': validator raised KeyError: '_v'",
+        "[Vendor ACME] ontology_mappings -> 0 -> semantic_model: Dataset 'orders' in model 'sales': "
+        "validator raised SystemExit: 0",
+    ]
+    assert "KeyError: '_v'" in capsys.readouterr().err
+
+
+def test_an_error_in_one_embedded_model_withholds_every_embedded_model(ontology_schema: dict) -> None:
+    calls: list[object] = []
+    broken = _model()
+    broken["datasets"][1]["name"] = "orders"
+    document = _ontology_with_embedded_models(_model(), broken)
+
+    errors = _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": lambda p, s: calls.append(s)})
+
+    assert any(e.startswith("[Unique] ontology_mappings -> 1 -> semantic_model: ") for e in errors)
+    assert not [e for e in errors if e.startswith("[Vendor")]
+    assert calls == []
+
+
+@pytest.mark.parametrize(("severity", "marker"), [("error", ""), ("warning", "Warning: ")])
+def test_the_mapping_path_follows_a_vendor_token_with_a_bracket(severity: str, marker: str) -> None:
+    model = _model()
+    model["nonportable_extensions"] = [_ext("A] B", {})]
+
+    errors = _VALIDATE.validate_vendor_extensions(
+        _ontology_with_embedded_models(model), {"A] B": lambda p, s: {"message": "no", "severity": severity}}
+    )
+
+    assert errors == [f"[Vendor A] B] {marker}ontology_mappings -> 0 -> semantic_model: Model 'sales': no"]
+
+
+def test_iter_nonportable_extensions_walks_an_embedded_model() -> None:
+    model = _model()
+    embedded = list(_VALIDATE.iter_nonportable_extensions(_ontology_with_embedded_models(model)))
+    standalone = list(_VALIDATE.iter_nonportable_extensions(model))
+
+    assert embedded == standalone
+    assert all(one[1] is other[1] for one, other in zip(embedded, standalone, strict=True))
+
+
+@pytest.mark.parametrize("mappings", [None, "not-a-list", [None, "not-a-dict", {}, {"semantic_model": "not-a-dict"}]])
+def test_malformed_ontology_mappings_have_no_embedded_models(mappings: object) -> None:
+    document = {"ontology": [], "ontology_mappings": mappings}
+
+    assert list(_VALIDATE.embedded_semantic_models(document)) == []
+    assert _VALIDATE.validate_vendor_extensions(document, {"ACME": lambda p, s: ["always"]}) == []
 
 
 def _mapping() -> dict:
@@ -352,6 +486,12 @@ def _mapping() -> dict:
 @pytest.fixture
 def mapping_schema() -> dict:
     schema_path = Path(__file__).parents[2] / "ontology" / "mapping.json"
+    return json.loads(schema_path.read_text())
+
+
+@pytest.fixture
+def ontology_schema() -> dict:
+    schema_path = Path(__file__).parents[2] / "ontology" / "ontology.json"
     return json.loads(schema_path.read_text())
 
 
@@ -381,9 +521,7 @@ def test_a_mapping_document_hands_over_its_entries(mapping_schema: dict, monkeyp
     assert seen == [({"at": "mapping"}, Site("mapping", "sales_mapping"))]
 
 
-def test_a_raising_validator_is_reported_against_its_vendor(
-    core_schema: dict, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_raising_validator_is_reported_against_its_vendor(core_schema: dict, capsys: pytest.CaptureFixture[str]) -> None:
     def check(payload: object, site: object) -> list[str]:
         if site.kind == "model":
             raise KeyError("_v")
@@ -395,9 +533,7 @@ def test_a_raising_validator_is_reported_against_its_vendor(
     assert "KeyError: '_v'" in capsys.readouterr().err
 
 
-def test_a_validator_that_exits_is_reported_like_one_that_raises(
-    core_schema: dict, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_validator_that_exits_is_reported_like_one_that_raises(core_schema: dict, capsys: pytest.CaptureFixture[str]) -> None:
     def check(payload: object, site: object) -> list[str]:
         if site.kind == "model":
             sys.exit(0)
@@ -516,9 +652,7 @@ def test_a_single_finding_with_an_empty_message_is_reported(finding: object, cor
         (b"stale", "that is neither a string nor a dict"),
     ],
 )
-def test_a_finding_of_another_shape_is_reported_against_its_vendor(
-    finding: object, problem: str, core_schema: dict
-) -> None:
+def test_a_finding_of_another_shape_is_reported_against_its_vendor(finding: object, problem: str, core_schema: dict) -> None:
     def check(payload: object, site: object) -> list[object]:
         return [finding, "kept"] if site.kind == "model" else []
 
@@ -537,9 +671,7 @@ def test_a_single_value_that_is_no_finding_is_reported_like_one_in_a_list(core_s
 
     findings = _VALIDATE.validate_document(_model(), core_schema, vendors={"ACME": check})
 
-    assert findings == [
-        "[Vendor ACME] Model 'sales': validator returned a finding that is neither a string nor a dict: 7"
-    ]
+    assert findings == ["[Vendor ACME] Model 'sales': validator returned a finding that is neither a string nor a dict: 7"]
 
 
 def test_a_finding_that_raises_when_read_is_reported_against_its_vendor(
@@ -679,8 +811,7 @@ def test_entry_point_that_does_not_import_is_an_error(
 
     assert code == 1
     assert (
-        "Error: Could not load the validator for vendor 'ACME' from acme_validator_missing:check: "
-        "ModuleNotFoundError:" in output
+        "Error: Could not load the validator for vendor 'ACME' from acme_validator_missing:check: ModuleNotFoundError:" in output
     )
 
 
@@ -695,10 +826,7 @@ def test_entry_point_that_exits_on_import_is_an_error(
     code, output = _run_main(monkeypatch, capsys, "--vendor", "ACME", str(_write(tmp_path, _model())))
 
     assert code == 1
-    assert (
-        "Error: Could not load the validator for vendor 'ACME' from acme_exits_on_import:check: "
-        "SystemExit: 2" in output
-    )
+    assert "Error: Could not load the validator for vendor 'ACME' from acme_exits_on_import:check: SystemExit: 2" in output
     assert "Validation" not in output
 
 
@@ -714,9 +842,7 @@ def test_entry_point_that_is_not_callable_is_an_error(
 
 
 @pytest.mark.parametrize("argv", [["model.yaml", "--vendor"], ["--vendor", "--schema", "x.json"], ["--vendor", ""]])
-def test_vendor_flag_needs_a_name(
-    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_vendor_flag_needs_a_name(argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     code, output = _run_main(monkeypatch, capsys, *argv)
 
     assert code == 1

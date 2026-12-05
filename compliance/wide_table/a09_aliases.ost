@@ -1,0 +1,126 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Wide table compliance case a09
+#
+# A test case for core-spec/wide_table_semantics.md, the Wide Table Query
+# Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
+# executeLower is the query under test, in the JSON query representation of
+# Section 3.7.
+# executeLower lowers it to a Layer 2 query (Section 5), expands that query
+# with the view expander (apache/ossie#502), and executes the expansion. The
+# table that follows is the expected result. README.md gives the rules for
+# cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a09_aliases.ost
+# ============================================================================
+
+# The "retail" fixture has the tables and values of retail/retail.sql.
+connect("retail");
+set("doubleDigits", 2);
+
+# The model is retail/retail_model.ossie.yaml.
+modelFile("retail_model", "retail/retail_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# a09. An alias names its column; otherwise the reference does.
+# Question: What are the order amount and the order amount per customer by
+# customer region?
+# Each of a dimension, a dataset-scoped metric, and a model-scoped metric
+# appears twice, without and with an alias. Without an alias, a column has
+# the final identifier of its reference: region, total_revenue, and
+# revenue_per_customer. With an alias, it has the alias: area, revenue, and
+# per_customer. The columns are the dimensions, then the metrics, in query
+# order, across the branches of orders and customers.
+# Spec: 3.3, 3.6, 3.7, 3.8.1
+# ----------------------------------------------------------------------------
+executeLower("retail_model", {
+  "dimensions": ["customers.region", {"field": "customers.region", "alias": "area"}],
+  "metrics": [
+    "orders.total_revenue",
+    {"metric": "orders.total_revenue", "alias": "revenue"},
+    "revenue_per_customer",
+    {"metric": "revenue_per_customer", "alias": "per_customer"}
+  ]
+});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+-- customers.c2 is COUNT(DISTINCT customer_id)
+-- orders.c3 is SUM(amount)
+-- customers.c4 is COUNT(DISTINCT customer_id)
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    customers.region AS area,
+    AGG(orders.total_revenue) AS total_revenue,
+    AGG(orders.total_revenue) AS revenue,
+    AGG(orders.c1) AS c1,
+    AGG(orders.c3) AS c3
+  FROM retail_model.orders
+  LEFT JOIN retail_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region,
+    customers.region
+), b_customers AS (
+  SELECT
+    customers.region,
+    customers.region AS area,
+    1 AS present,
+    AGG(customers.c2) AS c2,
+    AGG(customers.c4) AS c4
+  FROM retail_model.customers
+  GROUP BY
+    customers.region,
+    customers.region
+), keys AS (
+  SELECT
+    region,
+    area
+  FROM b_orders
+  UNION
+  SELECT
+    region,
+    area
+  FROM b_customers
+)
+SELECT
+  keys.region,
+  keys.area,
+  b_orders.total_revenue,
+  b_orders.revenue,
+  CAST(b_orders.c1 AS DOUBLE) / CASE WHEN b_customers.present IS NULL THEN 0 ELSE b_customers.c2 END AS revenue_per_customer,
+  CAST(b_orders.c3 AS DOUBLE) / CASE WHEN b_customers.present IS NULL THEN 0 ELSE b_customers.c4 END AS per_customer
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+  AND b_orders.area IS NOT DISTINCT FROM keys.area
+LEFT JOIN b_customers
+  ON b_customers.region IS NOT DISTINCT FROM keys.region
+  AND b_customers.area IS NOT DISTINCT FROM keys.area
+|} : string
++--------+-------+---------------+---------+----------------------+--------------+
+| region | area  | total_revenue | revenue | revenue_per_customer | per_customer |
++--------+-------+---------------+---------+----------------------+--------------+
+| EAST   | EAST  |           350 |     350 |               175.00 |       175.00 |
+| WEST   | WEST  |           300 |     300 |               300.00 |       300.00 |
+| NORTH  | NORTH |               |         |                      |              |
++--------+-------+---------------+---------+----------------------+--------------+
+
+# End a09_aliases.ost
