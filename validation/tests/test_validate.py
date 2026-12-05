@@ -3608,6 +3608,153 @@ def test_superseded_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
     assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
+def _orders_metric(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
+    """Return the model with one dataset-scoped metric on orders, in this dialect."""
+    return _orders_with(
+        fields=[{"name": "amount", "expression": _ds_expr("amount", dialect)}],
+        metrics=[{"name": "total", "expression": _ds_expr(sql, dialect)}],
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS", "BIGQUERY", "TRINO", "CLICKHOUSE"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("SUM(address.city)", id="struct-column"),
+        pytest.param("SUM(items.price)", id="nested-column"),
+        pytest.param("SUM(payload.items)", id="row-column"),
+        pytest.param("COUNT(address.*)", id="qualified-star"),
+        pytest.param("SUM(db.customers.id)", id="three-part-vendor-path"),
+    ],
+)
+def test_a_vendor_dialect_metric_qualifier_that_names_no_dataset_is_left_alone(sql: str, dialect: str) -> None:
+    # Every dialect but OSSIE_SQL_2026 is opaque to the specification, where
+    # this parse is also a struct, row or nested column; a name the document
+    # does not declare as a dataset is left to the dialect.
+    assert _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS", "BIGQUERY"])
+@pytest.mark.parametrize(
+    ("sql", "qualifier"),
+    [
+        pytest.param("SUM(customers.id)", "'customers'", id="another-dataset"),
+        pytest.param("SUM(orders.amount)", "'orders'", id="own-dataset"),
+        pytest.param("SUM(ORDERS.amount)", "'ORDERS'", id="own-dataset-other-case"),
+        pytest.param("COUNT(customers.*)", "'customers'", id="qualified-star"),
+    ],
+)
+def test_a_vendor_dialect_metric_qualifier_that_names_a_dataset_is_a_warning(sql: str, qualifier: str, dialect: str) -> None:
+    # A struct column can carry a dataset's name and the parse cannot tell the
+    # two apart, so the reference the rule is about is reported, but as a
+    # warning, and the document still validates.
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect))
+
+    assert len(errors) == 1, errors
+    assert isinstance(errors[0], _VALIDATE.ValidationWarning)
+    assert errors[0].startswith("[Scope] Warning: Dataset-scoped metric 'orders.total'")
+    assert f"uses qualified reference(s) {qualifier}, which name a dataset this model declares" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("SUM(customers.id)", id="another-dataset"),
+        pytest.param("SUM(orders.amount)", id="own-dataset"),
+        pytest.param("SUM(address.city)", id="names-no-dataset"),
+        pytest.param("SUM(db.orders.amount)", id="three-part"),
+    ],
+)
+def test_the_portable_dialect_metric_qualifier_is_still_an_error(sql: str) -> None:
+    # OSSIE_SQL_2026 has no struct or nested access, so every qualifier is a
+    # reference the language does not allow, whatever it names.
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric(sql))
+
+    assert len(errors) == 1, errors
+    assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
+    assert errors[0].startswith("[Scope] Dataset-scoped metric 'orders.total'")
+    assert "uses qualified reference(s)" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_vendor_dialect_metric_qualifier_does_not_fail_the_document(core_schema: dict, offline) -> None:
+    document = _orders_metric("SUM(customers.id)", "DATABRICKS")
+
+    findings = _VALIDATE.validate_document(document, core_schema)
+
+    assert len(findings) == 1, findings
+    assert isinstance(findings[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_qualified_portable_metric_still_fails_the_document(core_schema: dict, offline) -> None:
+    document = _orders_metric("SUM(customers.id)")
+
+    findings = _VALIDATE.validate_document(document, core_schema)
+
+    assert [f for f in findings if not isinstance(f, _VALIDATE.ValidationWarning)]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_vendor_dialect_metric_names_each_qualifier_once() -> None:
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric("SUM(customers.id) + customers.region", "DATABRICKS"))
+
+    assert len(errors) == 1, errors
+    assert "reference(s) 'customers'," in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS"])
+def test_spellings_of_one_qualifier_a_vendor_dialect_folds_are_named_once(dialect: str) -> None:
+    # The dialect compares these two as the same identifier, so they are one
+    # qualifier and the warning names it once.
+    errors = _VALIDATE.validate_metric_scoping(
+        _orders_metric("SUM(customers.id) + CUSTOMERS.region", dialect),
+    )
+
+    assert len(errors) == 1, errors
+    assert "uses qualified reference(s) 'CUSTOMERS', which name a dataset" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        pytest.param("SUM(customers.id) + CUSTOMERS.region", "'CUSTOMERS'", id="case-folded-pair"),
+        pytest.param('SUM("CUSTOMERS".id) + customers.region', "'customers'", id="quoted-and-regular"),
+        pytest.param("SUM(ghost.a) + GHOST.b", "'GHOST'", id="undeclared-dataset"),
+        pytest.param("SUM(customers.id) + ghost.b", "'customers', 'ghost'", id="two-distinct-qualifiers"),
+    ],
+)
+def test_spellings_of_one_portable_qualifier_are_named_once(sql: str, expected: str) -> None:
+    # A regular identifier upper-cases to one key in OSSIE_SQL_2026, so these
+    # spellings are one qualifier, named in the spelling met first; two
+    # different qualifiers are still both named.
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric(sql))
+
+    assert len(errors) == 1, errors
+    assert f"uses qualified reference(s) {expected}." in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_spellings_of_one_undeclared_field_are_named_once() -> None:
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric("SUM(nofield) + NOFIELD"))
+
+    assert len(errors) == 1, errors
+    assert "references undeclared field(s) 'NOFIELD'." in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_source_and_declared_fields_are_untouched_in_a_vendor_dialect() -> None:
+    # The source qualifier and an unqualified declared field read as before in
+    # every dialect; only a dataset-named qualifier changed.
+    assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(source.revenue)", "DATABRICKS")) == []
+    assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(amount)", "DATABRICKS")) == []
+
+
 # ---------------------------------------------------------------------------
 # Field expressions: qualified references.
 # ---------------------------------------------------------------------------

@@ -2302,8 +2302,16 @@ def validate_metric_scoping(data: dict) -> list[str]:
     single-part (unqualified) name, and its source columns as `source.column`.
     These rules are enforced:
 
-    * No other qualified reference (`dataset.field`): that is model-scoped and
-      belongs in the model-root metrics.
+    * No other qualified reference (`dataset.field`) in OSSIE_SQL_2026, whose
+      expression language this specification defines and which has no struct
+      or nested access: that reference is model-scoped and belongs in the
+      model-root metrics. Every other dialect is a language "Ossie treats as
+      opaque and implementations MAY ignore" (spec.md, Dialects), where the
+      same parse is also how a struct, row or nested column and a collation's
+      schema read, so only a qualifier that names a dataset this model
+      declares is reported there, and as a warning: the parse cannot tell a
+      struct column that carries a dataset's name from a reference to that
+      dataset.
     * Every unqualified name must be a declared field of the dataset. In
       OSSIE_SQL_2026 a bare name is compared as a normalized identifier
       (expression_language.md); other dialects compare case-insensitively.
@@ -2320,6 +2328,30 @@ def validate_metric_scoping(data: dict) -> list[str]:
 
     model_name = data.get("name", "<unnamed>")
     errors = []
+    declared_for: dict[str, frozenset[str]] = {}
+
+    def declared_datasets(dialect: str) -> frozenset[str]:
+        """Return the datasets this model declares, named as this dialect compares them.
+
+        declared_fields keys a dataset by that name, and resolving a qualifier
+        through it is how validate_metric_references already tells a declared
+        dataset from an unknown one.
+        """
+        if dialect not in declared_for:
+            declared_for[dialect] = frozenset(declared_fields(data, dialect))
+        return declared_for[dialect]
+
+    def named_once(found: dict[str, str]) -> str:
+        """Name each reference of a finding once, in the spelling met first.
+
+        A reference is collected under the identifier key its dialect compares,
+        so `customers.id + CUSTOMERS.region` is one qualifier in a dialect that
+        folds case, and `"CUSTOMERS".id + customers.region` is one in
+        OSSIE_SQL_2026, where a regular identifier upper-cases to the same key.
+        One spelling has to stand for the reference, and it is the one the walk
+        over the expression meets first.
+        """
+        return ", ".join(repr(name) for name in sorted(found.values()))
 
     def scope_errors(expression: Expression) -> list[str]:
         tree, _ = _parse_sql_expression(expression.text, expression.dialect, expression.context(model_name))
@@ -2333,8 +2365,13 @@ def validate_metric_scoping(data: dict) -> list[str]:
         if expression.dialect == PORTABLE_DIALECT:
             for call in tree.find_all(exp.Agg):
                 inside_agg.update(id(c) for c in call.find_all(exp.Column))
-        qualifiers = set()
-        undeclared = set()
+        # Keyed by the identifier as the dialect compares it, valued by the
+        # spelling met first, so one reference is named once (see named_once).
+        # A reference with no identifier to compare keys on its spelling, so
+        # two of them do not pool under an empty key.
+        qualifiers: dict[str, str] = {}
+        dataset_qualifiers: dict[str, str] = {}
+        undeclared: dict[str, str] = {}
         uses_source = False
         source_key = SOURCE_QUALIFIER if _uses_ossie_quoting(expression.dialect) else SOURCE_QUALIFIER.casefold()
         # iter_columns skips every `*`; a qualified one, `customers.*`, still
@@ -2350,26 +2387,47 @@ def validate_metric_scoping(data: dict) -> list[str]:
             if col.table:
                 if first == source_key and not col.db:
                     uses_source = True
-                elif written_first:
-                    qualifiers.add(written_first)
+                elif not written_first:
+                    pass
+                elif expression.dialect == PORTABLE_DIALECT:
+                    qualifiers.setdefault(first or written_first, written_first)
+                # In an opaque dialect only a qualifier that names a declared
+                # dataset is read as a reference to one; the qualifier read is
+                # the reference's first part, so a longer vendor path stays
+                # with the dialect too.
+                elif first in declared_datasets(expression.dialect):
+                    dataset_qualifiers.setdefault(first or written_first, written_first)
             elif first and first not in expression.field_names:
-                undeclared.add(written_first)
+                undeclared.setdefault(first or written_first, written_first)
 
-        prefix = (
-            f"[Scope] Dataset-scoped metric '{expression.dataset_name}.{expression.name}' "
-            f"in model '{model_name}' ({expression.dialect})"
+        subject = (
+            f"Dataset-scoped metric '{expression.dataset_name}.{expression.name}' in model '{model_name}' ({expression.dialect})"
         )
+        prefix = f"[Scope] {subject}"
         out = []
         if qualifiers:
-            names = ", ".join(repr(q) for q in sorted(qualifiers))
+            names = named_once(qualifiers)
             out.append(
                 f"{prefix} uses qualified reference(s) {names}. A dataset-scoped metric "
                 f"expression must reference the dataset's fields by single-part "
                 f"(unqualified) name and its source columns as source.column; a metric "
                 f"that must reference another dataset belongs in the model-root metrics."
             )
+        if dataset_qualifiers:
+            names = named_once(dataset_qualifiers)
+            out.append(
+                ValidationWarning(
+                    f"[Scope] Warning: {subject} uses qualified reference(s) {names}, which "
+                    f"name a dataset this model declares. A dataset-scoped metric expression "
+                    f"must reference the dataset's fields by single-part (unqualified) name "
+                    f"and its source columns as source.column; a metric that must reference "
+                    f"another dataset belongs in the model-root metrics. This dialect is "
+                    f"opaque to the specification, where the same reference reads as a "
+                    f"struct, row or nested column, so it does not fail the document."
+                )
+            )
         if undeclared:
-            names = ", ".join(repr(n) for n in sorted(undeclared))
+            names = named_once(undeclared)
             out.append(
                 f"{prefix} references undeclared field(s) {names}. A dataset-scoped "
                 f"metric may reference only the dataset's declared fields, and its "
