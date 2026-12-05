@@ -53,8 +53,10 @@ and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 16). `a22` and `e26` use the
 `retail` data and test a `OneToMany` relationship (Section 4). `a09`, `a23`,
 and `a24` test the column names of the SQL result binding (Section 3.8.1):
 default names and aliases, and equal names within a branch and across
-branches. `a25`, `a26`, and `e27` test the JSON result binding (Section
-3.8.2): metrics of the same name, aliases, and equal names.
+branches. `a25`, `a26`, and `e27` to `e29` test the JSON result binding
+(Section 3.8.2): metrics of the same name, aliases and the model's spelling,
+equal names from aliases and from an entry listed twice, and an error of
+Section 8 before an error of the binding.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -67,7 +69,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22` to `a26`, `e01` to `e09`, `e11` to `e21`, `e26`, `e27` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22` to `a26`, `e01` to `e09`, `e11` to `e21`, `e26` to `e29` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 
@@ -128,10 +130,11 @@ executes the expansion. Its expected output is one of:
   the engine MUST raise, and the message of the `ost` lowering. The case
   requires only the code.
 
-Cases `a25`, `a26`, and `e27` call `executeJson` instead. It runs the query
-as `executeLower` does, and writes the result in the JSON result binding
-(Section 3.8.2), with the rows sorted, or raises an error. `e27` expects
-`E_NAME_COLLISION`, an error of the binding rather than of Section 8.
+Cases `a25`, `a26`, and `e27` to `e29` call `executeJson` instead. It runs
+the query as `executeLower` does, and writes the result in the JSON result
+binding (Section 3.8.2), with the rows sorted, or raises an error. `e27` and
+`e28` expect `E_NAME_COLLISION`, an error of the binding rather than of
+Section 8; `e29` expects the error of Section 8 that comes before it.
 
 A case that `ost` cannot run yet is preceded by `skip`, with the URL of the
 issue that tracks the gap. `ost` does not run it, and keeps its expected
