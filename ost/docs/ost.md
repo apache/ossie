@@ -515,7 +515,7 @@ that are deterministic:
   source (a table, or a query as a derived table), and each
   `AGG(m)`, or its synonym `MEASURE(m)`, with the
   expression of *m*'s metric: its `sql`, or else its expression in
-  dialect `OSSIE_SQL_2026` or `ANSI_SQL`. A subquery or CTE that
+  dialect `ANSI_SQL`. A subquery or CTE that
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
