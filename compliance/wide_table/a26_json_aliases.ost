@@ -45,25 +45,26 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # per customer by customer region?
 # The region dimension and the returns metric have aliases, area and
 # returned, which name their columns in both result bindings. The other
-# columns are named by their references: orders.total_amount, and the
-# model-scoped metric revenue_per_customer. The columns are in query order.
+# columns are named by their references in the spelling of the model, not of
+# the query: orders.total_amount, and the model-scoped metric
+# revenue_per_customer. The columns are in query order.
 # Spec: 3.3, 3.6, 3.8.2
 # ----------------------------------------------------------------------------
 executeJson("retail_model", {
   "dimensions": [{"field": "customers.region", "alias": "area"}],
   "metrics": [
-    "orders.total_amount",
+    "ORDERS.Total_Amount",
     {"metric": "returns.total_amount", "alias": "returned"},
-    "revenue_per_customer"
+    "Revenue_Per_Customer"
   ]
 });
 > {_|
 {
   "columns": [
     {"name": "area", "reference": "customers.region", "sql_name": "area"},
-    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
+    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "Total_Amount"},
     {"name": "returned", "reference": "returns.total_amount", "sql_name": "returned"},
-    {"name": "revenue_per_customer", "reference": "revenue_per_customer", "sql_name": "revenue_per_customer"}
+    {"name": "revenue_per_customer", "reference": "revenue_per_customer", "sql_name": "Revenue_Per_Customer"}
   ],
   "rows": [
     {"area": "EAST", "orders.total_amount": 350, "returned": 25, "revenue_per_customer": 175.00},

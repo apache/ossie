@@ -44,7 +44,7 @@ import duckdb
 
 from ossie_ost import json_binding
 from ossie_ost.expander import Catalog, expand, references
-from ossie_ost.lowering import Lowering, lower, parse_query
+from ossie_ost.lowering import Lowering, Model, lower, parse_query
 from ossie_ost.parser import (
     Command,
     Kind,
@@ -619,7 +619,7 @@ def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table
 def _execute_json(session: Session, model: str, query: str) -> str:
     lowering = _lower(session, model, query)
     # A binding's errors come after those of Section 8.
-    cols = json_binding.columns(parse_query(query))
+    cols = json_binding.columns(parse_query(query), Model(session.catalog.models[model.lower()]))
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
     table = session.query(expand(lowering.sql, catalog), False)
     return json_binding.render(cols, table.families, table.rows)

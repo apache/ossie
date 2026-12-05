@@ -202,10 +202,10 @@ Column names need not be unique, and equal names are not an error. References to
 
 The result is a JSON object with two members:
 
-- `columns`: an array with one object for each column of Section 3.6, in order. Its `name` is the alias of its entry, if given; otherwise, its reference as written in the query. Its `reference` is the reference as written, and its `sql_name` is the column's name in the SQL result binding (Section 3.8.1).
+- `columns`: an array with one object for each column of Section 3.6, in order. Its `reference` is the reference of its entry in the spelling of the model: the declared names of the dataset and of the field or metric, each in double quotes only if it is not a regular identifier (Layer 1), such as `orders.total_amount` or `"Order Lines".total`. Its `name` is the alias of its entry, if given; otherwise, its `reference`. Its `sql_name` is the column's name in the SQL result binding (Section 3.8.1).
 - `rows`: an array with one object for each row of Section 3.6, in any order. Each maps the `name` of every column to its value.
 
-A column without an alias is named by its whole reference, so dataset-scoped metrics of the same name need no alias. On the data in Appendix B.1, extended with `orders.total_amount` and `returns.total_amount`, the query of Section 1.3 with those metrics returns:
+A column without an alias is named by its whole reference, so dataset-scoped metrics of the same name need no alias, and the name does not depend on how the query spells the reference. On the data in Appendix B.1, extended with `orders.total_amount` and `returns.total_amount`, the query of Section 1.3 with those metrics returns:
 
 ```json
 {

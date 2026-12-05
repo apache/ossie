@@ -23,41 +23,51 @@ import json
 import re
 from collections.abc import Sequence
 
-from ossie_ost.lowering import Entry, LoweringError, Query, normalize
+from ossie_ost.lowering import Entry, LoweringError, Model, Query, normalize, normalize_name
 
 NUMERIC_FAMILIES = {"integer", "decimal", "real", "double"}
 JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+REGULAR = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
-def column_name(entry: Entry) -> str:
-    """Return the alias of an entry, if given, or else its reference as written."""
-    return entry.name if entry.alias is not None else entry.text
+def _identifier(name: str) -> str:
+    """Write a name of the model as an identifier, in quotes only if it is not regular."""
+    return name if REGULAR.fullmatch(name) else '"' + name.replace('"', '""') + '"'
 
 
-def _identifiers(entry: Entry) -> tuple[str, ...]:
-    """Return the normalized identifiers of an entry's column name."""
-    if entry.alias is not None:
-        return (normalize(entry.alias),)
-    return tuple(normalize(p) for p in entry.parts)
+def _model_names(entry: Entry, model: Model) -> tuple[str, ...]:
+    """Return the names, as the model spells them, that an entry's reference resolves to."""
+    ref = model.resolve(entry.parts)
+    if ref is None:
+        raise LoweringError("E_NAME_NOT_FOUND", f"{entry.text} does not resolve")
+    return (ref.name,) if ref.dataset is None else (ref.dataset.name, ref.name)
 
 
-def columns(query: Query) -> list[dict[str, str]]:
+def columns(query: Query, model: Model) -> list[dict[str, str]]:
     """Return the column descriptions of a query's result, in query order.
 
-    Raises E_NAME_COLLISION if two columns have the same name, as strings
-    or after identifier normalization.
+    A column without an alias is named by its reference in the model's
+    spelling. Raises E_NAME_COLLISION if two columns have the same name,
+    as strings or after identifier normalization.
     """
-    entries = [*query.dimensions, *query.metrics]
+    cols = []
     seen: dict[object, int] = {}
-    for i, entry in enumerate(entries, 1):
-        for key in (column_name(entry), _identifiers(entry)):
+    for i, entry in enumerate([*query.dimensions, *query.metrics], 1):
+        names = _model_names(entry, model)
+        reference = ".".join(_identifier(n) for n in names)
+        if entry.alias is not None:
+            name, identifiers = entry.name, (normalize(entry.alias),)
+        else:
+            name, identifiers = reference, tuple(normalize_name(n) for n in names)
+        for key in (name, identifiers):
             if key in seen:
                 raise LoweringError(
                     "E_NAME_COLLISION",
-                    f"columns {seen[key]} and {i} are both named {column_name(entry)} in the JSON result binding",
+                    f"columns {seen[key]} and {i} are both named {name} in the JSON result binding",
                 )
             seen[key] = i
-    return [{"name": column_name(e), "reference": e.text, "sql_name": e.name} for e in entries]
+        cols.append({"name": name, "reference": reference, "sql_name": entry.name})
+    return cols
 
 
 def _value(cell: str | None, family: str) -> str:

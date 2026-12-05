@@ -618,7 +618,8 @@ that are deterministic:
 : Lowers and executes *query*, as `executeLower` does, and returns
   the result in the JSON result binding of Section 3.8.2 of
   `core-spec/wide_table_semantics.md`, as a string: one line for each
-  column and each row, with the rows sorted. If two columns have the
+  column and each row, with the rows sorted. A column without an alias
+  is named by its reference, in the spelling of *model*. If two columns have the
   same name, the result is an error that starts with
   `E_NAME_COLLISION`; it is raised only if the lowering raises no
   error. For example:

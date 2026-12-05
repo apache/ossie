@@ -23,35 +23,75 @@ from pathlib import Path
 import pytest
 
 from ossie_ost import run
+from ossie_ost.expander import Catalog
 from ossie_ost.json_binding import columns, render
-from ossie_ost.lowering import LoweringError, parse_query
+from ossie_ost.lowering import LoweringError, Model, parse_query
 
 COMPLIANCE = Path(__file__).parents[2] / "compliance"
 
+ODD_MODEL = """
+version: 0.3.0.dev0
+name: odd_model
+datasets:
+  - name: Order Lines
+    source: t.order_lines
+    fields:
+      - name: Line "Kind"
+        datatype: String
+        expression:
+          sql: kind
+    metrics:
+      - name: Total
+        datatype: Integer
+        expression:
+          sql: COUNT(*)
+"""
+
+
+def model(name: str = "retail_model") -> Model:
+    catalog = Catalog()
+    if name == "retail_model":
+        catalog.add_model(name, (COMPLIANCE / "wide_table" / "retail" / "retail_model.ossie.yaml").read_text())
+    else:
+        catalog.add_model(name, ODD_MODEL)
+    return Model(catalog.models[name])
+
+
+def cols(query: dict, name: str = "retail_model") -> list[dict[str, str]]:
+    return columns(parse_query(json.dumps(query)), model(name))
+
 
 def names(query: dict) -> list[str]:
-    return [c["name"] for c in columns(parse_query(json.dumps(query)))]
+    return [c["name"] for c in cols(query)]
 
 
-def test_default_name_is_the_reference_as_written():
-    query = {"dimensions": ["customers.region"], "metrics": ["Orders.total_amount", "returns.total_amount", "row_count"]}
-    assert names(query) == ["customers.region", "Orders.total_amount", "returns.total_amount", "row_count"]
+def test_default_name_is_the_reference_in_the_model_spelling():
+    query = {"dimensions": ["CUSTOMERS.Region"], "metrics": ["Orders.TOTAL_AMOUNT", "returns.total_amount", "ROW_COUNT"]}
+    assert cols(query) == [
+        {"name": "customers.region", "reference": "customers.region", "sql_name": "Region"},
+        {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "TOTAL_AMOUNT"},
+        {"name": "returns.total_amount", "reference": "returns.total_amount", "sql_name": "total_amount"},
+        {"name": "row_count", "reference": "row_count", "sql_name": "ROW_COUNT"},
+    ]
+
+
+def test_name_that_is_not_regular_is_quoted():
+    query = {"dimensions": ['"Order Lines"."Line ""Kind"""'], "metrics": ['"Order Lines".total']}
+    assert cols(query, "odd_model") == [
+        {"name": '"Order Lines"."Line ""Kind"""', "reference": '"Order Lines"."Line ""Kind"""', "sql_name": 'Line "Kind"'},
+        {"name": '"Order Lines".Total', "reference": '"Order Lines".Total', "sql_name": "total"},
+    ]
 
 
 def test_alias_names_its_column():
     query = {
         "dimensions": [{"field": "customers.region", "alias": "area"}],
-        "metrics": [{"metric": "orders.total_amount", "alias": '"Order Amount"'}],
+        "metrics": [{"metric": "Orders.total_amount", "alias": '"Order Amount"'}],
     }
-    assert columns(parse_query(json.dumps(query))) == [
+    assert cols(query) == [
         {"name": "area", "reference": "customers.region", "sql_name": "area"},
         {"name": "Order Amount", "reference": "orders.total_amount", "sql_name": "Order Amount"},
     ]
-
-
-def test_sql_name_is_the_final_identifier():
-    query = {"metrics": ["orders.total_amount", "returns.total_amount"]}
-    assert [c["sql_name"] for c in columns(parse_query(json.dumps(query)))] == ["total_amount", "total_amount"]
 
 
 def test_alias_equal_to_a_final_identifier_does_not_collide():
@@ -64,7 +104,7 @@ def test_alias_equal_to_a_final_identifier_does_not_collide():
     [
         # The same entry twice.
         {"metrics": ["orders.total_amount", "orders.total_amount"]},
-        # References that are equal after normalization.
+        # The same entry in two spellings.
         {"metrics": ["orders.total_amount", "ORDERS.Total_Amount"]},
         # Aliases that are equal after normalization.
         {
@@ -79,8 +119,14 @@ def test_alias_equal_to_a_final_identifier_does_not_collide():
 )
 def test_equal_names_collide(query):
     with pytest.raises(LoweringError) as e:
-        columns(parse_query(json.dumps(query)))
+        cols(query)
     assert e.value.code == "E_NAME_COLLISION"
+
+
+def test_unresolved_reference_raises():
+    with pytest.raises(LoweringError) as e:
+        cols({"metrics": ["orders.nope"]})
+    assert e.value.code == "E_NAME_NOT_FOUND"
 
 
 def test_render_values_and_row_order():
