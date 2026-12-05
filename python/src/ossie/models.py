@@ -649,13 +649,6 @@ NonEmptyStr = Annotated[str, Field(min_length=1)]
 DistinctNames = Annotated[list[NonEmptyStr], AfterValidator(_distinct)]
 
 
-class OssieConceptType(str, Enum):  # noqa: UP042
-    """Whether a concept is an entity type or a value type."""
-
-    ENTITY_TYPE = "EntityType"
-    VALUE_TYPE = "ValueType"
-
-
 class OssieMultiplicity(str, Enum):  # noqa: UP042
     """Multiplicity constraint on the last role of an ontology relationship."""
 
@@ -701,13 +694,14 @@ class OssieOntologyRelationship(BaseModel):
 class OssieConceptComponent(BaseModel):
     """A concept and the relationships where it plays the first role.
 
-    The schema calls this node `OntologyComponent`.
+    The schema calls this node `OntologyComponent`. Whether the concept is an
+    entity type or a value type follows from the list that holds it:
+    `OssieOntologyModel.entity_types` or `OssieOntologyModel.value_types`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    concept: NonEmptyStr
-    type: OssieConceptType
+    name: NonEmptyStr
     description: str | None = None
     extends: DistinctNames | None = None
     derived_by: DistinctNames | None = None
@@ -810,12 +804,19 @@ class OssieOntologyModel(OssieDocument):
     description: str | None = None
     ai_context: OssieAIContext | None = None
     requires: DistinctNames | None = None
-    ontology: list[OssieConceptComponent] = Field(..., min_length=1)
+    # The schema requires at least one of the two lists; see `_require_a_concept`.
+    entity_types: list[OssieConceptComponent] | None = Field(default=None, min_length=1)
+    value_types: list[OssieConceptComponent] | None = Field(default=None, min_length=1)
     # Deprecated by the schema; see `OssieOntologyMapping`.
     ontology_mappings: list[OssieOntologyMapping] | None = None
     annotations: dict[str, Any] | None = None
     # Namespace prefix -> the IRI it abbreviates, for `iri` values written as QNames.
     prefixes: dict[str, NonEmptyStr] | None = None
+
+    @model_validator(mode="after")
+    def _require_a_concept(self) -> OssieOntologyModel:
+        _require_any(self, "entity_types", "value_types")
+        return self
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:

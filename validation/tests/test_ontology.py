@@ -59,7 +59,7 @@ def _ontology(semantic_model: object) -> dict:
         "version": "0.3.0.dev0",
         "name": "sales",
         "ai_context": {"instructions": "Use for sales analysis"},
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "entity_types": [{"name": "Order"}],
         "ontology_mappings": [
             {
                 "name": "sales_mapping",
@@ -308,10 +308,9 @@ def _detailed_ontology() -> dict:
         "name": "sales",
         "prefixes": {"foaf": "http://xmlns.com/foaf/0.1/"},
         "requires": ["orders.total > 0"],
-        "ontology": [
+        "entity_types": [
             {
-                "concept": "Order",
-                "type": "EntityType",
+                "name": "Order",
                 "extends": ["Record"],
                 "identify_by": ["order_id"],
                 "iri": "http://example.org/Order",
@@ -328,6 +327,84 @@ def _detailed_ontology() -> dict:
     }
 
 
+def _ontology_schema_errors(document) -> list[str]:
+    return _VALIDATE.validate_schema(document, _schema("ontology/ontology.json"))
+
+
+def test_ontology_declares_entities_and_value_types_in_separate_lists():
+    document = _detailed_ontology()
+    document["value_types"] = [{"name": "OrderId", "extends": ["String"]}]
+
+    assert _ontology_schema_errors(document) == []
+
+
+def test_ontology_may_declare_only_value_types():
+    document = _detailed_ontology()
+    document["value_types"] = document.pop("entity_types")
+
+    assert _ontology_schema_errors(document) == []
+
+
+def _root_any_of_errors(validator, document) -> list[list]:
+    """Return the alternatives of each failed anyOf at the document root."""
+    return [
+        error.validator_value
+        for error in validator.iter_errors(document)
+        if error.validator == "anyOf" and not error.absolute_path
+    ]
+
+
+def test_ontology_requires_a_concept_list(ontology_validator):
+    """At least one of the two lists; jsonschema reports it as a failed anyOf."""
+    document = _detailed_ontology()
+    del document["entity_types"]
+
+    assert _root_any_of_errors(ontology_validator, document) == [[{"required": ["entity_types"]}, {"required": ["value_types"]}]]
+    assert len(list(ontology_validator.iter_errors(document))) == 1
+
+
+@pytest.mark.parametrize("key", ["entity_types", "value_types"])
+def test_ontology_concept_lists_cannot_be_empty(key):
+    document = _detailed_ontology()
+    document[key] = []
+
+    assert _ontology_schema_errors(document) == [f"[Schema] {key}: [] should be non-empty"]
+
+
+def test_ontology_rejects_the_former_ontology_list(ontology_validator):
+    """`ontology` was replaced by `entity_types` and `value_types`; the old key is not an alias."""
+    document = _detailed_ontology()
+    document["ontology"] = document.pop("entity_types")
+
+    assert _root_any_of_errors(ontology_validator, document) == [[{"required": ["entity_types"]}, {"required": ["value_types"]}]]
+    assert "[Schema] (root): Additional properties are not allowed ('ontology' was unexpected)" in _ontology_schema_errors(
+        document
+    )
+
+
+@pytest.mark.parametrize("key", ["entity_types", "value_types"])
+def test_ontology_concepts_are_named_by_name(key):
+    """A concept's own name is `name`; `concept` is kept for references to a concept."""
+    document = _detailed_ontology()
+    document[key] = [{"concept": "Order"}]
+
+    assert _ontology_schema_errors(document) == [
+        f"[Schema] {key} -> 0: 'name' is a required property",
+        f"[Schema] {key} -> 0: Additional properties are not allowed ('concept' was unexpected)",
+    ]
+
+
+@pytest.mark.parametrize("key, kind", [("entity_types", "EntityType"), ("value_types", "ValueType")])
+def test_ontology_concepts_no_longer_declare_a_type(key, kind):
+    """The list that holds a concept says what kind it is, so `type` is not a concept property."""
+    document = _detailed_ontology()
+    document[key] = [{"name": "Order", "type": kind}]
+
+    assert _ontology_schema_errors(document) == [
+        f"[Schema] {key} -> 0: Additional properties are not allowed ('type' was unexpected)"
+    ]
+
+
 def _only_min_length_paths(validator, document) -> list[tuple]:
     """Paths of the minLength errors, so a case cannot pass on another error."""
     return [tuple(error.absolute_path) for error in validator.iter_errors(document) if error.validator == "minLength"]
@@ -339,23 +416,23 @@ def _only_min_length_paths(validator, document) -> list[tuple]:
         (lambda d: d.update(name=""), ("name",)),
         (lambda d: d["prefixes"].update(foaf=""), ("prefixes", "foaf")),
         (lambda d: d.update(requires=[""]), ("requires", 0)),
-        (lambda d: d["ontology"][0].update(concept=""), ("ontology", 0, "concept")),
-        (lambda d: d["ontology"][0].update(extends=[""]), ("ontology", 0, "extends", 0)),
-        (lambda d: d["ontology"][0].update(identify_by=[""]), ("ontology", 0, "identify_by", 0)),
-        (lambda d: d["ontology"][0].update(iri=""), ("ontology", 0, "iri")),
-        (lambda d: d["ontology"][0]["relationships"][0].update(name=""), ("ontology", 0, "relationships", 0, "name")),
+        (lambda d: d["entity_types"][0].update(name=""), ("entity_types", 0, "name")),
+        (lambda d: d["entity_types"][0].update(extends=[""]), ("entity_types", 0, "extends", 0)),
+        (lambda d: d["entity_types"][0].update(identify_by=[""]), ("entity_types", 0, "identify_by", 0)),
+        (lambda d: d["entity_types"][0].update(iri=""), ("entity_types", 0, "iri")),
+        (lambda d: d["entity_types"][0]["relationships"][0].update(name=""), ("entity_types", 0, "relationships", 0, "name")),
         (
-            lambda d: d["ontology"][0]["relationships"][0].update(verbalizes=[""]),
-            ("ontology", 0, "relationships", 0, "verbalizes", 0),
+            lambda d: d["entity_types"][0]["relationships"][0].update(verbalizes=[""]),
+            ("entity_types", 0, "relationships", 0, "verbalizes", 0),
         ),
-        (lambda d: d["ontology"][0]["relationships"][0].update(iri=""), ("ontology", 0, "relationships", 0, "iri")),
+        (lambda d: d["entity_types"][0]["relationships"][0].update(iri=""), ("entity_types", 0, "relationships", 0, "iri")),
         (
-            lambda d: d["ontology"][0]["relationships"][0]["roles"][0].update(concept=""),
-            ("ontology", 0, "relationships", 0, "roles", 0, "concept"),
+            lambda d: d["entity_types"][0]["relationships"][0]["roles"][0].update(concept=""),
+            ("entity_types", 0, "relationships", 0, "roles", 0, "concept"),
         ),
         (
-            lambda d: d["ontology"][0]["relationships"][0]["roles"][0].update(name=""),
-            ("ontology", 0, "relationships", 0, "roles", 0, "name"),
+            lambda d: d["entity_types"][0]["relationships"][0]["roles"][0].update(name=""),
+            ("entity_types", 0, "relationships", 0, "roles", 0, "name"),
         ),
     ],
     ids=[
@@ -387,8 +464,8 @@ def test_ontology_still_accepts_an_empty_description(ontology_validator):
     """Descriptions are free text, so the constraint does not reach them."""
     document = _detailed_ontology()
     document["description"] = ""
-    document["ontology"][0]["description"] = ""
-    document["ontology"][0]["relationships"][0]["description"] = ""
+    document["entity_types"][0]["description"] = ""
+    document["entity_types"][0]["relationships"][0]["description"] = ""
 
     assert not _only_min_length_paths(ontology_validator, document)
 
@@ -402,21 +479,21 @@ def _only_unique_items_paths(validator, document) -> list[tuple]:
     "mutate, path",
     [
         (lambda d: d.update(requires=["1 = 1", "1 = 1"]), ("requires",)),
-        (lambda d: d["ontology"][0].update(extends=["Record", "Record"]), ("ontology", 0, "extends")),
-        (lambda d: d["ontology"][0].update(derived_by=["1 = 1", "1 = 1"]), ("ontology", 0, "derived_by")),
-        (lambda d: d["ontology"][0].update(identify_by=["order_id", "order_id"]), ("ontology", 0, "identify_by")),
-        (lambda d: d["ontology"][0].update(requires=["1 = 1", "1 = 1"]), ("ontology", 0, "requires")),
+        (lambda d: d["entity_types"][0].update(extends=["Record", "Record"]), ("entity_types", 0, "extends")),
+        (lambda d: d["entity_types"][0].update(derived_by=["1 = 1", "1 = 1"]), ("entity_types", 0, "derived_by")),
+        (lambda d: d["entity_types"][0].update(identify_by=["order_id", "order_id"]), ("entity_types", 0, "identify_by")),
+        (lambda d: d["entity_types"][0].update(requires=["1 = 1", "1 = 1"]), ("entity_types", 0, "requires")),
         (
-            lambda d: d["ontology"][0]["relationships"][0].update(derived_by=["1 = 1", "1 = 1"]),
-            ("ontology", 0, "relationships", 0, "derived_by"),
+            lambda d: d["entity_types"][0]["relationships"][0].update(derived_by=["1 = 1", "1 = 1"]),
+            ("entity_types", 0, "relationships", 0, "derived_by"),
         ),
         (
-            lambda d: d["ontology"][0]["relationships"][0].update(requires=["1 = 1", "1 = 1"]),
-            ("ontology", 0, "relationships", 0, "requires"),
+            lambda d: d["entity_types"][0]["relationships"][0].update(requires=["1 = 1", "1 = 1"]),
+            ("entity_types", 0, "relationships", 0, "requires"),
         ),
         (
-            lambda d: d["ontology"][0]["relationships"][0].update(verbalizes=["{Order} is identified by {OrderId}"] * 2),
-            ("ontology", 0, "relationships", 0, "verbalizes"),
+            lambda d: d["entity_types"][0]["relationships"][0].update(verbalizes=["{Order} is identified by {OrderId}"] * 2),
+            ("entity_types", 0, "relationships", 0, "verbalizes"),
         ),
     ],
     ids=[
@@ -450,7 +527,7 @@ def test_ontology_accepts_two_entries_that_differ_only_in_text(ontology_validato
     only the exact copies a producer emits by mistake.
     """
     document = _detailed_ontology()
-    document["ontology"][0]["requires"] = ["1 = 1", "1 = 1 "]
+    document["entity_types"][0]["requires"] = ["1 = 1", "1 = 1 "]
 
     assert not _only_unique_items_paths(ontology_validator, document)
 
@@ -653,22 +730,19 @@ def _sales_ontology() -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "sales",
-        "ontology": [
+        "entity_types": [
             {
-                "concept": "Party",
-                "type": "EntityType",
+                "name": "Party",
                 "relationships": [relationship("nr", "Integer")],
             },
             # Customer inherits nr from Party.
             {
-                "concept": "Customer",
-                "type": "EntityType",
+                "name": "Customer",
                 "extends": ["Party"],
                 "identify_by": ["nr"],
             },
             {
-                "concept": "Order",
-                "type": "EntityType",
+                "name": "Order",
                 "identify_by": ["nr"],
                 "relationships": [
                     relationship("nr", "Integer"),
@@ -741,7 +815,7 @@ def test_mapping_cross_checks_accept_resolving_references(offline, mapping_schem
 )
 def test_expression_only_mapping_requires_a_simple_identifier(offline, mapping_schema, tmp_path, identify_by):
     ontology = _sales_ontology()
-    order = next(c for c in ontology["ontology"] if c["concept"] == "Order")
+    order = next(c for c in ontology["entity_types"] if c["name"] == "Order")
     order["identify_by"] = identify_by
     mapping = _write_mapping_set(tmp_path, ontology=ontology)
 
@@ -772,7 +846,7 @@ def test_expression_only_mapping_uses_the_named_object_concept(offline, mapping_
 
 def test_expression_only_mapping_checks_the_referent_and_link_target(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
-    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    concepts = {c["name"]: c for c in ontology["entity_types"]}
     del concepts["Customer"]["identify_by"]
     concepts["Order"]["identify_by"].append("customer")
     mapping = _write_mapping_set(tmp_path, ontology=ontology)
@@ -804,7 +878,7 @@ def test_expression_only_mapping_checks_the_referent_and_link_target(offline, ma
 
 def test_expression_only_mapping_accepts_an_inherited_simple_identifier(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
-    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    concepts = {c["name"]: c for c in ontology["entity_types"]}
     # Party declares the identifier; Customer inherits it.
     concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
     mapping = _write_mapping_set(tmp_path, ontology=ontology)
@@ -829,13 +903,12 @@ def test_expression_only_mapping_accepts_an_inherited_simple_identifier(offline,
 )
 def test_expression_only_mapping_inherits_the_first_supertype_identifier(offline, mapping_schema, tmp_path, extends, expected):
     ontology = _sales_ontology()
-    concepts = {c["concept"]: c for c in ontology["ontology"]}
+    concepts = {c["name"]: c for c in ontology["entity_types"]}
     concepts["Party"]["identify_by"] = concepts["Customer"].pop("identify_by")
     # License has a compound identifier; the supertype written first decides.
-    ontology["ontology"].append(
+    ontology["entity_types"].append(
         {
-            "concept": "License",
-            "type": "EntityType",
+            "name": "License",
             "identify_by": ["acct", "seat_nr"],
             "relationships": [
                 {"name": name, "roles": [{"concept": "Integer"}], "verbalizes": ["{_} has {Integer}"]}
@@ -958,6 +1031,15 @@ def test_mapping_reference_must_name_the_document_it_resolves_to(offline, mappin
         f"[Reference] {reference} names 'something_else' but the document at iri '{iri}' is named '{actual}'",
         "[Reference] concept_mappings -> 0: concept 'Ordr' is not declared in the ontology",
     ]
+
+
+def test_mapping_concepts_resolve_on_value_types_too(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    ontology["value_types"] = [{"name": "OrderNumber", "extends": ["Integer"]}]
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append({"concept": "OrderNumber", "object_mappings": [{"expression": "orders.order_id"}]})
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
 
 
 def test_mapping_concepts_must_be_declared_in_the_ontology(offline, mapping_schema, tmp_path):
@@ -1644,26 +1726,28 @@ def test_mapping_reference_to_the_wrong_kind_of_document_is_reported_once(offlin
 
     errors = _cross_check(tmp_path, mapping_schema, mapping)
 
-    # One line for the document, not one per concept the mapping names.
-    assert errors == [
+    # One line for the document, not one per concept the mapping names. The
+    # first error is the root anyOf, whose default message repeats the document.
+    assert len(errors) == 1
+    assert errors[0].startswith(
         "[Reference] ontology_ref iri './sales.semantic_model.yaml' does not validate against "
-        "ontology/ontology.json (2 error(s), the first at (root): 'ontology' is a required "
-        "property), so its concepts are not checked"
-    ]
+        "ontology/ontology.json (2 error(s), the first at (root): {"
+    )
+    assert errors[0].endswith("is not valid under any of the given schemas), so its concepts are not checked")
 
 
 @pytest.mark.parametrize(
     "mutate, label, expected",
     [
         (
-            lambda o, m: o["ontology"][2].update(concept=["Order"]),
+            lambda o, m: o["entity_types"][2].update(name=["Order"]),
             "ontology_ref",
-            "ontology -> 2 -> concept: ['Order'] is not of type 'string'",
+            "entity_types -> 2 -> name: ['Order'] is not of type 'string'",
         ),
         (
-            lambda o, m: o["ontology"][2]["relationships"][1].update(roles={"concept": "Customer"}),
+            lambda o, m: o["entity_types"][2]["relationships"][1].update(roles={"concept": "Customer"}),
             "ontology_ref",
-            "ontology -> 2 -> relationships -> 1 -> roles: {'concept': 'Customer'} is not of type 'array'",
+            "entity_types -> 2 -> relationships -> 1 -> roles: {'concept': 'Customer'} is not of type 'array'",
         ),
         (
             lambda o, m: m["datasets"][0].update(name=["orders"]),
