@@ -1204,9 +1204,10 @@ def validate_metric_references(data: dict) -> list[str]:
     An unqualified name, another metric outside AGG, a dataset the model does
     not declare or a field the dataset does not is a warning for now. A misused
     AGG call (an argument that is not a single dataset.metric reference, or a
-    FILTER) is an error: no model written before AGG was allowed can contain
-    one. Dialects sqlglot cannot parse are skipped and an expression that does
-    not parse is left to the SQL check.
+    postfix modifier such as a FILTER or OVER clause) is an error: no model
+    written before AGG was allowed can contain one. Dialects sqlglot cannot
+    parse are skipped and an expression that does not parse is left to the SQL
+    check.
     """
     if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
         return []
@@ -1248,8 +1249,8 @@ def validate_metric_references(data: dict) -> list[str]:
                 if arg is not None:
                     agg_arguments.update(id(c) for c in arg.find_all(exp.Column))
                 message = agg_argument_problem(arg, fields, dataset_metrics, declared_metrics)
-                if message is None and isinstance(call.parent, exp.Filter):
-                    message = f"AGG({arg.sql()}) has a FILTER (WHERE ...) clause; AGG does not take one"
+                if message is None and (modifier := agg_call_modifier(call)):
+                    message = f"AGG({arg.sql()}) has {modifier}; AGG does not take one"
                 if message:
                     findings.append(f"[Reference] {context}: {message}")
             seen = set()
@@ -1316,6 +1317,87 @@ def agg_argument_problem(
     if name in fields[table]:
         return f"AGG({written}) names a field, and fields are never measures; {expected}"
     return f"AGG({written}): '{metric_label}' is not a dataset-scoped metric of dataset '{dataset_label}'"
+
+
+# sqlglot node classes for the postfix modifiers of a function call, each with
+# how the construct reads in an error message. sqlglot parses a modifier as a
+# node that wraps the call, and AGG takes none of them (see
+# agg_call_modifier). Named as strings, like _NON_PORTABLE_NODES, so the module
+# still imports when sqlglot does not. _is_windowed lists these too, Window
+# aside, but it asks a different question: whether one of them stands between a
+# call and a Window. The two lists are deliberately not kept in step, because a
+# modifier that AGG may not take is not necessarily one that sqlglot can place
+# under a Window.
+_AGG_CALL_MODIFIERS = (
+    ("Filter", "a FILTER (WHERE ...) clause"),
+    ("Window", "an OVER clause"),
+    ("IgnoreNulls", "an IGNORE NULLS clause"),
+    ("RespectNulls", "a RESPECT NULLS clause"),
+    ("WithinGroup", "a WITHIN GROUP (ORDER BY ...) clause"),
+)
+
+
+def agg_call_modifier(call) -> str | None:
+    """Name the postfix modifier applied to an AGG call, or None when it has none.
+
+    This version defines two uses of AGG and both are bare calls,
+    `AGG(dataset.metric)` and `AGG(source.measure)`; a metric "may call `AGG`
+    only in the forms that Measure Evaluation: `AGG` lists"
+    (expression_language.md, Reserved Constructs). A modifier makes the call a
+    form that section does not list, so each is an error, and this reads the
+    rest of a call as agg_argument_problem and source_agg_problem read its
+    argument: by the single form the specification gives, not by enumerating
+    the ways to depart from it.
+
+    Metric Scoping states the prohibition once per use, and not in the same
+    words. Rule 7 says a dataset-scoped metric "MUST NOT call `AGG` in any
+    other way", which reaches a modifier directly; rule 6 says a model-scoped
+    metric "MUST NOT refer to a metric in any other way", which is about the
+    reference rather than the call. Both rules name the `FILTER (WHERE ...)`
+    clause outright, so for the model-scoped use the other modifiers rest on
+    Reserved Constructs and Measure Evaluation above.
+
+    The specification spells out only `FILTER (WHERE ...)`, because that is the
+    clause the aggregation section grants to every other aggregate
+    (expression_language.md, Filtered Aggregation), so it is the one a reader
+    would expect to carry over. The others each modify an aggregation that AGG
+    does not itself perform: `AGG(m)` evaluates the measure `m` over m's own
+    input set, wherever the consuming query puts the call
+    (relational_semantics.md, Sections 6 and 8.1). `OVER` would redefine that
+    input set, and windowing a measure is an engine extension the base
+    semantics leave out (Section 5.3); a null treatment or `WITHIN GROUP`
+    clause belongs to the aggregate inside the measure's own definition, which
+    is written where that measure is defined.
+
+    `WITHIN GROUP`, `FILTER` and `OVER` are the postfix clauses the portable
+    grammar gives a function call (grammar/OssieExpression.g4, functionCall),
+    so a parser of the language accepts them on AGG as readily as on any other
+    call and this rule is the only thing that rejects them there. A null
+    treatment clause is in that grammar nowhere, not even as a token, so a
+    parser of the language rejects it on any call; sqlglot parses it, and
+    naming it here keeps the rule whole whatever the parser in hand accepts.
+
+    Modifiers stack, as in `AGG(m) IGNORE NULLS OVER ()`, and the innermost one
+    is named: the call is wrong until every one of them is gone, so naming one
+    keeps a call to a single finding.
+
+    Only the call a modifier applies to is read as modified, which is the one
+    in the wrapper's `this`, through any parentheses around it: a modifier on
+    `(AGG(m))` modifies that call. A window holds its PARTITION BY list
+    directly, so the AGG in `SUM(x) OVER (PARTITION BY AGG(m))` is a child of
+    the Window without being the windowed call; it is misplaced for another
+    reason, which is not this function's finding.
+    """
+    node = call
+    while isinstance(node.parent, exp.Paren) and node.arg_key == "this":
+        node = node.parent
+    if node.arg_key != "this":
+        return None
+    for name, description in _AGG_CALL_MODIFIERS:
+        node_cls = getattr(exp, name, None)
+        if node_cls is not None and isinstance(node.parent, node_cls):
+            return description
+    return None
 
 
 def validate_field_shadowing(data: dict) -> list[str]:
@@ -2640,11 +2722,11 @@ def validate_field_scoping(data: dict) -> list[str]:
 def source_agg_problem(call, field_names: frozenset[str]) -> str | None:
     """Return why a dataset-scoped metric's AGG call is not AGG(source.measure).
 
-    None means the call is a single source.measure reference with no FILTER
-    clause (spec.md, Metric Scoping, rule 7); every other case, including a
-    FILTER clause, returns an error message. The document does not declare
-    which source columns are measures, so only the form of the call is checked
-    (rule 9).
+    None means the call is a bare single source.measure reference (spec.md,
+    Metric Scoping, rule 7); every other case, including a postfix modifier
+    such as a FILTER or OVER clause (see agg_call_modifier), returns an error
+    message. The document does not declare which source columns are measures,
+    so only the form of the call is checked (rule 9).
     """
     expected = "AGG in a dataset-scoped metric takes a single source.measure reference"
     arg = call.this
@@ -2659,8 +2741,8 @@ def source_agg_problem(call, field_names: frozenset[str]) -> str | None:
             f"precedence over the source qualifier, so this dataset's metrics cannot "
             f"refer to source measures"
         )
-    if isinstance(call.parent, exp.Filter):
-        return f"AGG({arg.sql()}) has a FILTER (WHERE ...) clause; AGG does not take one"
+    if modifier := agg_call_modifier(call):
+        return f"AGG({arg.sql()}) has {modifier}; AGG does not take one"
     return None
 
 
@@ -2668,7 +2750,7 @@ def validate_agg_placement(data: dict) -> list[str]:
     """Report misplaced AGG calls.
 
     Report AGG in a field expression, and an AGG call in a dataset-scoped
-    metric that is not AGG(source.measure) without a FILTER clause.
+    metric that is not a bare AGG(source.measure).
 
     This version allows AGG only in metrics (expression_language.md, Measure
     Evaluation: AGG): as AGG(dataset.metric) in a model-scoped metric, which

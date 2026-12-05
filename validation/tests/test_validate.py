@@ -4661,6 +4661,19 @@ def test_warns_on_a_bare_dataset_scoped_metric_reference() -> None:
             "AGG(orders.order_revenue) FILTER (WHERE orders.customer_id = 1)",
             "has a FILTER (WHERE ...) clause; AGG does not take one",
         ),
+        ("AGG(orders.order_revenue) OVER ()", "has an OVER clause; AGG does not take one"),
+        ("(AGG(orders.order_revenue)) OVER ()", "has an OVER clause; AGG does not take one"),
+        (
+            "AGG(orders.order_revenue) OVER (PARTITION BY orders.customer_id)",
+            "has an OVER clause; AGG does not take one",
+        ),
+        ("AGG(orders.order_revenue) OVER w", "has an OVER clause; AGG does not take one"),
+        ("AGG(orders.order_revenue) IGNORE NULLS", "has an IGNORE NULLS clause; AGG does not take one"),
+        ("AGG(orders.order_revenue) RESPECT NULLS", "has a RESPECT NULLS clause; AGG does not take one"),
+        (
+            "AGG(orders.order_revenue) WITHIN GROUP (ORDER BY orders.customer_id)",
+            "has a WITHIN GROUP (ORDER BY ...) clause; AGG does not take one",
+        ),
     ],
 )
 def test_rejects_an_invalid_agg_call(expression: str, expected: str) -> None:
@@ -4785,6 +4798,25 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
             "AGG(source.revenue) FILTER (WHERE order_id = 1)",
             "AGG(source.revenue) has a FILTER (WHERE ...) clause; AGG does not take one",
         ),
+        ("AGG(source.revenue) OVER ()", "AGG(source.revenue) has an OVER clause; AGG does not take one"),
+        ("(AGG(source.revenue)) OVER ()", "AGG(source.revenue) has an OVER clause; AGG does not take one"),
+        (
+            "AGG(source.revenue) OVER (PARTITION BY total_usd)",
+            "AGG(source.revenue) has an OVER clause; AGG does not take one",
+        ),
+        ("agg(source.revenue) OVER ()", "AGG(source.revenue) has an OVER clause; AGG does not take one"),
+        (
+            "AGG(source.revenue) IGNORE NULLS",
+            "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one",
+        ),
+        (
+            "AGG(source.revenue) RESPECT NULLS",
+            "AGG(source.revenue) has a RESPECT NULLS clause; AGG does not take one",
+        ),
+        (
+            "AGG(source.revenue) WITHIN GROUP (ORDER BY total_usd)",
+            "AGG(source.revenue) has a WITHIN GROUP (ORDER BY ...) clause; AGG does not take one",
+        ),
     ],
 )
 def test_rejects_an_invalid_dataset_scoped_agg_call(expression: str, expected: str) -> None:
@@ -4797,6 +4829,98 @@ def test_rejects_an_invalid_dataset_scoped_agg_call(expression: str, expected: s
     assert len(errors) == 1, errors
     assert errors[0].startswith("[Scope] Metric 'orders.revenue_total' in model 'm' (OSSIE_SQL_2026): ")
     assert expected in errors[0]
+    assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("AGG(source.revenue)", None),
+        ("AGG(source.revenue) FILTER (WHERE order_id = 1)", "a FILTER (WHERE ...) clause"),
+        ("AGG(source.revenue) OVER ()", "an OVER clause"),
+        ("AGG(source.revenue) IGNORE NULLS", "an IGNORE NULLS clause"),
+        ("AGG(source.revenue) RESPECT NULLS", "a RESPECT NULLS clause"),
+        ("AGG(source.revenue) WITHIN GROUP (ORDER BY order_id)", "a WITHIN GROUP (ORDER BY ...) clause"),
+        # The innermost modifier of a stack, so one call gives one finding.
+        ("AGG(source.revenue) IGNORE NULLS OVER ()", "an IGNORE NULLS clause"),
+        ("AGG(source.revenue) FILTER (WHERE order_id = 1) OVER ()", "a FILTER (WHERE ...) clause"),
+        # Parentheses are transparent: the modifier still modifies the call.
+        ("(AGG(source.revenue)) OVER ()", "an OVER clause"),
+        ("(AGG(source.revenue)) FILTER (WHERE order_id = 1)", "a FILTER (WHERE ...) clause"),
+        ("(AGG(source.revenue)) IGNORE NULLS", "an IGNORE NULLS clause"),
+        ("(AGG(source.revenue)) WITHIN GROUP (ORDER BY order_id)", "a WITHIN GROUP (ORDER BY ...) clause"),
+        ("(AGG(source.revenue))", None),
+        # Not the modified call: the AGG is in the window's PARTITION BY list,
+        # which parentheses around it do not change.
+        ("SUM(total_usd) OVER (PARTITION BY AGG(source.revenue))", None),
+        ("SUM(total_usd) OVER (PARTITION BY (AGG(source.revenue)))", None),
+        # Not a modifier of the AGG call: the AGG is in the FILTER predicate.
+        ("COUNT(order_id) FILTER (WHERE AGG(source.revenue) > 0)", None),
+    ],
+)
+def test_agg_call_modifier_names_the_modifier_of_the_call(expression: str, expected: str | None) -> None:
+    tree, _ = _VALIDATE._parse_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    calls = list(tree.find_all(_VALIDATE.exp.Agg))
+
+    assert len(calls) == 1, expression
+    assert _VALIDATE.agg_call_modifier(calls[0]) == expected
+
+
+def test_a_stack_of_agg_modifiers_is_reported_once() -> None:
+    # Every modifier has to go before the call is valid, so naming the
+    # innermost one keeps the call to a single finding.
+    document = _orders_metrics(revenue_total="AGG(source.revenue) IGNORE NULLS OVER ()")
+
+    errors = _source_measure_findings(document)
+
+    assert len(errors) == 1, errors
+    assert "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one" in errors[0]
+
+
+def test_an_agg_in_a_window_partition_is_not_read_as_a_modified_call() -> None:
+    # The AGG is a child of the window without being the windowed call, so it
+    # is not reported as a call with an OVER clause.
+    document = _orders_metrics(revenue_total="SUM(total_usd) OVER (PARTITION BY AGG(source.revenue))")
+
+    assert [error for error in _source_measure_findings(document) if "does not take one" in error] == []
+
+
+def test_the_agg_argument_is_reported_before_its_modifier() -> None:
+    # A call whose argument is wrong too gives the argument finding, which is
+    # the more basic of the two, and still only one finding.
+    document = _orders_metrics(order_count="COUNT(*)", revenue_total="AGG(total_usd) OVER ()")
+
+    errors = _source_measure_findings(document)
+
+    assert len(errors) == 1, errors
+    assert "AGG(total_usd): AGG in a dataset-scoped metric takes" in errors[0]
+
+
+def test_an_ordinary_aggregate_in_a_metric_may_still_be_windowed() -> None:
+    # The rule is about AGG, which evaluates a measure over the measure's own
+    # input set; it does not reach the other aggregates of a metric.
+    document = _orders_metrics(revenue_total="SUM(total_usd) OVER (PARTITION BY customer_id) / COUNT(order_id)")
+
+    assert _source_measure_findings(document) == []
+
+
+def test_agg_modifier_checks_skip_other_dialects() -> None:
+    # AGG is defined for OSSIE_SQL_2026 only, so in another dialect a modified
+    # AGG call is an ordinary windowed function call.
+    document = _renamed_model()
+    document["datasets"][0]["metrics"] = [_metric("revenue_total", "AGG(total_usd) OVER ()", "SNOWFLAKE")]
+
+    assert _source_measure_findings(document) == []
+    assert _VALIDATE.validate_agg_placement(document) == []
+
+
+def test_a_modified_agg_call_in_a_model_scoped_metric_is_reported_once() -> None:
+    document = _model_metric_over_order_revenue("AGG(orders.order_revenue) OVER (PARTITION BY orders.customer_id)")
+
+    errors = _field_reference_findings(document)
+
+    assert len(errors) == 1, errors
+    assert "AGG(orders.order_revenue) has an OVER clause; AGG does not take one" in errors[0]
     assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
 
 
