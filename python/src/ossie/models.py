@@ -194,6 +194,7 @@ class OssieDialect(str, Enum):  # noqa: UP042
     REDSHIFT = "REDSHIFT"
     PYICEBERG = "PYICEBERG"
     OMNI = "OMNI"
+    DUCKDB = "DUCKDB"
 
 
 class OssieDataType(str, Enum):  # noqa: UP042
