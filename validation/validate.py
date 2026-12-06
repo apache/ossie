@@ -1984,6 +1984,19 @@ def _is_literal_operand(node) -> bool:
     return _arithmetic_constant(node) is not None or isinstance(node, (exp.Boolean, exp.Null, exp.Literal))
 
 
+def _literal_value(node):
+    """Return the literal *node* stands for, reading through parentheses and ``CAST``.
+
+    ``DATE '2024-01-01'`` and ``'2024-01-01'::DATE`` parse as a ``CAST`` of a
+    string literal, and ``CAST(NULL AS VARCHAR)`` is NULL. A ``TRY_CAST`` is not
+    read through, since it may give NULL for a value that is not. Anything that
+    is not a literal gives ``None``.
+    """
+    while isinstance(node, exp.Paren) or (isinstance(node, exp.Cast) and not isinstance(node, exp.TryCast)):
+        node = node.this
+    return node if _is_literal_operand(node) else None
+
+
 def _column_key(column) -> str:
     """Return a column reference with its qualifier.
 
@@ -1997,9 +2010,10 @@ def _comparison_operand(node) -> str:
     """One side of a comparison, ignoring dialect spelling of the same value.
 
     Anything but a column or a literal is keyed by its SQL, rendered in lower
-    case. ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')`` then
-    share a key, and a call has two when two dialects parse it differently or
-    when one entry quotes a column in it.
+    case with its identifiers unquoted, as ``_column_key`` reads a bare column.
+    ``STARTSWITH("STATUS", 'A')`` and ``STARTSWITH(status, 'A')`` then share a
+    key, and so do ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')``.
+    A call has two keys when two dialects parse it differently.
     """
     if node is None:
         return ""
@@ -2017,6 +2031,9 @@ def _comparison_operand(node) -> str:
         return "null"
     if isinstance(node, exp.Literal):
         return f"'{node.name}'"
+    node = node.copy()
+    for identifier in node.find_all(exp.Identifier):
+        identifier.set("quoted", False)
     return " ".join(node.sql().lower().split())
 
 
@@ -2067,6 +2084,45 @@ _IMPURE_CALLS = {
 
 def _predicate_token(node) -> str:
     """Normalise one comparison so operand order and IN-list order do not matter."""
+    negated = _is_negated(node, bool(node.args.get("negate") or node.args.get("is_not")))
+    plain = _null_safe_as_plain(node, negated)
+    if plain is not None:
+        node, negated = plain
+    token = _comparison_token(node)
+    return f"NOT({token})" if negated else token
+
+
+def _null_safe_as_plain(node, negated: bool):
+    """Return the plain comparison a null-safe one filters as, with its negation.
+
+    ``x IS NOT DISTINCT FROM NULL`` is ``x IS NULL``, and ``x IS DISTINCT FROM
+    NULL`` is ``x IS NOT NULL``. Against any other literal, ``x IS NOT DISTINCT
+    FROM 'EU'`` keeps the rows ``x = 'EU'`` keeps, as ``DECODE(x, 'EU', ...)``
+    does (``_decode_comparisons``). Under a ``NOT`` the two differ, since only
+    the null-safe one keeps a row where ``x`` is NULL, so a negated one is left
+    as it is, and so is ``x IS DISTINCT FROM 'EU'``. Return ``None`` for any
+    other comparison.
+    """
+    if not isinstance(node, (exp.NullSafeEQ, exp.NullSafeNEQ, exp.EqualNull)):
+        return None
+    equal = not isinstance(node, exp.NullSafeNEQ)
+    operands = (node.this, node.args.get("expression"))
+    for operand, other in (operands, operands[::-1]):
+        if operand is None or other is None:
+            return None
+        literal = _literal_value(operand)
+        if literal is None:
+            continue
+        if isinstance(literal, exp.Null):
+            return exp.Is(this=other.copy(), expression=exp.Null()), negated != (not equal)
+        if equal and not negated:
+            return exp.EQ(this=other.copy(), expression=operand.copy()), False
+        return None
+    return None
+
+
+def _comparison_token(node) -> str:
+    """Write one comparison, ignoring operand order, IN-list order and any ``NOT``."""
     # Snowflake's EQUAL_NULL(a, b) is a IS NOT DISTINCT FROM b.
     kind = "NULLSAFEEQ" if isinstance(node, exp.EqualNull) else type(node).__name__.upper()
     left = _comparison_operand(node.this)
@@ -2091,10 +2147,6 @@ def _predicate_token(node) -> str:
             if (left_is_lit != right_is_lit and left_is_lit) or (left_is_lit == right_is_lit and left > right):
                 kind, left, right = _FLIPPED_COMPARISON[kind], right, left
         token = f"{kind}({left},{right})"
-
-    is_neg = bool(node.args.get("negate") or node.args.get("is_not"))
-    if _is_negated(node, is_neg):
-        token = f"NOT({token})"
     return token
 
 
@@ -2156,26 +2208,21 @@ def _is_searched_decode(decode) -> bool:
     return isinstance(operand, exp.Boolean) and operand.this is True
 
 
-def _decode_comparisons(tree) -> Iterator["exp.Binary"]:
+def _decode_comparisons(tree) -> Iterator["exp.NullSafeEQ"]:
     """Yield the comparison each search value of a ``DECODE`` makes.
 
     ``DECODE(region, 'EU', amount)`` filters as ``CASE region WHEN 'EU' THEN
-    amount END``. Unlike that ``CASE``, ``DECODE`` matches NULL to NULL, so
-    only a literal other than NULL is ``x = v``. NULL is ``x IS NULL``, and
-    any other search value is ``x IS NOT DISTINCT FROM y``.
+    amount END``, except that ``DECODE`` matches NULL to NULL, so each search
+    value is ``x IS NOT DISTINCT FROM y``. ``_predicate_token`` reads one
+    against a literal as the plain comparison it filters as
+    (``_null_safe_as_plain``): ``x = 'EU'``, or ``x IS NULL`` for NULL.
     """
     for decode in tree.find_all(exp.DecodeCase):
         if _is_searched_decode(decode):
             continue
         operand = decode.expressions[0]
         for search in _decode_search_values(decode):
-            if not _is_literal_operand(search):
-                compare = exp.NullSafeEQ
-            elif isinstance(search.unnest(), exp.Null):
-                compare = exp.Is
-            else:
-                compare = exp.EQ
-            yield compare(this=operand.copy(), expression=search.copy())
+            yield exp.NullSafeEQ(this=operand.copy(), expression=search.copy())
 
 
 # What a boolean condition may nest a test under.

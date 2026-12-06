@@ -4096,7 +4096,7 @@ def _warning_text(errors: list) -> list[str]:
     ("left", "right", "fragments"),
     [
         ("SUM(amount)", "AVG(amount)", ["SUM", "AVG"]),
-        ("COUNT(amount)", "COUNT(DISTINCT amount)", ["COUNT", "COUNT|DISTINCT"]),
+        ("COUNT(amount)", "COUNT(DISTINCT amount)", ["ANSI_SQL=['COUNT']", "SNOWFLAKE=['COUNT|DISTINCT']"]),
         ("SUM(amount)", "SUM(price)", ["amount", "price"]),
         ("SUM(amount) * 1.08", "SUM(amount) * 1.18", ["1.08", "1.18"]),
         ("SUM(amount) * (1.08)", "SUM(amount) * (1.18)", ["1.08", "1.18"]),
@@ -4115,27 +4115,27 @@ def _warning_text(errors: list) -> list[str]:
         (
             "SUM(CASE WHEN status IN (1, 2) THEN amt ELSE 0 END)",
             "SUM(CASE WHEN status NOT IN (1, 2) THEN amt ELSE 0 END)",
-            ["IN(status,[1,2])", "NOT(IN(status,[1,2]))"],
+            ["ANSI_SQL=['IN(status,[1,2])']", "SNOWFLAKE=['NOT(IN(status,[1,2]))']"],
         ),
         (
             "SUM(CASE WHEN col IS NULL THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col IS NOT NULL THEN amt ELSE 0 END)",
-            ["IS(col,null)", "NOT(IS(col,null))"],
+            ["ANSI_SQL=['IS(col,null)']", "SNOWFLAKE=['NOT(IS(col,null))']"],
         ),
         (
             "SUM(CASE WHEN col BETWEEN 1 AND 10 THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT BETWEEN 1 AND 10 THEN amt ELSE 0 END)",
-            ["BETWEEN(col,1,10)", "NOT(BETWEEN(col,1,10))"],
+            ["ANSI_SQL=['BETWEEN(col,1,10)']", "SNOWFLAKE=['NOT(BETWEEN(col,1,10))']"],
         ),
         (
             "SUM(CASE WHEN col LIKE '%foo%' THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT LIKE '%foo%' THEN amt ELSE 0 END)",
-            ["LIKE(col,'%foo%')", "NOT(LIKE(col,'%foo%'))"],
+            ["ANSI_SQL=[\"LIKE(col,'%foo%')\"]", "SNOWFLAKE=[\"NOT(LIKE(col,'%foo%'))\"]"],
         ),
         (
             "SUM(CASE WHEN col ILIKE '%foo%' THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT ILIKE '%foo%' THEN amt ELSE 0 END)",
-            ["ILIKE(col,'%foo%')", "NOT(ILIKE(col,'%foo%'))"],
+            ["ANSI_SQL=[\"ILIKE(col,'%foo%')\"]", "SNOWFLAKE=[\"NOT(ILIKE(col,'%foo%'))\"]"],
         ),
         (
             "SUM(CASE WHEN other IS DISTINCT FROM col THEN amt ELSE 0 END)",
@@ -4214,13 +4214,37 @@ def _warning_text(errors: list) -> list[str]:
         (
             "SUM(DECODE(region, home_region, amount))",
             "SUM(CASE region WHEN home_region THEN amount END)",
-            ["NULLSAFEEQ(home_region,region)", "EQ(home_region,region)"],
+            ["ANSI_SQL=['NULLSAFEEQ(home_region,region)']", "SNOWFLAKE=['EQ(home_region,region)']"],
+        ),
+        # A TRY_CAST may give NULL, so it is not read as the literal it holds.
+        (
+            "SUM(CASE code WHEN TRY_CAST('7' AS INT) THEN amount END)",
+            "SUM(DECODE(code, TRY_CAST('7' AS INT), amount))",
+            ["ANSI_SQL=[\"EQ(code,try_cast('7' as int))\"]", "SNOWFLAKE=[\"NULLSAFEEQ(code,try_cast('7' as int))\"]"],
+        ),
+        # A null-safe comparison against a literal is the plain one only where
+        # both drop a NULL: not under NOT, and not as IS DISTINCT FROM.
+        (
+            "SUM(amount) FILTER (WHERE NOT (region IS NOT DISTINCT FROM 'EU'))",
+            "SUM(amount) FILTER (WHERE NOT region = 'EU')",
+            ["ANSI_SQL=[\"NOT(NULLSAFEEQ(region,'EU'))\"]", "SNOWFLAKE=[\"NOT(EQ(region,'EU'))\"]"],
+        ),
+        (
+            "SUM(amount) FILTER (WHERE region IS DISTINCT FROM 'EU')",
+            "SUM(amount) FILTER (WHERE region <> 'EU')",
+            ["ANSI_SQL=[\"NULLSAFENEQ(region,'EU')\"]", "SNOWFLAKE=[\"NEQ(region,'EU')\"]"],
+        ),
+        # Unquoting a column in a call keeps its qualifier.
+        (
+            "SUM(amount) FILTER (WHERE STARTSWITH(orders.status, 'A'))",
+            'SUM(amount) FILTER (WHERE STARTSWITH("RETURNS"."STATUS", \'A\'))',
+            ["ANSI_SQL=[\"EQ(starts_with(orders.status, 'a'),1)\"]", "SNOWFLAKE=[\"EQ(starts_with(returns.status, 'a'),1)\"]"],
         ),
         # Only DECODE(TRUE, ...) is a searched CASE.
         (
             "SUM(DECODE(TRUE, is_active = 1, amount))",
             "SUM(DECODE(FALSE, is_active = 1, amount))",
-            ["ANSI_SQL=['EQ(is_active,1)']", "NULLSAFEEQ(is_active = 1,0)"],
+            ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['EQ(is_active = 1,0)', 'EQ(is_active,1)']"],
         ),
         (
             "SUM(CASE WHEN orders.region = 'EU' THEN orders.amount ELSE 0 END)",
@@ -4352,6 +4376,45 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("REDSHIFT", "SUM(DECODE(home_region, region, amt))"),
             ("DATABRICKS", "SUM(CASE WHEN home_region <=> region THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, home_region) THEN amt END)"),
+        ],
+        [
+            # A search value written as a CAST of a literal is that literal.
+            ("ANSI_SQL", "SUM(CASE order_date WHEN DATE '2024-01-01' THEN amt END)"),
+            ("SNOWFLAKE", "SUM(DECODE(order_date, DATE '2024-01-01', amt))"),
+            ("REDSHIFT", "SUM(DECODE(order_date, '2024-01-01'::DATE, amt))"),
+            ("DATABRICKS", "SUM(CASE WHEN order_date <=> DATE '2024-01-01' THEN amt END)"),
+        ],
+        [
+            # A null-safe comparison against a literal other than NULL keeps
+            # the rows the plain one keeps, as a DECODE over that literal does.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region IS NOT DISTINCT FROM 'EU')"),
+            ("DATABRICKS", "SUM(CASE WHEN 'EU' <=> region THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, 'EU') THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(region, 'EU', amt))"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE region = 'EU')"),
+        ],
+        [
+            # Against NULL it is IS NULL ...
+            ("ANSI_SQL", "SUM(CASE WHEN region IS NULL THEN amt END)"),
+            ("DATABRICKS", "SUM(CASE WHEN region <=> NULL THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, NULL) THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(region, CAST(NULL AS VARCHAR), amt))"),
+        ],
+        [
+            # ... and IS NOT NULL when negated, however it is spelled.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region IS NOT NULL)"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE region IS DISTINCT FROM NULL)"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE NOT (region <=> NULL))"),
+        ],
+        [
+            # A column quoted in a call is the column, as it is on its own.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE STARTSWITH(status, 'A'))"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE STARTSWITH(\"STATUS\", 'A'))"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE STARTSWITH(`Status`, 'A'))"),
+        ],
+        [
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE LOWER(status) = 'eu')"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE LOWER(\"STATUS\") = 'eu')"),
         ],
         [
             # DECODE(TRUE, ...) is a searched CASE.
