@@ -1374,8 +1374,13 @@ def agg_call_modifier(call) -> str | None:
     so a parser of the language accepts them on AGG as readily as on any other
     call and this rule is the only thing that rejects them there. A null
     treatment clause is in that grammar nowhere, not even as a token, so a
-    parser of the language rejects it on any call; sqlglot parses it, and
-    naming it here keeps the rule whole whatever the parser in hand accepts.
+    parser of the language rejects it on any call. sqlglot parses one, and
+    attaches a null treatment written among a function's arguments to that
+    function's call. `AGG(m IGNORE NULLS)` therefore parses as
+    `AGG(m) IGNORE NULLS` does, and both are reported here as an AGG call with
+    the clause. In `LAG(AGG(m) IGNORE NULLS) OVER (...)`, the clause is among
+    LAG's arguments, so sqlglot attaches it to LAG, and the AGG call is read
+    as bare.
 
     Modifiers stack, as in `AGG(m) IGNORE NULLS OVER ()`, and the innermost one
     is named: the call is wrong until every one of them is gone, so naming one
@@ -1385,8 +1390,11 @@ def agg_call_modifier(call) -> str | None:
     in the wrapper's `this`, through any parentheses around it: a modifier on
     `(AGG(m))` modifies that call. A window holds its PARTITION BY list
     directly, so the AGG in `SUM(x) OVER (PARTITION BY AGG(m))` is a child of
-    the Window without being the windowed call; it is misplaced for another
-    reason, which is not this function's finding.
+    the Window without being the windowed call, and a filter holds its
+    predicate the same way, so the AGG in `COUNT(x) FILTER (WHERE AGG(m) > 0)`
+    is not the filtered call either. Neither is read as modified. Whether an
+    AGG call may stand in such a place is a question of where AGG may appear,
+    not of the form of the call, and this function does not answer it.
     """
     node = call
     while isinstance(node.parent, exp.Paren) and node.arg_key == "this":
