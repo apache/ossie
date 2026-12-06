@@ -5616,8 +5616,8 @@ def test_metric_check_skips_a_dialect_entry_the_portable_sql_supersedes() -> Non
 def test_reference_checks_skip_a_dialect_this_validator_does_not_parse() -> None:
     # A dialect outside SQLGLOT_DIALECTS is carried, not read: validate_sql warns
     # once that it went unchecked, and these checks say nothing about it.
-    document = _renamed_model(metrics=[_metric("revenue", "SUM(total_usd)", dialect="DUCKDB")])
-    document["datasets"][0]["fields"].append(_field("total_eur", "total_usd * 0.9", dialect="DUCKDB"))
+    document = _renamed_model(metrics=[_metric("revenue", "SUM(total_usd)", dialect="ACME_SQL")])
+    document["datasets"][0]["fields"].append(_field("total_eur", "total_usd * 0.9", dialect="ACME_SQL"))
 
     assert _field_reference_findings(document) == []
 
