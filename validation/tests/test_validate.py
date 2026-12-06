@@ -5844,6 +5844,39 @@ def test_invalid_sql_is_reported_under_redshift() -> None:
     assert _is_error_not_warning(_VALIDATE.validate_sql(_unparseable_document("REDSHIFT")))
 
 
+def test_duckdb_is_parsed_as_sql() -> None:
+    # DuckDB is a SQL dialect sqlglot reads, so an expression in it is parsed
+    # with sqlglot's duckdb reader, not skipped.
+    assert _VALIDATE.SQLGLOT_DIALECTS["DUCKDB"] == "duckdb"
+    assert "DUCKDB" not in _VALIDATE.NON_SQL_DIALECTS
+
+
+def _integer_division_document(dialect: str) -> dict:
+    # `//` is DuckDB's integer division, which sqlglot's default reader
+    # rejects, so a dialect passing it shows the duckdb reader was used.
+    # (`::` casts and list literals parse under the default too.)
+    body = "orders.amount_cents // 100"
+    expression = {"nonportable_dialects": [{"dialect": dialect, "expression": body}]}
+    dataset = {**_ORDERS, "fields": [{"name": "amount_dollars", "expression": expression}]}
+    return _document([dataset], [])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_an_integer_division_is_valid_sql_under_duckdb() -> None:
+    assert _VALIDATE.validate_sql(_integer_division_document("DUCKDB")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_integer_division_is_invalid_under_ansi_sql() -> None:
+    # The control for the test above: the same body under ANSI_SQL is an error.
+    assert _is_error_not_warning(_VALIDATE.validate_sql(_integer_division_document("ANSI_SQL")))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_invalid_sql_is_reported_under_duckdb() -> None:
+    assert _is_error_not_warning(_VALIDATE.validate_sql(_unparseable_document("DUCKDB")))
+
+
 class _CollectRecords(logging.Handler):
     """Keeps whatever sqlglot's own logger still emits."""
 
