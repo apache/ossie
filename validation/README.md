@@ -67,7 +67,7 @@ uv run --with /path/to/ossie/python validate.py --schema /path/to/ossie-schema.j
 | --- | --- |
 | `--help` | Show the usage line. |
 | `--version` | Show the validator version, which is the version of the core specification. |
-| `--schema <file>` | Use the specified schema instead of the default. |
+| `--schema <file>` | Use the specified schema instead of the default. An empty value is rejected with usage and exit code 1. |
 | `--vendor <name>` | Use the registered validator for matching nonportable_extensions entries. Can be specified more than once. |
 | `--report` | Print a portability report for each semantic model that passes schema validation. |
 | `--` | Treat the remaining arguments as file names, including names starting with `-`. |
