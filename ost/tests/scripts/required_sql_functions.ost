@@ -24,7 +24,7 @@
 # ============================================================================
 
 connect("scott");
-modelFile("scott_model", "scott/scott_model.ossie.yaml");
+modelFile("scott_model", "required_sql_functions.ossie.yaml");
 
 executeExpand(SELECT IFF(sal > 1000, 1, 0) AS x FROM scott_model.emp WHERE empno = 7499);
 > {_|

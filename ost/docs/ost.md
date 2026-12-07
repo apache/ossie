@@ -608,6 +608,11 @@ that are deterministic:
   or a view, so one that calls `METRIC()` over tables alone is
   executed as written, and the database answers it.
 
+  The expander does not support DuckDB's numeric epoch form of
+  `TO_TIMESTAMP` in expanded queries. The expander supports
+  the OSSIE_SQL_2026 string form of `TO_TIMESTAMP`. Queries
+  executed without expansion retain DuckDB's native behavior.
+
 `executeExpand(sql)`
 : Expands the query *sql*, as `expand` does, and executes the
   expansion. The output has two parts: the expansion, as a string,
