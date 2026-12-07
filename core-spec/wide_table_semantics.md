@@ -21,7 +21,7 @@
 
 **Draft specification** · Apache Ossie `0.3.0.dev0` · **Layer 3** of the [layered query interface](spec_layers.md), built on the [Layer 2 Relational Query Interface](relational_semantics.md).
 
-This specification defines how an engine answers queries that name dimensions, metrics, and a filter over an Ossie model.
+This specification defines how an engine answers queries that name dimensions, metrics, and filters over an Ossie model.
 
 ---
 
@@ -31,7 +31,7 @@ This specification defines how an engine answers queries that name dimensions, m
 
 Layer 2 exposes Ossie datasets as SQL relations. Consumers choose the joins and evaluate measures with `AGG()`.
 
-Layer 3 provides a simpler interface for agents, ad-hoc queries, and BI tools without their own data model. A query names dimensions, metrics, and an optional filter; the engine chooses the joins. It lowers the request to a Layer 2 query, evaluates each metric through `AGG()`, and returns the result (Section 5).
+Layer 3 provides a simpler interface for agents, ad-hoc queries, and BI tools without their own data model. A query names dimensions, metrics, and optional filters; the engine chooses the joins. It lowers the request to a Layer 2 query, evaluates each metric through `AGG()`, and returns the result (Section 5).
 
 Layer 3 queries contain neither `AGG()` calls nor measure columns. Instead, a consumer sees a **wide table** with a column for every field and metric (Section 3.1). This is a logical interface, **not** a SQL relation: the groups returned can depend on which metrics are requested (Section 6.1).
 
@@ -152,7 +152,7 @@ Every dimension or metric can have an identifier **alias** (Layer 1). Its **outp
 
 `filters` is a list of Layer 1 boolean expressions, evaluated before aggregation. This version supports at most one entry:
 
-- A query with two or more filters MUST be rejected ([`E_DEFERRED_MULTIPLE_FILTERS`](#8-errors)). The engine MUST NOT combine them, for example with `AND`.
+- A query with two or more filters MUST be rejected ([`E_DEFERRED_MULTIPLE_FILTERS`](#8-errors)).
 - An empty list is the same as a query without `filters`.
 
 The list form lets a future version accept several filters without a change to the shape of the query (Appendix A.1). In this version, **the filter** is the one entry of `filters`, if the query has one. The rules below apply to it.
