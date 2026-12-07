@@ -213,4 +213,4 @@ rungs:
         construct: COUNT(DISTINCT CASE ...) that excludes the sentinel from "populated"
     reference_form_primary: qualified   # the metric qualifies dataset.field; the rule fields reference sibling columns bare (intra-dataset)
     variants:
-      - {id: S1.sentinel_rules, file: s1/s1_sentinel_rules.ossie.yaml, tag: ANSI_SQL, reference_form: qualified, role: primary}
+      - {id: S1.sentinel_rules, file: s1/s1_sentinel_rules.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: primary}
