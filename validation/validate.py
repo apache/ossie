@@ -2654,11 +2654,13 @@ def validate_dataset_sources(data: dict) -> list[str]:
         source = dataset.get("source")
         if isinstance(source, str) and not _SHORTHAND_SOURCE.fullmatch(source):
             name = dataset.get("name", "<unnamed>")
-            warnings.append(ValidationWarning(
-                f"[Source] Warning: dataset '{name}' has a string source that is not a table name "
-                f"in shorthand form, so consumers may read it differently or reject it. "
-                f"Use kind: table if this names a table; query strings stay valid."
-            ))
+            warnings.append(
+                ValidationWarning(
+                    f"[Source] Warning: dataset '{name}' has a string source that is not a table name "
+                    f"in shorthand form, so consumers may read it differently or reject it. "
+                    f"Use kind: table if this names a table; query strings stay valid."
+                )
+            )
     return warnings
 
 

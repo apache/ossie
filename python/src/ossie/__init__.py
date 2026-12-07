@@ -59,8 +59,8 @@ from ossie.models import (
     OssieTableSource,
     OssieTimeGranularity,
     OssieVendor,
-    table_identifier,
     OssieVersion,
+    table_identifier,
 )
 
 __all__ = [
