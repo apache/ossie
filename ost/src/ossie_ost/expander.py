@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
@@ -538,6 +539,8 @@ def _expand_join(
             name = f"g{i + 1}"
         names.append(name)
 
+    joined_name = find_new_name(ctes, "joined")
+
     # Project, in "joined", the key and the columns of each relation
     # whose measures the query evaluates.
     joined_items = [exp.alias_(k.copy(), n) for k, n in zip(keys, names, strict=True)]
@@ -580,7 +583,7 @@ def _expand_join(
             )
         inner = (
             exp.select(*inner_items)
-            .from_(exp.alias_(exp.to_table("joined"), "j", table=True))
+            .from_(exp.alias_(exp.to_table(joined_name), "j", table=True))
             .where(condition)
             .group_by(*[exp.column(n, "j") for n in k])
         )
@@ -618,11 +621,12 @@ def _expand_join(
         select.set(arg, None)
     with_ = select.args.get("with_")
     ctes_ = list(with_.expressions) if with_ else []
-    ctes_.append(exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier("joined"))))
+    ctes_.append(exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier(joined_name))))
     if keys:
-        spine = exp.select(*[exp.column(n) for n in names]).distinct().from_("joined")
-        ctes_.append(exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier("spine"))))
-        select.set("from_", exp.From(this=exp.alias_(exp.to_table("spine"), "g", table=True)))
+        spine_name = find_new_name(ctes, "spine")
+        spine = exp.select(*[exp.column(n) for n in names]).distinct().from_(joined_name)
+        ctes_.append(exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier(spine_name))))
+        select.set("from_", exp.From(this=exp.alias_(exp.to_table(spine_name), "g", table=True)))
     select.set("with_", exp.With(expressions=ctes_))
     select.set("group", None)
     having = select.args.get("having")
