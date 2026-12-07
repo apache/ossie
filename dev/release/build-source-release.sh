@@ -100,7 +100,8 @@ read_version() {
   content="$(git -C "$REPO_DIR" show "$COMMIT:$path")"
   case "$path" in
     *.json)
-      python3 -I -c 'import json, sys; print(json.load(sys.stdin)["properties"]["version"]["const"])' <<<"$content" ;;
+      python3 -I -c 'import json, sys; print(json.load(sys.stdin)["properties"]["version"]["const"])' \
+        <<<"$content" 2> /dev/null || true ;;
     *.toml)
       awk -F'"' '/^version = "/ { print $2; exit }' <<<"$content" ;;
     *.yaml)

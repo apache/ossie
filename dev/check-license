@@ -26,12 +26,18 @@
 # archive, so that the archive's own copy of this script does not vouch for it.
 #
 # Exits 1 when RAT reports files without a license header, and 2 when RAT
-# cannot run (no Java, or the RAT jar cannot be downloaded).
+# cannot run (no <dir>/.rat-excludes, no Java, or the RAT jar cannot be
+# downloaded).
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-TARGET_DIR="$(cd "${1:-$SCRIPT_DIR/..}" && pwd)"
+TARGET_DIR="${1:-$SCRIPT_DIR/..}"
+if [ ! -f "$TARGET_DIR/.rat-excludes" ]; then
+  echo "ERROR: $TARGET_DIR/.rat-excludes does not exist."
+  exit 2
+fi
+TARGET_DIR="$(cd "$TARGET_DIR" && pwd)"
 RAT_VERSION="0.17"
 RAT_JAR="$SCRIPT_DIR/lib/apache-rat-${RAT_VERSION}.jar"
 RAT_URL="https://repo1.maven.org/maven2/org/apache/rat/apache-rat/${RAT_VERSION}/apache-rat-${RAT_VERSION}.jar"

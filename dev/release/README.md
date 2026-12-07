@@ -76,7 +76,7 @@ listed in [step 2](#2-set-the-release-version) and not the others fails there.
    be in Ossie's `KEYS` file before the release is published.
 3. **SSH key (optional).** Uploading with rsync needs an SSH public key, added on the
    [ATR keys page](https://releases.apache.org/keys). This is separate from the signing key.
-4. **Tools.** `git`, `gpg`, `curl`, Java 11+ (to run Apache RAT) and
+4. **Tools.** `git`, `gpg`, `curl`, `python3`, Java 11+ (to run Apache RAT) and
    [`uv`](https://docs.astral.sh/uv/) (to run the tests). The
    [ATR client](https://github.com/apache/tooling-releases-client) (`atr`) is optional.
 
@@ -127,7 +127,7 @@ the release version without the `-incubating` suffix (`0.3.0`). `build-source-re
 refuses to package a commit where any of these machine-readable versions differs from it:
 
 - `python/pyproject.toml` (then run `uv lock` in `python/` to refresh `uv.lock`)
-- `python/src/ossie/models.py` (`OssieVersion`, and the default of `version`)
+- `python/src/ossie/models.py` (`OssieVersion`)
 - `ost/pyproject.toml` (then run `uv lock` in `ost/`)
 - `core-spec/spec.yaml`
 - `core-spec/ossie-schema.json`
@@ -136,10 +136,10 @@ refuses to package a commit where any of these machine-readable versions differs
 It also refuses to sign a development or pre-release version such as `0.3.0.dev0`. Only an
 unsigned dry run (`-s`) accepts one.
 
-Update the human-readable references in the same pull request. `git grep -n 0.3.0.dev0`
-lists them: the draft banner and version history in `core-spec/spec.md`, `docs/index.md`,
-and the examples and compliance fixtures. Check that the copyright year in `NOTICE` is
-the current year.
+Update the other references in the same pull request. `git grep -n 0.3.0.dev0` lists them:
+the default of `version` in `python/src/ossie/models.py`, the Python tests, the draft banner
+and version history in `core-spec/spec.md`, `docs/index.md`, and the examples and
+compliance fixtures. Check that the copyright year in `NOTICE` is the current year.
 
 ### 3. Tag the release candidate
 

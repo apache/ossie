@@ -80,7 +80,15 @@ NAME="apache-ossie-${RELEASE}-src"
 ARCHIVE="${NAME}.tar.gz"
 
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+cleanup() {
+  # gpg starts a gpg-agent and an scdaemon for the throwaway keyring, and they
+  # outlive the deletion of their home directory.
+  if [ -d "$WORK_DIR/gnupg" ]; then
+    gpgconf --homedir "$WORK_DIR/gnupg" --kill all 2> /dev/null || true
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
 
 failures=0
 # Cleared when the checksum or the signature does not verify. The archive is
@@ -202,7 +210,8 @@ while IFS= read -r -d '' f; do
   case "$f" in
     *.png|*.jpg|*.jpeg|*.gif|*.ico|*.svg) continue ;;
   esac
-  if ! grep -Iq . "$f"; then
+  # An empty pattern matches blank lines too; -I makes a binary file not match.
+  if ! grep -Iq '' "$f"; then
     binaries="$binaries ${f#"$SRC/"}"
   fi
 done < <(find "$SRC" -type f -size +0 -print0)
