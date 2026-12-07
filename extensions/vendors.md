@@ -122,6 +122,7 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | `DATABRICKS` | Databricks-specific attributes |
 | `DBT` | dbt-specific attributes |
 | `DRIZZLE_CUBE` | drizzle-cube-specific attributes |
+| `ELASTICORE` | ElastiCORE-specific attributes |
 | `GASP` | GASP Standard-specific attributes (SaaS metrics) |
 | `GOODDATA` | GoodData-specific attributes |
 | `HEX` | Hex-specific attributes |
