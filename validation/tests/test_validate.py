@@ -52,6 +52,36 @@ def core_schema() -> dict:
     return json.loads(schema_path.read_text())
 
 
+@pytest.mark.parametrize("number", ["1e3", "1E+3", "1.0e3"])
+def test_json_numeric_name_fails_the_string_check(tmp_path, core_schema, capsys, number):
+    path = tmp_path / "model.json"
+    model = {"version": "0.3.0.dev0", "name": number, "datasets": [{"name": "orders", "source": "orders"}]}
+    text = json.dumps(model)
+    path.write_text(text)
+    assert _VALIDATE.validate_file(path, core_schema)
+
+    path.write_text(text.replace(json.dumps(number), number))
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert "is not of type 'string'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("content", ['{"name":"a","name":"b"}', '{"name":NaN}', '{"name":"a",}'])
+def test_invalid_json_reports_the_file_without_falling_back_to_yaml(tmp_path, core_schema, capsys, content):
+    path = tmp_path / "model.json"
+    path.write_text(content)
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert f"Invalid JSON: {path}" in capsys.readouterr().out
+
+
+def test_referenced_json_keeps_exponent_numbers(tmp_path):
+    path = tmp_path / "model.json"
+    path.write_text('{"name":"sales","threshold":1e-7}')
+    reference = {"name": "sales", "iri": path.name}
+    document, errors = _VALIDATE.resolve_document_reference(reference, tmp_path, "semantic_model_ref")
+    assert not errors
+    assert document["threshold"] == 1e-7
+
+
 @pytest.mark.parametrize(
     ("content", "error_path"),
     [
