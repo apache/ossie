@@ -175,6 +175,24 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
 
 
 @pytest.mark.parametrize(
+    ("cte", "group_by"),
+    [
+        ("joined", ""),
+        ("JOINED", ""),
+        ("spine", " GROUP BY e.deptno"),
+        ("SPINE", " GROUP BY e.deptno"),
+    ],
+)
+def test_measure_join_avoids_user_cte_names(cte, group_by, catalog, connection):
+    query = (
+        f"WITH {cte} AS (SELECT 10 AS deptno) SELECT AGG(e.sum_sal) "
+        f"FROM scott_model.emp e JOIN {cte} d ON e.deptno = d.deptno{group_by}"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(8750,)]
+
+
+@pytest.mark.parametrize(
     ("query", "reference"),
     [
         (
