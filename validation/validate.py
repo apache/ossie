@@ -185,6 +185,7 @@ SQLGLOT_DIALECTS = {
     "CLICKHOUSE": "clickhouse",
     "POSTGRES": "postgres",
     "REDSHIFT": "redshift",
+    "DUCKDB": "duckdb",
 }
 
 # Known non-SQL dialects: sqlglot cannot parse them, so their expressions are
