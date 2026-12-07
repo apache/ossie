@@ -30,6 +30,7 @@ on:
       - "ontology/**"
       - "examples/flights*.yaml"
       - "examples/sap_business_partner*.yaml"
+      - "examples/people*.yaml"
       - "examples/tpcds_semantic_model.yaml"
       - "examples/renamed_fields.yaml"
       - "examples/dataset_sources.yaml"
@@ -122,3 +123,9 @@ jobs:
           uv run validation/validate.py examples/sap_business_partner.ontology.yaml --schema ontology/ontology.json
           uv run validation/validate.py examples/sap_business_partner.semantic_model.yaml
           uv run validation/validate.py examples/sap_business_partner.mapping.yaml --schema ontology/mapping.json
+
+      - name: Validate People examples
+        run: |
+          uv run validation/validate.py examples/people.ontology.yaml --schema ontology/ontology.json
+          uv run validation/validate.py examples/people.semantic_model.yaml
+          uv run validation/validate.py examples/people.mapping.yaml --schema ontology/mapping.json
