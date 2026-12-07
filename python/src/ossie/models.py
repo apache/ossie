@@ -33,6 +33,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     StrictBool,
     TypeAdapter,
+    ValidationInfo,
     model_serializer,
     model_validator,
 )
@@ -478,6 +479,10 @@ class OssieDataset(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
+# Pydantic passes this context to relationships in embedded semantic models too.
+_DOCUMENT_INPUT = object()
+
+
 class OssieRelationship(BaseModel):
     """Equality conditions between the fields of two datasets."""
 
@@ -492,6 +497,13 @@ class OssieRelationship(BaseModel):
     cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_document_key(cls, data: Any, info: ValidationInfo) -> Any:
+        if info.context is _DOCUMENT_INPUT and isinstance(data, dict) and "from_dataset" in data:
+            raise ValueError("use 'from' instead of the Python field name 'from_dataset' in a relationship")
+        return data
 
     @model_validator(mode="after")
     def _require_equal_column_arity(self) -> Self:
@@ -619,7 +631,7 @@ class OssieDocument(BaseModel):
             ]
             if missing:
                 raise ValueError(f"document is missing the required property: {_listed(missing)}")
-        return cls.model_validate(data)
+        return cls.model_validate(data, context=_DOCUMENT_INPUT)
 
 
 class OssieSemanticModel(OssieDocument):
