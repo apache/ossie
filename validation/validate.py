@@ -3004,7 +3004,9 @@ def validate_ontology(data: dict) -> list[str]:
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
     Also enforces ontology.md extends rules: entity types extend only entity
-    types, and every value type reaches a built-in value type.
+    types, and every value type reaches a built-in value type. A value type that
+    does not is reported at the top of its hierarchy rather than again for every
+    value type below it. A built-in concept keeps its type when it is declared.
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
@@ -3026,14 +3028,20 @@ def validate_ontology(data: dict) -> list[str]:
         errors.append(f"[Unique] Duplicate concept '{dup}' in ontology '{ontology_name}'")
 
     declared = set(concept_names) | BUILT_IN_CONCEPTS
-    kind_map = dict(BUILT_IN_CONCEPT_KINDS)
+    # None marks a concept declared with more than one type
+    kind_map: dict[str, str | None] = dict(BUILT_IN_CONCEPT_KINDS)
     supertypes = {}
     relationships = {}
     for component in components:
         concept = component.get("concept", "<unnamed>")
         concept_kind = component.get("type")
         if isinstance(concept, str) and concept_kind in ("EntityType", "ValueType"):
-            kind_map.setdefault(concept, concept_kind)
+            known_kind = kind_map.setdefault(concept, concept_kind)
+            if known_kind != concept_kind:
+                if concept in BUILT_IN_CONCEPT_KINDS:
+                    errors.append(f"[Reference] Built-in concept '{concept}' is {known_kind}, not {concept_kind}")
+                else:
+                    kind_map[concept] = None
         rel_names = [r.get("name") for r in as_list(component.get("relationships")) if isinstance(r, dict) and r.get("name")]
         for dup in find_duplicates(rel_names):
             errors.append(f"[Unique] Duplicate relationship '{dup}' in concept '{concept}'")
@@ -3061,14 +3069,31 @@ def validate_ontology(data: dict) -> list[str]:
         for parent in parents:
             subtypes.setdefault(parent, []).append(concept_name)
 
-    reaches_built_in_vt = set(BUILT_IN_VALUE_TYPES)
-    pending = list(BUILT_IN_VALUE_TYPES)
+    # A concept that is undeclared, or whose type is not known, is already reported
+    # (here or by the schema), so what extends it is taken to reach a built-in.
+    unknown_kind = {name for name in subtypes.keys() | supertypes.keys() if kind_map.get(name) is None}
+    reaches_built_in_vt = {*BUILT_IN_VALUE_TYPES, *unknown_kind}
+    pending = list(reaches_built_in_vt)
     while pending:
         current = pending.pop()
         for child in subtypes.get(current, ()):
-            if child not in reaches_built_in_vt:
+            if child not in reaches_built_in_vt and kind_map.get(child) == "ValueType":
                 reaches_built_in_vt.add(child)
                 pending.append(child)
+
+    cycles = find_extends_cycles(supertypes)
+    in_cycle = {concept for cycle in cycles for concept in cycle}
+
+    def is_rootless(concept: str) -> bool:
+        return kind_map.get(concept) == "ValueType" and concept not in reaches_built_in_vt
+
+    # The concepts to report: a rootless value type below another one is explained
+    # by it. Every concept on a cycle is below another, so those are kept.
+    rootless = {
+        concept
+        for concept, parents in supertypes.items()
+        if is_rootless(concept) and (concept in in_cycle or not any(is_rootless(parent) for parent in parents))
+    }
 
     for component in components:
         concept = component.get("concept", "<unnamed>")
@@ -3090,7 +3115,8 @@ def validate_ontology(data: dict) -> list[str]:
             else:
                 errors.append(f"[Reference] Value type '{concept}' cannot extend entity type '{supertype}'")
 
-        if concept_kind == "ValueType" and isinstance(concept, str) and concept not in reaches_built_in_vt:
+        if concept in rootless:
+            rootless.remove(concept)  # reported once, also when the concept is declared twice
             errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
         for identifier in as_list(component.get("identify_by")):
@@ -3113,7 +3139,7 @@ def validate_ontology(data: dict) -> list[str]:
             if prefix:
                 errors.append(f"[Reference] Relationship '{rel_name}' iri uses undeclared prefix '{prefix}'")
 
-    for cycle in find_extends_cycles(supertypes):
+    for cycle in cycles:
         errors.append(f"[Reference] Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}")
 
     for path, model in embedded_semantic_models(data):

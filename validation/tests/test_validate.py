@@ -2787,6 +2787,116 @@ def test_long_value_type_chain_reaches_built_in() -> None:
     assert validate_ontology(_ontology(components)) == []
 
 
+def _value_type(name: str, **fields) -> dict:
+    return {"concept": name, "type": "ValueType", **fields}
+
+
+def test_unknown_supertype_is_not_also_reported_as_a_missing_built_in() -> None:
+    components = [
+        _value_type("Money", extends=["Decmal"]),
+        _value_type("Salary", extends=["Money"]),
+        _value_type("Bonus", extends=["Money"]),
+    ]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert errors == ["[Reference] Concept 'Money' extends unknown concept 'Decmal'"]
+
+
+@pytest.mark.parametrize("top_fields", [{}, {"extends": ["Any"]}])
+def test_missing_built_in_is_reported_once_at_the_top_of_a_value_type_hierarchy(top_fields: dict) -> None:
+    components = [
+        _value_type("Salary", extends=["Money"]),
+        _value_type("Bonus", extends=["Salary"]),
+        _value_type("Money", **top_fields),
+    ]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert [e for e in errors if "built-in value type" in e] == [
+        "[Reference] Value type 'Money' does not extend a built-in value type"
+    ]
+
+
+def test_value_types_below_a_rootless_cycle_are_not_reported() -> None:
+    components = [
+        _value_type("A", extends=["B"]),
+        _value_type("B", extends=["A"]),
+        _value_type("C", extends=["A"]),
+        _value_type("D", extends=["C"]),
+    ]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert errors == [
+        "[Reference] Value type 'A' does not extend a built-in value type",
+        "[Reference] Value type 'B' does not extend a built-in value type",
+        "[Reference] Concept 'A' extends itself: A -> B -> A",
+    ]
+
+
+def test_value_type_cycle_that_reaches_a_built_in_is_only_a_cycle() -> None:
+    components = [_value_type("A", extends=["B", "Decimal"]), _value_type("B", extends=["A"])]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert errors == ["[Reference] Concept 'A' extends itself: A -> B -> A"]
+
+
+def test_duplicate_value_type_reports_a_missing_built_in_once() -> None:
+    errors = validate_ontology(_ontology([_value_type("Floating"), _value_type("Floating")]))
+
+    assert errors == [
+        "[Unique] Duplicate concept 'Floating' in ontology 'o'",
+        "[Reference] Value type 'Floating' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_does_not_reach_a_built_in_through_an_entity_type() -> None:
+    errors = validate_ontology(_ontology([_concept("E", extends=["String"]), _value_type("V", extends=["E"])]))
+
+    assert errors == [
+        "[Reference] Entity type 'E' cannot extend value type 'String'",
+        "[Reference] Value type 'V' cannot extend entity type 'E'",
+        "[Reference] Value type 'V' does not extend a built-in value type",
+    ]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_concept_declared_with_two_types_is_only_a_duplicate(swap: bool) -> None:
+    parties = [_value_type("Party"), _concept("Party")]
+    if swap:
+        parties.reverse()
+    subtypes = [_concept("Person", extends=["Party"]), _value_type("Code", extends=["Party"])]
+
+    assert validate_ontology(_ontology(parties + subtypes)) == ["[Unique] Duplicate concept 'Party' in ontology 'o'"]
+
+
+@pytest.mark.parametrize(
+    ("component", "error"),
+    [
+        (_concept("String"), "[Reference] Built-in concept 'String' is ValueType, not EntityType"),
+        (_value_type("Any"), "[Reference] Built-in concept 'Any' is EntityType, not ValueType"),
+    ],
+)
+def test_built_in_concept_cannot_be_declared_with_another_type(component: dict, error: str) -> None:
+    assert validate_ontology(_ontology([component])) == [error]
+
+
+@pytest.mark.parametrize("component", [_concept("Any"), _value_type("String")])
+def test_built_in_concept_may_be_declared_with_its_own_type(component: dict) -> None:
+    assert validate_ontology(_ontology([component])) == []
+
+
+def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
+    components = [_value_type(f"VT{i}", extends=[f"VT{i + 1}"]) for i in range(_LONG_CHAIN)]
+    components.append(_value_type(f"VT{_LONG_CHAIN}"))
+
+    assert validate_ontology(_ontology(components)) == [
+        f"[Reference] Value type 'VT{_LONG_CHAIN}' does not extend a built-in value type"
+    ]
+
+
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
     party = _concept("Party", relationships=[_ontology_relationship("nr", "Integer")])
     person = _concept("Person", extends=["Party"], identify_by=["nr"])
