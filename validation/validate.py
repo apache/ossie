@@ -1038,9 +1038,16 @@ def _column_idents(column) -> list:
     return [part for part in column.parts if isinstance(part, exp.Identifier)]
 
 
-def _ident_written(part) -> str:
-    """Return one identifier as written, quotes included."""
-    return part.sql() if hasattr(part, "sql") else getattr(part, "name", "") or ""
+def _ident_written(part, dialect: str | None = None) -> str:
+    """Return one identifier as written, quotes included.
+
+    dialect is the Ossie dialect the identifier was parsed in, so a quoted
+    identifier keeps that dialect's quotes (BigQuery's backticks, for one).
+    Without it the identifier is rendered in sqlglot's default dialect.
+    """
+    if not hasattr(part, "sql"):
+        return getattr(part, "name", "") or ""
+    return part.sql(dialect=SQLGLOT_DIALECTS.get(dialect)) if dialect else part.sql()
 
 
 def _column_written(column) -> str:
@@ -2633,31 +2640,39 @@ def validate_metric_scoping(data: dict) -> list[str]:
     return errors
 
 
-def validate_field_scoping(data: dict) -> list[str]:
-    """Reject a qualified reference in a field expression.
+FIELD_SCOPE_RULE = (
+    "A field expression refers only to columns of its own dataset's source, by unqualified name, "
+    "and this version does not support one that refers to a field (spec.md, Name Resolution)."
+)
 
-    A field expression names a column of its own dataset's `source`, by
-    single-part (unqualified) name (spec.md, Name Resolution), and this version
-    does not support "a field expression that refers to another field, in the
-    same or another dataset" (spec.md, Unsupported). A qualifier names
-    something a field expression cannot read: another dataset, the declaring
-    dataset, or nothing the document declares at all. In OSSIE_SQL_2026, whose
-    expression language this specification defines, every qualifier is an
-    error, whatever it names, and the message names it as written.
+
+def validate_field_scoping(data: dict) -> list[str]:
+    """Report a qualified reference in a field expression.
+
+    A field expression refers to a column of its own dataset's `source`
+    (spec.md, Name Resolution), and this version does not support "a field
+    expression that refers to another field, in the same or another dataset"
+    (spec.md, Unsupported). A dataset name does not qualify a source column
+    either: a consumer compiles a field expression over the source, whose
+    table need not carry the dataset's name (#459).
+
+    In OSSIE_SQL_2026, whose expression language this specification defines
+    and which has no struct or nested access, a qualified reference is an
+    error whatever its qualifier names, `source` aside (below). The message
+    names each qualifier once, as written.
 
     Every other dialect is a language "Ossie treats as opaque and
     implementations MAY ignore" (spec.md, Dialects), where the same parse is
     also how a struct, row or nested column, a collation's schema and a
     subquery alias read. Only a qualifier that names a declared dataset is
-    reported there, which is the reference the rule is about and the shape
-    reported in #459; a name the document does not declare as a dataset is
-    left to the dialect. The qualifier read is the reference's first part, so
-    a longer vendor path stays with the dialect too.
+    reported there, and as a warning: a struct column can share a dataset's
+    name, and the parse cannot tell the two apart. The qualifier read is the
+    reference's first part, so a longer vendor path stays with the dialect.
 
-    `source.column` is the one qualifier left alone in every dialect. The Name
-    Resolution table grants it to a dataset-scoped metric and says nothing
-    about a field, so a field keeps reading it as it does today; a rule for it
-    belongs with the sentence that defines it, not here.
+    `source.column` is not reported, in any dialect. The Name Resolution
+    table grants it to a dataset-scoped metric and says nothing about a field,
+    so whether a field may use it is for the specification to say, not this
+    check.
 
     This is the field half of validate_metric_scoping, which reports the same
     shape on the metric side and leaves the qualified half of a field
@@ -2702,8 +2717,11 @@ def validate_field_scoping(data: dict) -> list[str]:
         if expression.dialect == PORTABLE_DIALECT:
             for call in tree.find_all(exp.Agg):
                 inside_agg.update(id(c) for c in call.find_all(exp.Column))
+        portable = expression.dialect == PORTABLE_DIALECT
         source_key = SOURCE_QUALIFIER if _uses_ossie_quoting(expression.dialect) else SOURCE_QUALIFIER.casefold()
-        qualifiers = set()
+        # Keyed by the qualifier as the dialect compares it, so `A.x + a.y`
+        # names it once, in the spelling met first.
+        qualifiers: dict[str, str] = {}
         # iter_columns skips every `*`; a qualified one, `customers.*`, still
         # names a dataset or the source and is checked like any other
         # qualified reference.
@@ -2713,23 +2731,28 @@ def validate_field_scoping(data: dict) -> list[str]:
                 continue
             idents = _column_idents(col)
             first = _sql_ident(idents[0], expression.dialect) if idents else ""
-            written_first = _ident_written(idents[0]) if idents else (col.table or "")
+            written_first = _ident_written(idents[0], expression.dialect) if idents else (col.table or "")
             if first == source_key and not col.db:
                 continue
             # An opaque dialect parses a struct, row or nested column and a
             # collation's schema the same way, so only a qualifier that names a
             # declared dataset is read as a reference to one there.
-            if expression.dialect != PORTABLE_DIALECT and first not in declared_datasets(expression.dialect):
+            if not portable and first not in declared_datasets(expression.dialect):
                 continue
             if written_first:
-                qualifiers.add(written_first)
-        if qualifiers:
-            names = ", ".join(repr(q) for q in sorted(qualifiers))
+                qualifiers.setdefault(first or written_first, written_first)
+        if not qualifiers:
+            continue
+        names = ", ".join(repr(q) for q in sorted(qualifiers.values()))
+        if portable:
+            errors.append(f"[Scope] {context} uses qualified reference(s) {names}. {FIELD_SCOPE_RULE}")
+        else:
             errors.append(
-                f"[Scope] {context} uses qualified reference(s) {names}. A field expression "
-                f"references a column of its own dataset's source by single-part (unqualified) "
-                f"name; this version does not support a field expression that refers to another "
-                f"field, in the same or another dataset."
+                ValidationWarning(
+                    f"[Scope] Warning: {context}: qualified reference(s) {names} name a declared dataset. "
+                    f"{FIELD_SCOPE_RULE} If the qualifier is a struct, row or nested column of the "
+                    f"source, ignore this warning."
+                )
             )
 
     return errors
