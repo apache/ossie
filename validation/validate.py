@@ -401,8 +401,17 @@ def _expression_with_first_token_quoted(sql: str, dialect: object) -> object | N
         return None
     quoted = exp.to_identifier(text, quoted=True).sql(dialect=dialect)
     rewritten = sql[: first.start] + quoted + sql[first.end + 1 :]
+    return _reparsed_expression(rewritten, dialect)
+
+
+def _reparsed_expression(sql: str, dialect: object) -> object | None:
+    """Parse an expression rewritten with quoted identifiers, or return None.
+
+    Accept the tree only when it is one statement whose root is not a
+    statement type, an Alias, or a Query.
+    """
     try:
-        statements = [statement for statement in sqlglot.parse(rewritten, dialect=dialect) if statement is not None]
+        statements = [statement for statement in sqlglot.parse(sql, dialect=dialect) if statement is not None]
     except (ParseError, TokenError, RecursionError):
         return None
     if len(statements) != 1:
@@ -413,6 +422,44 @@ def _expression_with_first_token_quoted(sql: str, dialect: object) -> object | N
     if isinstance(tree, (exp.Alias, exp.Query)):
         return None
     return tree
+
+
+# Words a dialect reads as column names where sqlglot's reader for it only
+# reads a keyword. In DuckDB, install and force are unreserved keywords and map
+# a column_name keyword (duckdb_keywords()), but sqlglot reads INSTALL and FORCE
+# as the start of a statement and MAP as a map literal or type, so SUM(install)
+# does not parse. Reserved DuckDB keywords such as summarize and lambda are not
+# column names there either, so they are not listed.
+_KEYWORD_COLUMNS = {"DUCKDB": frozenset({"install", "force", "map"})}
+
+
+def _expression_with_keyword_columns_quoted(sql: str, dialect: str, sqlglot_dialect: object) -> object | None:
+    """Reparse a failed expression with the dialect's keyword-named columns quoted.
+
+    Only a word written unquoted is quoted, and not when `(` or `{` follows it,
+    since map(...) and MAP {...} are a call and a literal. The rewritten text
+    is held to the same shape as _expression_with_first_token_quoted.
+    """
+    words = _KEYWORD_COLUMNS.get(dialect)
+    if not words or not SQLGLOT_AVAILABLE:
+        return None
+    try:
+        tokens = sqlglot.tokenize(sql, dialect=sqlglot_dialect)
+    except (TokenError, RecursionError):
+        return None
+    pieces: list[str] = []
+    end = 0
+    for token, following in zip(tokens, [*tokens[1:], None], strict=True):
+        written = sql[token.start : token.end + 1]
+        if written != token.text or written.lower() not in words:
+            continue
+        if following is not None and following.token_type in (TokenType.L_PAREN, TokenType.L_BRACE):
+            continue
+        pieces += [sql[end : token.start], exp.to_identifier(written, quoted=True).sql(dialect=sqlglot_dialect)]
+        end = token.end + 1
+    if not pieces:
+        return None
+    return _reparsed_expression("".join(pieces) + sql[end:], sqlglot_dialect)
 
 
 # Concepts every ontology includes implicitly (ontology.md, "Built-in concepts")
@@ -1149,6 +1196,28 @@ def is_date_part(column, dialect: str) -> bool:
     return False
 
 
+def _is_comprehension_variable(column) -> bool:
+    """Return whether a column names a variable of an enclosing list comprehension.
+
+    sqlglot reads DuckDB's `[t FOR t IN tags IF t <> '']` with `t` as a column
+    in the body and the condition, while the variable itself (and an index
+    variable, `FOR t, i IN tags`) is an identifier. Only the iterator, `tags`,
+    is read in the scope around the comprehension, so a column inside it is
+    matched against the comprehensions further out.
+    """
+    if column.table:
+        return False
+    name = column.name.casefold()
+    child, parent = column, column.parent
+    while parent is not None:
+        if isinstance(parent, exp.Comprehension) and child is not parent.args.get("iterator"):
+            for variable in (parent.args.get("expression"), parent.args.get("position")):
+                if isinstance(variable, exp.Identifier) and variable.name.casefold() == name:
+                    return True
+        child, parent = parent, parent.parent
+    return False
+
+
 def iter_columns(tree, dialect: str) -> Iterator["exp.Column"]:
     """Yield the column references of a parsed expression.
 
@@ -1161,10 +1230,11 @@ def iter_columns(tree, dialect: str) -> Iterator["exp.Column"]:
     and `unit` is a Var that is not one, the Var is the column, in the
     upper-cased spelling the parser keeps; a literal there is left alone.
     Under a dialect sqlglot parses with its own parser, nothing is read back
-    from `unit`.
+    from `unit`. The loop variable of a list comprehension is not a column
+    either (see _is_comprehension_variable).
     """
     for column in tree.find_all(exp.Column):
-        if isinstance(column.this, exp.Star) or is_date_part(column, dialect):
+        if isinstance(column.this, exp.Star) or is_date_part(column, dialect) or _is_comprehension_variable(column):
             continue
         yield column
     if not uses_default_parser(dialect):
@@ -1635,6 +1705,9 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
 
     wrapped, wrap_error = wrapped_select()
     if wrap_error:
+        rescued = _expression_with_keyword_columns_quoted(expr, dialect, sqlglot_dialect)
+        if rescued is not None:
+            return accept(rescued)
         return None, wrap_error
     if wrapped is not None and _is_bare_projection(wrapped):
         return accept(wrapped)
@@ -2157,9 +2230,30 @@ _COMPARISONS = (
 _IMPURE_CALLS = {
     "now": "NOW",
     "current_timestamp": "NOW",
+    "get_current_timestamp": "NOW",
+    "transaction_timestamp": "NOW",
     "random": "RANDOM",
     "rand": "RANDOM",
+    "uuid": "UUID",
+    "gen_random_uuid": "UUID",
+    "uuidv4": "UUID",
+    "uuidv7": "UUID",
     "pg_read_file": "pg_read_file",
+    "read_text": "read_text",
+    "read_blob": "read_blob",
+}
+
+# Aggregates a dialect spells under its own name, which sqlglot parses as an
+# unknown function. The drift check reads each as the aggregate it computes,
+# so DuckDB's count_star() and COUNT(*) agree.
+_AGGREGATE_ALIASES = {
+    "DUCKDB": {
+        "COUNT_STAR": "COUNT",
+        "FSUM": "SUM",
+        "SUMKAHAN": "SUM",
+        "KAHAN_SUM": "SUM",
+        "FAVG": "AVG",
+    },
 }
 
 
@@ -2359,16 +2453,24 @@ def _expression_signature(tree, dialect: str) -> tuple:
     comparisons are a known blind spot that is invisible here.
     """
     aggregates = []
-    for aggregate in tree.find_all(exp.AggFunc):
-        name = type(aggregate).__name__.upper()
+    aliases = _AGGREGATE_ALIASES.get(dialect, {})
+    for aggregate in tree.find_all(exp.AggFunc, exp.Anonymous):
+        if isinstance(aggregate, exp.Anonymous):
+            name = aliases.get(aggregate.name.upper())
+            if name is None:
+                continue
+            first = aggregate.expressions[0] if aggregate.expressions else None
+        else:
+            name = type(aggregate).__name__.upper()
+            first = aggregate.this
         # DISTINCT on this aggregate only. A nested COUNT(DISTINCT ...) must
         # not mark the outer SUM as distinct.
-        if isinstance(aggregate.this, exp.Distinct):
+        if isinstance(first, exp.Distinct):
             name += "|DISTINCT"
         aggregates.append(name)
     columns = frozenset(_column_key(column) for column in iter_columns(tree, dialect))
     constants = set()
-    for node in tree.find_all(exp.Mul, exp.Div, exp.Add, exp.Sub):
+    for node in tree.find_all(exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Add, exp.Sub):
         for side in (node.this, node.args.get("expression")):
             constant = _arithmetic_constant(side)
             if constant is not None:
