@@ -4669,6 +4669,8 @@ def test_warns_on_a_bare_dataset_scoped_metric_reference() -> None:
         ),
         ("AGG(orders.order_revenue) OVER w", "has an OVER clause; AGG does not take one"),
         ("AGG(orders.order_revenue) IGNORE NULLS", "has an IGNORE NULLS clause; AGG does not take one"),
+        # sqlglot parses a null treatment inside the parentheses as one after them.
+        ("AGG(orders.order_revenue IGNORE NULLS)", "has an IGNORE NULLS clause; AGG does not take one"),
         ("AGG(orders.order_revenue) RESPECT NULLS", "has a RESPECT NULLS clause; AGG does not take one"),
         (
             "AGG(orders.order_revenue) WITHIN GROUP (ORDER BY orders.customer_id)",
@@ -4810,6 +4812,10 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
             "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one",
         ),
         (
+            "AGG(source.revenue IGNORE NULLS)",
+            "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one",
+        ),
+        (
             "AGG(source.revenue) RESPECT NULLS",
             "AGG(source.revenue) has a RESPECT NULLS clause; AGG does not take one",
         ),
@@ -4850,11 +4856,16 @@ def test_rejects_an_invalid_dataset_scoped_agg_call(expression: str, expected: s
         ("(AGG(source.revenue)) IGNORE NULLS", "an IGNORE NULLS clause"),
         ("(AGG(source.revenue)) WITHIN GROUP (ORDER BY order_id)", "a WITHIN GROUP (ORDER BY ...) clause"),
         ("(AGG(source.revenue))", None),
+        # sqlglot attaches a null treatment among a call's arguments to the call.
+        ("AGG(source.revenue IGNORE NULLS)", "an IGNORE NULLS clause"),
         # Not the modified call: the AGG is in the window's PARTITION BY list,
         # which parentheses around it do not change.
         ("SUM(total_usd) OVER (PARTITION BY AGG(source.revenue))", None),
         ("SUM(total_usd) OVER (PARTITION BY (AGG(source.revenue)))", None),
-        # Not a modifier of the AGG call: the AGG is in the FILTER predicate.
+        # Not the modified call: the AGG is in the FILTER predicate. This only
+        # says the call has no modifier of its own; whether an AGG may stand
+        # in a FILTER predicate is a placement question that no check answers
+        # yet, so validate_document reports nothing for this expression.
         ("COUNT(order_id) FILTER (WHERE AGG(source.revenue) > 0)", None),
     ],
 )
@@ -4904,14 +4915,32 @@ def test_an_ordinary_aggregate_in_a_metric_may_still_be_windowed() -> None:
     assert _source_measure_findings(document) == []
 
 
-def test_agg_modifier_checks_skip_other_dialects() -> None:
+def test_agg_modifier_checks_skip_other_dialects_in_a_dataset_scoped_metric() -> None:
     # AGG is defined for OSSIE_SQL_2026 only, so in another dialect a modified
     # AGG call is an ordinary windowed function call.
     document = _renamed_model()
     document["datasets"][0]["metrics"] = [_metric("revenue_total", "AGG(total_usd) OVER ()", "SNOWFLAKE")]
 
     assert _source_measure_findings(document) == []
-    assert _VALIDATE.validate_agg_placement(document) == []
+
+
+def test_agg_modifier_checks_skip_other_dialects_in_a_model_scoped_metric() -> None:
+    # In another dialect, AGG(orders.order_revenue) is an ordinary call whose
+    # argument is read as a column, so it gets the usual warning about an
+    # undeclared field. A modifier on the call adds nothing to that.
+    windowed = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.order_revenue) OVER ()", "SNOWFLAKE"))
+    bare = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.order_revenue)", "SNOWFLAKE"))
+
+    assert windowed == bare
+    assert windowed
+    assert all(isinstance(finding, _VALIDATE.ValidationWarning) for finding in windowed)
+
+
+def test_the_agg_argument_is_reported_before_its_modifier_in_a_model_scoped_metric() -> None:
+    errors = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.missing) OVER ()"))
+
+    assert len(errors) == 1, errors
+    assert "AGG(orders.missing): 'missing' is not a dataset-scoped metric of dataset 'orders'" in errors[0]
 
 
 def test_a_modified_agg_call_in_a_model_scoped_metric_is_reported_once() -> None:
