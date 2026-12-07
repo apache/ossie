@@ -41,4 +41,4 @@ jobs:
           echo "RELEASE=$version-incubating" >> "$GITHUB_ENV"
           dev/release/build-source-release.sh -s -o "$RUNNER_TEMP/release" "$version-incubating"
       - name: Verify source release archive
-        run: dev/release/verify-release.sh -n "$RUNNER_TEMP/release" "$RELEASE"
+        run: dev/release/verify-release.sh -n -g HEAD "$RUNNER_TEMP/release" "$RELEASE"

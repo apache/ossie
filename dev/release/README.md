@@ -57,7 +57,9 @@ The tooling in this directory:
   and covers the checks ATR runs.
 
 The `Source Release Check` workflow builds and verifies an unsigned archive on every pull
-request, so `main` always produces an archive that passes these checks.
+request, so `main` always produces an archive that passes these checks. It reads the version
+from `python/pyproject.toml`, so a pull request that changes the version in some of the files
+listed in [step 2](#2-set-the-release-version) and not the others fails there.
 
 ## One-time setup
 
@@ -120,17 +122,21 @@ at its root, and every release is voted on twice.
 
 ### 2. Set the release version
 
-Open a pull request that replaces the development version (for example `0.2.0.dev0`) with
+Open a pull request that replaces the development version (for example `0.3.0.dev0`) with
 the release version without the `-incubating` suffix (`0.3.0`). `build-source-release.sh`
 refuses to package a commit where any of these machine-readable versions differs from it:
 
 - `python/pyproject.toml` (then run `uv lock` in `python/` to refresh `uv.lock`)
-- `python/src/ossie/models.py`
+- `python/src/ossie/models.py` (`OssieVersion`, and the default of `version`)
+- `ost/pyproject.toml` (then run `uv lock` in `ost/`)
 - `core-spec/spec.yaml`
 - `core-spec/ossie-schema.json`
 - `ontology/ontology.json` and `ontology/mapping.json`
 
-Update the human-readable references in the same pull request. `git grep -n 0.2.0.dev0`
+It also refuses to sign a development or pre-release version such as `0.3.0.dev0`. Only an
+unsigned dry run (`-s`) accepts one.
+
+Update the human-readable references in the same pull request. `git grep -n 0.3.0.dev0`
 lists them: the draft banner and version history in `core-spec/spec.md`, `docs/index.md`,
 and the examples and compliance fixtures. Check that the copyright year in `NOTICE` is
 the current year.
@@ -195,8 +201,8 @@ Start the vote from the compose page:
 - Optionally tick *Automatically publish to SVN distribution area when this vote resolves*.
   This choice carries over to round 2.
 
-Make sure the vote email names the RC tag and its commit and links to
-[Verifying a release candidate](#verifying-a-release-candidate). If the default template
+Make sure the vote email names the RC tag, its commit and the fingerprint of your signing
+key, and links to [Verifying a release candidate](#verifying-a-release-candidate). If the default template
 does not, customise the *Start vote template* in the project's Vote settings.
 
 The vote passes with at least three binding +1 votes from the PPMC and more +1 than -1
@@ -258,16 +264,22 @@ dev/release/verify-release.sh -g apache-ossie-0.3.0-incubating-rc1 -t <download-
 
 The script:
 
-- verifies the SHA-512 checksum, and the signature against Ossie's published `KEYS`;
+- checks that the release is a final version, not a development version;
+- verifies the SHA-512 checksum, and the signature against Ossie's published `KEYS`, and
+  prints the fingerprint of the signing key. Any key in `KEYS` verifies, so check that the
+  fingerprint is the release manager's, as named in the vote email;
 - checks that the archive has a single `apache-ossie-<version>-incubating-src/` directory
   with `LICENSE`, `NOTICE` and `DISCLAIMER`, and no symbolic links;
 - reports binary files other than images, since a source release must not contain compiled
   code;
-- runs Apache RAT with the archive's own `.rat-excludes`, as ATR does;
+- runs Apache RAT from your clone, with the archive's own `.rat-excludes`, as ATR does;
 - with `-g`, checks that the archive contains exactly the files of the RC tag;
-- with `-t`, runs the Python model and validation test suites from the extracted archive.
+- with `-t`, runs the Python model and validation test suites from the extracted archive,
+  the same as the `Validation CI` workflow.
 
-After the signature check passes, the RAT and test steps run code from the archive.
+Only the tests run code from the archive, and only once the checksum and the signature
+have verified. The script reports a RAT that could not run (no Java, or no access to Maven
+Central to download it) apart from files without a license header.
 
 Running the script is not a substitute for reviewing the candidate. Read `LICENSE` and
 `NOTICE`, look for bundled third-party material, and try the specification and tooling. Then

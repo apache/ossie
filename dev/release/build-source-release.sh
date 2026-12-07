@@ -38,7 +38,8 @@ detached signature (.asc) and SHA-512 checksum (.sha512).
   -r <ref>   Git ref to package (default: HEAD). Use the RC tag for a release.
   -o <dir>   Output directory (default: dist/<release> in the repository).
   -u <key>   OpenPGP key to sign with (default: gpg's default key).
-  -s         Skip signing, for dry runs.
+  -s         Skip signing, for dry runs. Only an unsigned dry run accepts a
+             development or pre-release version such as 0.3.0.dev0-incubating.
 EOF
 }
 
@@ -66,12 +67,20 @@ fi
 
 RELEASE="$1"
 # The release version is part of a file name and of an ATR release path. A
-# podling release must carry "incubating" in every artifact name.
+# podling release must carry "incubating" in every artifact name. The optional
+# dot-separated suffix admits a development version (0.3.0.dev0-incubating),
+# which the Source Release Check workflow builds unsigned on every pull request.
 if [[ ! "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[A-Za-z0-9]+)*-incubating$ ]]; then
   echo "ERROR: '$RELEASE' is not a release version such as 0.3.0-incubating." >&2
   exit 1
 fi
 VERSION="${RELEASE%-incubating}"
+# A signed archive is a release candidate, so it must carry a final version.
+if [ "$SIGN" = true ] && [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ERROR: '$RELEASE' is a development or pre-release version. A signed release" >&2
+  echo "must be <major>.<minor>.<patch>-incubating; pass -s for an unsigned dry run." >&2
+  exit 1
+fi
 # The archive's single top-level directory must match the archive's base name.
 NAME="apache-ossie-${RELEASE}-src"
 ARCHIVE="${NAME}.tar.gz"
@@ -82,8 +91,10 @@ COMMIT="$(git -C "$REPO_DIR" rev-parse --verify --quiet "${REF}^{commit}")" || {
   exit 1
 }
 
-# Every file that records the specification or package version. A release must
-# not ship a schema or SDK that still declares a development version.
+# Every file that records the specification or package version must declare
+# the release version, so that the archive's schemas, specification and Python
+# packages agree with its name. Each reader stops at the first match: under
+# pipefail, a reader piped into `head` would die of SIGPIPE on a second match.
 read_version() {
   local path="$1" content
   content="$(git -C "$REPO_DIR" show "$COMMIT:$path")"
@@ -91,11 +102,11 @@ read_version() {
     *.json)
       python3 -I -c 'import json, sys; print(json.load(sys.stdin)["properties"]["version"]["const"])' <<<"$content" ;;
     *.toml)
-      sed -n 's/^version = "\(.*\)"$/\1/p' <<<"$content" | head -1 ;;
+      awk -F'"' '/^version = "/ { print $2; exit }' <<<"$content" ;;
     *.yaml)
-      sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' <<<"$content" | head -1 ;;
+      awk '/^version:/ { v = $2; gsub(/"/, "", v); print v; exit }' <<<"$content" ;;
     *.py)
-      sed -n 's/^ *version: Literal\["\([^"]*\)"\].*/\1/p' <<<"$content" | head -1 ;;
+      awk -F'"' '/^OssieVersion = Literal\["/ { print $2; exit }' <<<"$content" ;;
   esac
 }
 
@@ -103,6 +114,7 @@ mismatch=false
 for path in \
   python/pyproject.toml \
   python/src/ossie/models.py \
+  ost/pyproject.toml \
   core-spec/spec.yaml \
   core-spec/ossie-schema.json \
   ontology/ontology.json \

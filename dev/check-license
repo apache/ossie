@@ -18,35 +18,50 @@
 
 # Checks that all source files contain the ASF license header
 # using Apache RAT (Release Audit Tool).
+#
+# Usage: dev/check-license [<dir>]
+#
+# Scans <dir> (default: this repository) with the exclusions listed in
+# <dir>/.rat-excludes. dev/release/verify-release.sh passes an extracted source
+# archive, so that the archive's own copy of this script does not vouch for it.
+#
+# Exits 1 when RAT reports files without a license header, and 2 when RAT
+# cannot run (no Java, or the RAT jar cannot be downloaded).
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+TARGET_DIR="$(cd "${1:-$SCRIPT_DIR/..}" && pwd)"
 RAT_VERSION="0.17"
 RAT_JAR="$SCRIPT_DIR/lib/apache-rat-${RAT_VERSION}.jar"
 RAT_URL="https://repo1.maven.org/maven2/org/apache/rat/apache-rat/${RAT_VERSION}/apache-rat-${RAT_VERSION}.jar"
-
-# Download RAT if not cached
-if [ ! -f "$RAT_JAR" ]; then
-  echo "Downloading Apache RAT ${RAT_VERSION}..."
-  mkdir -p "$SCRIPT_DIR/lib"
-  curl -sSfL -o "$RAT_JAR" "$RAT_URL"
-fi
 
 # Ensure Java is available
 if ! command -v java &> /dev/null; then
   echo "ERROR: Java is required to run Apache RAT."
   echo "Install Java 11+ and ensure it is on PATH."
-  exit 1
+  exit 2
+fi
+
+# Download RAT if not cached. The jar is written under a temporary name first,
+# so that an interrupted download is not cached as a broken jar.
+if [ ! -f "$RAT_JAR" ]; then
+  echo "Downloading Apache RAT ${RAT_VERSION}..."
+  mkdir -p "$SCRIPT_DIR/lib"
+  if ! curl -sSfL -o "$RAT_JAR.part" "$RAT_URL"; then
+    rm -f "$RAT_JAR.part"
+    echo "ERROR: could not download Apache RAT from $RAT_URL."
+    exit 2
+  fi
+  mv "$RAT_JAR.part" "$RAT_JAR"
 fi
 
 echo "Running Apache RAT license header check..."
 java -jar "$RAT_JAR" \
-  --input-exclude-file "$REPO_DIR/.rat-excludes" \
+  --input-exclude-file "$TARGET_DIR/.rat-excludes" \
   --input-exclude-std GIT IDEA MAC \
   --output-style missing-headers \
   --log-level ERROR \
-  -- "$REPO_DIR"
+  -- "$TARGET_DIR"
 
 echo "License header check passed."

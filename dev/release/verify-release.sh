@@ -40,8 +40,10 @@ Verifies apache-ossie-<release>-src.tar.gz and its .asc and .sha512 files in
              (default: $DEFAULT_KEYS).
   -g <ref>   Also check that the archive holds exactly the files of <ref>
              (e.g. the RC tag) in this git clone, less export-ignore paths.
-  -n         Skip the signature check, for unsigned dry-run archives.
+  -n         Skip the signature check, for unsigned dry-run archives. Only
+             these may carry a development version such as 0.3.0.dev0.
   -t         Also run the test suites from the extracted archive (needs uv).
+             They run only if the checksum and signature checks passed.
 EOF
 }
 
@@ -73,6 +75,7 @@ if [[ "$RELEASE" != *-incubating ]]; then
   echo "ERROR: '$RELEASE' is not a podling release version such as 0.3.0-incubating." >&2
   exit 1
 fi
+VERSION="${RELEASE%-incubating}"
 NAME="apache-ossie-${RELEASE}-src"
 ARCHIVE="${NAME}.tar.gz"
 
@@ -80,11 +83,24 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 failures=0
+# Cleared when the checksum or the signature does not verify. The archive is
+# then untrusted, and no code from it is run.
+verified=true
 pass() { echo "  OK    $*"; }
 fail() { echo "  FAIL  $*"; failures=$((failures + 1)); }
+fail_integrity() { fail "$@"; verified=false; }
 warn() { echo "  WARN  $*"; }
 
 echo "Verifying $ARCHIVE in $DIR"
+
+echo "Release version"
+if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  pass "$RELEASE is a final version"
+elif [ "$CHECK_SIGNATURE" = false ]; then
+  warn "$RELEASE is not a final version, accepted for an unsigned dry run"
+else
+  fail "$RELEASE is a development or pre-release version, not a release"
+fi
 
 echo "Files"
 for f in "$ARCHIVE" "$ARCHIVE.sha512" "$ARCHIVE.asc"; do
@@ -108,7 +124,7 @@ fi
 if [ -n "$expected" ] && [ "$expected" = "$actual" ]; then
   pass "SHA-512 matches"
 else
-  fail "SHA-512 does not match $ARCHIVE.sha512"
+  fail_integrity "SHA-512 does not match $ARCHIVE.sha512"
 fi
 
 if [ "$CHECK_SIGNATURE" = true ]; then
@@ -119,19 +135,27 @@ if [ "$CHECK_SIGNATURE" = true ]; then
   mkdir -m 700 "$GNUPGHOME"
   if [[ "$KEYS" =~ ^https?:// ]]; then
     curl -sSfL -o "$WORK_DIR/KEYS" "$KEYS" || {
-      fail "could not download $KEYS (pass -k with the KEYS file from ATR)"
+      fail_integrity "could not download $KEYS (pass -k with the KEYS file from ATR)"
       KEYS=""
     }
-  else
+  elif [ -f "$KEYS" ]; then
     cp "$KEYS" "$WORK_DIR/KEYS"
+  else
+    fail_integrity "KEYS file $KEYS does not exist"
+    KEYS=""
   fi
   if [ -n "$KEYS" ]; then
     gpg --batch --quiet --import "$WORK_DIR/KEYS" 2> /dev/null || true
-    if gpg --batch --verify "$DIR/$ARCHIVE.asc" "$DIR/$ARCHIVE" 2> "$WORK_DIR/gpg.log"; then
+    if gpg --batch --status-fd 3 --verify "$DIR/$ARCHIVE.asc" "$DIR/$ARCHIVE" \
+        2> "$WORK_DIR/gpg.log" 3> "$WORK_DIR/gpg.status"; then
       pass "$(grep -m1 'Good signature' "$WORK_DIR/gpg.log" | sed 's/^gpg: //')"
+      # Any key in KEYS verifies, so print the primary key's fingerprint for the
+      # voter to match against the release manager's key named in the vote.
+      fingerprint="$(awk '$2 == "VALIDSIG" { print (NF >= 12 ? $12 : $3); exit }' "$WORK_DIR/gpg.status")"
+      echo "        Primary key fingerprint: ${fingerprint:-<unknown>}"
     else
       sed 's/^/        /' "$WORK_DIR/gpg.log"
-      fail "signature does not verify against $KEYS"
+      fail_integrity "signature does not verify against $KEYS"
     fi
   fi
 fi
@@ -189,11 +213,11 @@ if [ -n "$GIT_REF" ]; then
   mkdir "$WORK_DIR/git"
   if git -C "$REPO_DIR" -c core.autocrlf=false -c core.eol=lf archive --format=tar "$GIT_REF" \
       | tar -xf - -C "$WORK_DIR/git"; then
-    # Compared before RAT and the tests run, as both write into the extracted tree.
+    # Compared before the tests run, as they write into the extracted tree.
     if diff -r "$WORK_DIR/git" "$SRC" > "$WORK_DIR/diff.log"; then
       pass "archive matches $GIT_REF ($(git -C "$REPO_DIR" rev-parse "$GIT_REF^{commit}"))"
     else
-      sed 's/^/        /' "$WORK_DIR/diff.log" | head -40
+      head -40 "$WORK_DIR/diff.log" | sed 's/^/        /'
       fail "archive differs from $GIT_REF"
     fi
   else
@@ -202,29 +226,59 @@ if [ -n "$GIT_REF" ]; then
 fi
 
 echo "License headers (Apache RAT)"
-if "$SRC/dev/check-license" > "$WORK_DIR/rat.log" 2>&1; then
+# RAT runs from this clone's dev/check-license rather than the archive's, so the
+# archive does not check itself and no code from it runs. It reads the archive's
+# own .rat-excludes, as ATR does.
+rat_status=0
+"$REPO_DIR/dev/check-license" "$SRC" > "$WORK_DIR/rat.log" 2>&1 || rat_status=$?
+if [ "$rat_status" -eq 0 ]; then
   pass "all files have license headers"
 else
   # Drop JVM and logging noise that newer JDKs print around RAT's report.
   grep -v -e 'three-letter time zone ID' -e '^SLF4J' "$WORK_DIR/rat.log" | sed 's/^/        /'
-  fail "Apache RAT reported files without license headers"
+  if [ "$rat_status" -eq 2 ]; then
+    fail "Apache RAT did not run"
+  else
+    fail "Apache RAT reported files without license headers"
+  fi
 fi
 
 if [ "$RUN_TESTS" = true ]; then
   echo "Tests"
-  run() {
-    if (cd "$SRC" && "$@") > "$WORK_DIR/test.log" 2>&1; then
-      pass "$*"
-    else
-      tail -20 "$WORK_DIR/test.log" | sed 's/^/        /'
-      fail "$*"
-    fi
-  }
-  run uv run --with pytest --with jsonschema --with ./python -m pytest python/tests/
-  run uv run --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/
-  run uv run validation/test_validate.py
-  run uv run scripts/generate-spec-types.py --check
-  run uv run validation/validate.py examples/tpcds_semantic_model.yaml
+  if [ "$verified" = false ]; then
+    fail "not run: the tests would run code from an archive that failed checksum or signature verification"
+  else
+    run() {
+      if (cd "$SRC" && "$@") > "$WORK_DIR/test.log" 2>&1; then
+        pass "$*"
+      else
+        tail -20 "$WORK_DIR/test.log" | sed 's/^/        /'
+        fail "$*"
+      fi
+    }
+    # Mirrors the steps of .github/workflows/validation-ci.yml, except the run
+    # on the declared sqlglot minimum. Keep the two lists in sync.
+    run uv run validation/test_validate.py
+    run uv run --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/
+    run uv run --with pytest --with jsonschema --with ./python -m pytest python/tests/
+    run uv run --with pytest -m pytest scripts/tests/
+    run uv run scripts/generate-spec-types.py --check
+    run uv run validation/validate.py examples/tpcds_semantic_model.yaml
+    run uv run validation/validate.py examples/flights.yaml --schema ontology/ontology.json
+    run uv run validation/validate.py examples/flights.ontology.yaml --schema ontology/ontology.json
+    run uv run validation/validate.py examples/flights.semantic_model.yaml
+    run uv run validation/validate.py examples/flights.mapping.yaml --schema ontology/mapping.json
+    run uv run validation/validate.py examples/renamed_fields.yaml
+    run uv run validation/validate.py examples/minimal.yaml
+    run uv run validation/validate.py examples/minimal.json
+    run uv run validation/validate.py examples/foaf_owl_import.yaml --schema ontology/ontology.json
+    run uv run validation/validate.py examples/sap_business_partner.ontology.yaml --schema ontology/ontology.json
+    run uv run validation/validate.py examples/sap_business_partner.semantic_model.yaml
+    run uv run validation/validate.py examples/sap_business_partner.mapping.yaml --schema ontology/mapping.json
+    run uv run validation/validate.py examples/people.ontology.yaml --schema ontology/ontology.json
+    run uv run validation/validate.py examples/people.semantic_model.yaml
+    run uv run validation/validate.py examples/people.mapping.yaml --schema ontology/mapping.json
+  fi
 fi
 
 echo
