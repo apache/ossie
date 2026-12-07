@@ -40,7 +40,7 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 
-from ossie.models import OssieCardinality, OssieDataset, OssieDocument, OssieExpression, OssieMetric
+from ossie.models import OssieCardinality, OssieDataset, OssieExpression, OssieMetric, OssieSemanticModel
 from ossie_ost.expander import Sql, expression_text
 
 # An identifier: regular, or in double quotes, in which "" is a quote.
@@ -69,7 +69,7 @@ class Lowering:
     """
 
     sql: str
-    model: OssieDocument
+    model: OssieSemanticModel
 
 
 def normalize(identifier: str) -> str:
@@ -247,7 +247,7 @@ class Step:
 class Model:
     """Name resolution and paths over a model."""
 
-    def __init__(self, document: OssieDocument) -> None:
+    def __init__(self, document: OssieSemanticModel) -> None:
         self.document = document
         self.datasets = {normalize_name(d.name): d for d in document.datasets}
         self.metrics = {normalize_name(m.name): m for m in document.metrics or []}
@@ -857,7 +857,7 @@ class _Lowerer:
     def _pretty(select: exp.Expression) -> str:
         return select.sql(dialect=Sql, pretty=True)
 
-    def _model_with_components(self, metrics: list[Metric]) -> OssieDocument:
+    def _model_with_components(self, metrics: list[Metric]) -> OssieSemanticModel:
         added: dict[str, list[OssieMetric]] = {}
         for x in metrics:
             for c in x.components:
@@ -874,7 +874,7 @@ class _Lowerer:
         return self.model.document.model_copy(update={"datasets": datasets})
 
 
-def lower(model: OssieDocument, query: str) -> Lowering:
+def lower(model: OssieSemanticModel, query: str) -> Lowering:
     """Lower a Layer 3 query over ``model``, in the JSON binding of Section 3.7.
 
     Raises :class:`LoweringError` for an error of Section 8, and
