@@ -294,6 +294,13 @@ is always played by the referent concept, i.e., the concept that the relationshi
 The `identify_by` array allows modelers to list the names of relationships that form the preferred
 identifier of a concept.
 
+The names in `identify_by` resolve on the concept or on a concept it extends, the same way other
+relationship names do. An entity type that is meant to be referenced should declare `identify_by`
+itself, even when a supertype already declares one. For instance, an `Employee` that extends
+`Person` and is referenced by social security number declares `identify_by: [ nr ]`, and `nr`
+resolves to `Person.nr`. This specification does not yet define how a subtype that omits
+`identify_by` is referenced, so a document should not rely on it.
+
 ### Derivation expressions
 
 Concepts and relationships may be derived using expressions. Think of a derived concept or
@@ -355,11 +362,13 @@ ontology:
   - concept: Employee
     type: EntityType
     extends: [Person]
+    identify_by: [ nr ]
     derived_by: [ "EXISTS ( Person.earns )" ]
 ```
 
 declares that the population of Employee is derived from the population of Person by
-classifying each Person who earns some salary as an Employee.
+classifying each Person who earns some salary as an Employee. Employee restates Person's
+identifier, as described in [Identifying relationships](#identifying-relationships).
 
 ### Requires
 
