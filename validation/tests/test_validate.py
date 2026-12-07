@@ -1194,6 +1194,110 @@ def test_window_function_without_over_is_left_to_other_dialects() -> None:
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
 
 
+_METRIC_CALL_ERROR = (
+    "METRIC is reserved for metric definition and cannot be called. A metrics entry already "
+    "marks its expression as a measure: in a metric, remove the METRIC wrapper, as in "
+    "SUM(amount) rather than METRIC(SUM(amount)); in a field, define the aggregation as a "
+    "metric instead"
+)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # expression_language.md, Metric Definition: METRIC is reserved, and the
+        # spec names this expression as the invalid one.
+        "METRIC(SUM(amount))",
+        # Function names are case insensitive, so the reservation covers every
+        # capitalization.
+        "metric(SUM(amount))",
+        "Metric(SUM(amount))",
+        # The call is rejected wherever it sits, not only at the root.
+        "SUM(METRIC(amount))",
+        "METRIC(SUM(amount)) + 1",
+        "COALESCE(METRIC(SUM(amount)), 0)",
+        # No aggregate inside, so only the reserved name makes this invalid.
+        "METRIC(amount)",
+    ],
+    ids=[
+        "spec-example",
+        "lower-case",
+        "mixed-case",
+        "inside-an-aggregate",
+        "as-an-operand",
+        "inside-a-scalar-call",
+        "no-aggregate",
+    ],
+)
+def test_rejects_a_portable_metric_call(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == f"[SQL] ctx: {_METRIC_CALL_ERROR}"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        # The reservation applies only to OSSIE_SQL_2026.
+        ("METRIC(SUM(amount))", "SNOWFLAKE"),
+        ("METRIC(SUM(amount))", "POSTGRES"),
+        # It covers only the function name, so a column may still be named metric.
+        ("SUM(metric)", "OSSIE_SQL_2026"),
+        ("metric + 1", "OSSIE_SQL_2026"),
+        ('SUM("metric")', "OSSIE_SQL_2026"),
+        ("SUM(t.metric)", "OSSIE_SQL_2026"),
+        # A different function whose name only contains the reserved one.
+        ("METRICS(a)", "OSSIE_SQL_2026"),
+        ("MY_METRIC(a)", "OSSIE_SQL_2026"),
+    ],
+    ids=[
+        "snowflake",
+        "postgres",
+        "column-in-an-aggregate",
+        "column-in-arithmetic",
+        "quoted-column",
+        "qualified-column",
+        "longer-function-name",
+        "suffixed-function-name",
+    ],
+)
+def test_the_metric_reservation_covers_only_a_portable_call(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_validate_sql_rejects_a_metric_call_and_keeps_the_name_free() -> None:
+    # The reservation does not stop a metric from being named metric.
+    dataset = {
+        **_ORDERS,
+        "metrics": [
+            {"name": "wrapped", "expression": {"sql": "METRIC(SUM(amount))"}},
+            {"name": "metric", "expression": {"sql": "SUM(amount)"}},
+        ],
+    }
+
+    assert _VALIDATE.validate_sql(_document([dataset], [])) == [
+        f"[SQL] Metric 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): {_METRIC_CALL_ERROR}"
+    ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_validate_semantic_model_rejects_a_metric_call_in_a_field() -> None:
+    # The error is the only one reported for the field. Its advice must not be
+    # to drop the wrapper alone: SUM(amount) in a field is the field-aggregate
+    # error, so the message also points a field at a metric.
+    dataset = {
+        **_ORDERS,
+        "fields": [*_ORDERS["fields"], {"name": "wrapped", "expression": {"sql": "METRIC(SUM(amount))"}}],
+    }
+
+    assert _VALIDATE.validate_semantic_model(_document([dataset], [])) == [
+        f"[SQL] Field 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): {_METRIC_CALL_ERROR}"
+    ]
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_select_distinct_stays_deferred_without_bare_distinct_error() -> None:
     # SELECT DISTINCT stores an empty Distinct on Select.args["distinct"]; it is
@@ -3521,6 +3625,338 @@ def test_superseded_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
     assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
+def _orders_metric(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
+    """Return the model with one dataset-scoped metric on orders, in this dialect."""
+    return _orders_with(
+        fields=[{"name": "amount", "expression": _ds_expr("amount", dialect)}],
+        metrics=[{"name": "total", "expression": _ds_expr(sql, dialect)}],
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS", "BIGQUERY", "TRINO", "CLICKHOUSE"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("SUM(address.city)", id="struct-column"),
+        pytest.param("SUM(items.price)", id="nested-column"),
+        pytest.param("SUM(payload.items)", id="row-column"),
+        pytest.param("COUNT(address.*)", id="qualified-star"),
+        pytest.param("SUM(db.customers.id)", id="three-part-vendor-path"),
+    ],
+)
+def test_a_vendor_dialect_metric_qualifier_that_names_no_dataset_is_left_alone(sql: str, dialect: str) -> None:
+    # Every dialect but OSSIE_SQL_2026 is opaque to the specification, where
+    # this parse is also a struct, row or nested column; a name the document
+    # does not declare as a dataset is left to the dialect.
+    assert _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS", "BIGQUERY"])
+@pytest.mark.parametrize(
+    ("sql", "qualifier"),
+    [
+        pytest.param("SUM(customers.id)", "'customers'", id="another-dataset"),
+        pytest.param("SUM(orders.amount)", "'orders'", id="own-dataset"),
+        pytest.param("SUM(ORDERS.amount)", "'ORDERS'", id="own-dataset-other-case"),
+        pytest.param("COUNT(customers.*)", "'customers'", id="qualified-star"),
+    ],
+)
+def test_a_vendor_dialect_metric_qualifier_that_names_a_dataset_is_a_warning(sql: str, qualifier: str, dialect: str) -> None:
+    # A struct column can carry a dataset's name and the parse cannot tell the
+    # two apart, so the reference the rule is about is reported, but as a
+    # warning, and the document still validates.
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect))
+
+    assert len(errors) == 1, errors
+    assert isinstance(errors[0], _VALIDATE.ValidationWarning)
+    assert errors[0].startswith("[Scope] Warning: Dataset-scoped metric 'orders.total'")
+    assert f"uses qualified reference(s) {qualifier}, which name a dataset this model declares" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("SUM(customers.id)", id="another-dataset"),
+        pytest.param("SUM(orders.amount)", id="own-dataset"),
+        pytest.param("SUM(address.city)", id="names-no-dataset"),
+        pytest.param("SUM(db.orders.amount)", id="three-part"),
+    ],
+)
+def test_the_portable_dialect_metric_qualifier_is_still_an_error(sql: str) -> None:
+    # OSSIE_SQL_2026 has no struct or nested access, so every qualifier is a
+    # reference the language does not allow, whatever it names.
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric(sql))
+
+    assert len(errors) == 1, errors
+    assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
+    assert errors[0].startswith("[Scope] Dataset-scoped metric 'orders.total'")
+    assert "uses qualified reference(s)" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_vendor_dialect_metric_qualifier_does_not_fail_the_document(core_schema: dict, offline) -> None:
+    document = _orders_metric("SUM(customers.id)", "DATABRICKS")
+
+    findings = _VALIDATE.validate_document(document, core_schema)
+
+    assert len(findings) == 1, findings
+    assert isinstance(findings[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_qualified_portable_metric_still_fails_the_document(core_schema: dict, offline) -> None:
+    document = _orders_metric("SUM(customers.id)")
+
+    findings = _VALIDATE.validate_document(document, core_schema)
+
+    assert [f for f in findings if not isinstance(f, _VALIDATE.ValidationWarning)]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_vendor_dialect_metric_names_each_qualifier_once() -> None:
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric("SUM(customers.id) + customers.region", "DATABRICKS"))
+
+    assert len(errors) == 1, errors
+    assert "reference(s) 'customers'," in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS"])
+def test_spellings_of_one_qualifier_a_vendor_dialect_folds_are_named_once(dialect: str) -> None:
+    # The dialect compares these two as the same identifier, so they are one
+    # qualifier and the warning names it once.
+    errors = _VALIDATE.validate_metric_scoping(
+        _orders_metric("SUM(customers.id) + CUSTOMERS.region", dialect),
+    )
+
+    assert len(errors) == 1, errors
+    assert "uses qualified reference(s) 'CUSTOMERS', which name a dataset" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        pytest.param("SUM(customers.id) + CUSTOMERS.region", "'CUSTOMERS'", id="case-folded-pair"),
+        pytest.param('SUM("CUSTOMERS".id) + customers.region', "'customers'", id="quoted-and-regular"),
+        pytest.param("SUM(ghost.a) + GHOST.b", "'GHOST'", id="undeclared-dataset"),
+        pytest.param("SUM(customers.id) + ghost.b", "'customers', 'ghost'", id="two-distinct-qualifiers"),
+    ],
+)
+def test_spellings_of_one_portable_qualifier_are_named_once(sql: str, expected: str) -> None:
+    # A regular identifier upper-cases to one key in OSSIE_SQL_2026, so these
+    # spellings are one qualifier, named in the spelling met first; two
+    # different qualifiers are still both named.
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric(sql))
+
+    assert len(errors) == 1, errors
+    assert f"uses qualified reference(s) {expected}." in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_spellings_of_one_undeclared_field_are_named_once() -> None:
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric("SUM(nofield) + NOFIELD"))
+
+    assert len(errors) == 1, errors
+    assert "references undeclared field(s) 'NOFIELD'." in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_source_and_declared_fields_are_untouched_in_a_vendor_dialect() -> None:
+    # The source qualifier and an unqualified declared field read as before in
+    # every dialect; only a dataset-named qualifier changed.
+    assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(source.revenue)", "DATABRICKS")) == []
+    assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(amount)", "DATABRICKS")) == []
+
+
+# ---------------------------------------------------------------------------
+# Field expressions: qualified references.
+# ---------------------------------------------------------------------------
+
+
+def _orders_field(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
+    return _orders_with(fields=[{"name": "flag", "expression": _ds_expr(sql, dialect)}])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "qualifier"),
+    [
+        pytest.param("customers.id", "'customers'", id="another-datasets-field"),
+        pytest.param("customers.spend", "'customers'", id="another-datasets-name"),
+        pytest.param("orders.amount", "'orders'", id="its-own-dataset"),
+        pytest.param("ghost.col", "'ghost'", id="a-dataset-that-does-not-exist"),
+        pytest.param("db.orders.amount", "'db'", id="three-part"),
+        pytest.param("UPPER(ghost.col)", "'ghost'", id="inside-a-function"),
+        pytest.param("ghost.col + 1", "'ghost'", id="as-an-operand"),
+        pytest.param("COALESCE(customers.*, 0)", "'customers'", id="a-qualified-star"),
+        pytest.param('"Other".x', "'\"Other\"'", id="quoted"),
+    ],
+)
+def test_field_expression_rejects_a_qualified_reference(sql: str, qualifier: str) -> None:
+    errors = _VALIDATE.validate_field_scoping(_orders_field(sql))
+
+    assert len(errors) == 1
+    assert errors[0].startswith("[Scope]") and qualifier in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_error_names_the_field_and_its_qualifiers_once() -> None:
+    doc = _orders_with(fields=[{"name": "flag", "expression": _ds_portable("a.x + b.y + a.z")}])
+
+    assert _VALIDATE.validate_field_scoping(doc) == [
+        "[Scope] Field 'orders.flag' in model 'm' (OSSIE_SQL_2026) uses qualified reference(s) "
+        "'a', 'b'. A field expression references a column of its own dataset's source by "
+        "single-part (unqualified) name; this version does not support a field expression that "
+        "refers to another field, in the same or another dataset."
+    ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("amount", id="its-own-column"),
+        pytest.param("amount * 2", id="arithmetic"),
+        pytest.param("UPPER(region)", id="a-function-call"),
+        pytest.param("CASE WHEN amount > 0 THEN 1 ELSE 0 END", id="a-case-expression"),
+        pytest.param("EXTRACT(YEAR FROM order_date)", id="a-date-part"),
+        pytest.param("DATEDIFF(day, opened_at, closed_at)", id="a-datediff-unit"),
+        pytest.param("'customers.id'", id="a-string-literal-that-looks-qualified"),
+        pytest.param("source.amount", id="the-source-qualifier"),
+        pytest.param("SOURCE.amount", id="the-source-qualifier-in-another-case"),
+    ],
+)
+def test_field_expression_accepts_an_unqualified_or_source_reference(sql: str) -> None:
+    # `source.column` is left alone deliberately: spec.md, Name Resolution
+    # grants it to a dataset-scoped metric and says nothing about a field.
+    assert _VALIDATE.validate_field_scoping(_orders_field(sql)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS"])
+def test_the_field_scope_check_reads_every_dialect(dialect: str) -> None:
+    # Name resolution is the model's rule, not a dialect's, and the reported
+    # case (apache/ossie#459) was a vendor dialect expression.
+    errors = _VALIDATE.validate_field_scoping(_orders_field("customers.id", dialect))
+
+    assert len(errors) == 1
+    assert f"({dialect})" in errors[0] and "'customers'" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "dialect"),
+    [
+        pytest.param("address.city", "DATABRICKS", id="a-databricks-struct-field"),
+        pytest.param("address.city", "BIGQUERY", id="a-bigquery-struct-field"),
+        pytest.param("payload.items[0].name", "BIGQUERY", id="a-bigquery-nested-field"),
+        pytest.param("address.city", "TRINO", id="a-trino-row-field"),
+        pytest.param("items.price", "CLICKHOUSE", id="a-clickhouse-nested-column"),
+        pytest.param("customer_name COLLATE public.case_insensitive", "POSTGRES", id="a-collation-schema"),
+        pytest.param("db.customers.id", "BIGQUERY", id="a-longer-vendor-path"),
+    ],
+)
+def test_a_vendor_dialect_qualifier_that_names_no_dataset_is_left_alone(sql: str, dialect: str) -> None:
+    # An opaque dialect (spec.md, Dialects) parses each of these the way it
+    # parses a dataset reference, so the dialect keeps them. The last one is
+    # read by its first part, 'db', which names no dataset.
+    assert _VALIDATE.validate_field_scoping(_orders_field(sql, dialect)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("sql", ["orders.amount", "ORDERS.amount", "customers.id"])
+def test_a_vendor_dialect_qualifier_that_names_a_dataset_is_reported(sql: str) -> None:
+    # _declared_key reads the YAML name as _sql_ident reads the parsed one, so
+    # a case-insensitive dialect still matches ORDERS against orders.
+    errors = _VALIDATE.validate_field_scoping(_orders_field(sql, "BIGQUERY"))
+
+    assert len(errors) == 1 and errors[0].startswith("[Scope]")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("address.city", id="a-struct-field"),
+        pytest.param("ghost.col", id="a-name-that-is-not-a-dataset"),
+        pytest.param("db.customers.id", id="a-longer-path"),
+    ],
+)
+def test_the_portable_dialect_reports_a_qualifier_whatever_it_names(sql: str) -> None:
+    # OSSIE_SQL_2026 is the dialect this specification defines, and its
+    # expression language has no struct or nested access to read these as.
+    assert len(_VALIDATE.validate_field_scoping(_orders_field(sql))) == 1
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_an_unqualified_field_reference_is_left_to_validate_field_shadowing() -> None:
+    # The unqualified half is a warning about which reading was meant; only the
+    # qualified half is this check's.
+    doc = _orders_with(
+        fields=[
+            {"name": "net", "expression": _ds_expr("amount - cost")},
+            {"name": "flag", "expression": _ds_expr("net")},
+        ]
+    )
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+    assert any("is the source column, not the field 'net'" in str(w) for w in _VALIDATE.validate_field_shadowing(doc))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_agg_in_a_portable_field_expression_is_reported_once() -> None:
+    # validate_agg_placement reports the call itself, so the names inside it
+    # are not reported again. It skips the other dialects, which are read here.
+    portable = _orders_field("AGG(customers.spend)")
+
+    assert _VALIDATE.validate_field_scoping(portable) == []
+    assert [error for error in _VALIDATE.validate_agg_placement(portable) if "calls AGG" in error]
+    assert len(_VALIDATE.validate_field_scoping(_orders_field("AGG(customers.spend)", "ANSI_SQL"))) == 1
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_check_leaves_metric_expressions_alone() -> None:
+    doc = _orders_with(
+        fields=[{"name": "amount", "expression": _ds_expr("amount")}],
+        metrics=[{"name": "total", "expression": _ds_expr("SUM(source.amount)")}],
+    )
+    doc["metrics"] = [{"name": "revenue", "expression": _ds_expr("AGG(orders.total)")}]
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_field_expression_that_does_not_parse_is_left_to_the_sql_check() -> None:
+    doc = _orders_field("customers.id +")
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+    assert any(error.startswith("[SQL]") for error in _VALIDATE.validate_sql(doc))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_superseded_dialect_entry_is_not_field_scope_checked() -> None:
+    # As for a metric: the authoritative top-level `sql` is checked, and the
+    # OSSIE_SQL_2026 dialect entry it supersedes is not.
+    expression = {
+        "sql": "amount",
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "customers.id"}],
+    }
+    doc = _orders_with(fields=[{"name": "flag", "expression": expression}])
+
+    assert _VALIDATE.validate_field_scoping(doc) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_validate_semantic_model_runs_the_field_scope_check() -> None:
+    errors = _VALIDATE.validate_semantic_model(_orders_field("customers.id"))
+
+    assert [error for error in errors if error.startswith("[Scope]") and "'customers'" in error]
+
+
 # Direct tests for iter_expressions(), which validate_sql and
 # validate_metric_scoping both walk.
 
@@ -3714,6 +4150,16 @@ def _warning_text(errors: list) -> list[str]:
             ["LIKE(col,'%foo%')", "NOT(LIKE(col,'%foo%'))"],
         ),
         (
+            "SUM(CASE WHEN col ILIKE '%foo%' THEN amt ELSE 0 END)",
+            "SUM(CASE WHEN col NOT ILIKE '%foo%' THEN amt ELSE 0 END)",
+            ["ILIKE(col,'%foo%')", "NOT(ILIKE(col,'%foo%'))"],
+        ),
+        (
+            "SUM(CASE WHEN other IS DISTINCT FROM col THEN amt ELSE 0 END)",
+            "SUM(CASE WHEN other IS NOT DISTINCT FROM col THEN amt ELSE 0 END)",
+            ["NULLSAFENEQ(col,other)", "NULLSAFEEQ(col,other)"],
+        ),
+        (
             "SUM(amount) * 12345678901234567890123",
             "SUM(amount) * 12345678901234567890124",
             ["12345678901234567890123", "12345678901234567890124"],
@@ -3745,6 +4191,20 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(CASE WHEN NOT is_active THEN amount END)",
             ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['NOT(EQ(is_active,1))']"],
         ),
+        # The test may be something other than a bare column.
+        (
+            "SUM(amount) FILTER (WHERE COALESCE(is_active, FALSE))",
+            "SUM(amount) FILTER (WHERE NOT COALESCE(is_active, FALSE))",
+            ["ANSI_SQL=['EQ(coalesce(is_active, false),1)']", "SNOWFLAKE=['NOT(EQ(coalesce(is_active, false),1))']"],
+        ),
+        (
+            "SUM(CASE WHEN is_active AND STARTSWITH(status, prefix) THEN amount END)",
+            "SUM(CASE WHEN is_active AND NOT STARTSWITH(status, prefix) THEN amount END)",
+            [
+                "ANSI_SQL=['EQ(is_active,1)', 'EQ(starts_with(status, prefix),1)']",
+                "SNOWFLAKE=['EQ(is_active,1)', 'NOT(EQ(starts_with(status, prefix),1))']",
+            ],
+        ),
         # A simple CASE compares its operand to each WHEN value.
         (
             "SUM(CASE region WHEN 'EU' THEN amount END)",
@@ -3755,6 +4215,29 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(CASE is_active WHEN TRUE THEN amount END)",
             "SUM(CASE is_active WHEN FALSE THEN amount END)",
             ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['EQ(is_active,0)']"],
+        ),
+        # So does a DECODE.
+        (
+            "SUM(DECODE(region, 'EU', amount))",
+            "SUM(DECODE(region, 'US', amount))",
+            ["EQ(region,'EU')", "EQ(region,'US')"],
+        ),
+        # A DECODE matches NULL to NULL, which a simple CASE does not.
+        (
+            "SUM(DECODE(region, NULL, amount))",
+            "SUM(CASE region WHEN NULL THEN amount END)",
+            ["IS(region,null)", "EQ(region,null)"],
+        ),
+        (
+            "SUM(DECODE(region, home_region, amount))",
+            "SUM(CASE region WHEN home_region THEN amount END)",
+            ["NULLSAFEEQ(home_region,region)", "EQ(home_region,region)"],
+        ),
+        # Only DECODE(TRUE, ...) is a searched CASE.
+        (
+            "SUM(DECODE(TRUE, is_active = 1, amount))",
+            "SUM(DECODE(FALSE, is_active = 1, amount))",
+            ["ANSI_SQL=['EQ(is_active,1)']", "NULLSAFEEQ(is_active = 1,0)"],
         ),
         (
             "SUM(CASE WHEN orders.region = 'EU' THEN orders.amount ELSE 0 END)",
@@ -3831,6 +4314,24 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("POSTGRES", "SUM(CASE is_active WHEN TRUE THEN amt END)"),
         ],
         [
+            # So is any other test.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE STARTSWITH(status, 'A'))"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE STARTSWITH(status, 'A') = TRUE)"),
+            ("DATABRICKS", "SUM(CASE WHEN STARTSWITH(status, 'A') THEN amt END)"),
+            ("BIGQUERY", "SUM(IF(STARTS_WITH(status, 'A'), amt, NULL))"),
+            ("REDSHIFT", "SUM(DECODE(TRUE, STARTSWITH(status, 'A'), amt))"),
+        ],
+        [
+            # A test that holds a condition of its own is read as that
+            # condition, and a literal is not a test.
+            ("ANSI_SQL", "SUM(CASE WHEN region = 'EU' THEN amt ELSE 0 END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN COALESCE(region = 'EU', FALSE) THEN amt WHEN TRUE THEN 0 END)"),
+        ],
+        [
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region = 'EU' AND is_active)"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE DECODE(region, 'EU', TRUE, FALSE) AND IFF(is_active, TRUE, FALSE))"),
+        ],
+        [
             # A simple CASE is the comparison it spells out.
             ("ANSI_SQL", "SUM(CASE region WHEN 'EU' THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN region = 'EU' THEN amt END)"),
@@ -3848,6 +4349,31 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             # An IF used as the operand is still a condition.
             ("ANSI_SQL", "SUM(CASE IF(is_active, 1, 0) WHEN 1 THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN IF(is_active, 1, 0) = 1 THEN amt END)"),
+        ],
+        [
+            # A DECODE over literal search values is the simple CASE it abbreviates.
+            ("ANSI_SQL", "SUM(CASE region WHEN 'EU' THEN amt WHEN 'US' THEN 0 ELSE 1 END)"),
+            ("SNOWFLAKE", "SUM(DECODE(region, 'EU', amt, 'US', 0, 1))"),
+            ("REDSHIFT", "SUM(CASE WHEN region = 'EU' THEN amt WHEN region = 'US' THEN 0 ELSE 1 END)"),
+        ],
+        [
+            # Its NULL search value is IS NULL.
+            ("ANSI_SQL", "SUM(CASE WHEN region IS NULL THEN amt END)"),
+            ("SNOWFLAKE", "SUM(DECODE(region, NULL, amt))"),
+            ("REDSHIFT", "SUM(DECODE(region, (NULL), amt))"),
+        ],
+        [
+            # Any other search value is compared null-safe, which has three
+            # more spellings and no operand order.
+            ("ANSI_SQL", "SUM(CASE WHEN region IS NOT DISTINCT FROM home_region THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(home_region, region, amt))"),
+            ("DATABRICKS", "SUM(CASE WHEN home_region <=> region THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, home_region) THEN amt END)"),
+        ],
+        [
+            # DECODE(TRUE, ...) is a searched CASE.
+            ("ANSI_SQL", "SUM(CASE WHEN region = 'EU' THEN amt ELSE 0 END)"),
+            ("SNOWFLAKE", "SUM(DECODE(TRUE, region = 'EU', amt, 0))"),
         ],
         [
             ("ANSI_SQL", "amt > 100"),
@@ -3898,6 +4424,25 @@ def test_known_blind_spot_and_vs_or(core_schema, offline):
         _metric_model(
             "revenue",
             [("ANSI_SQL", "a = 1 AND b = 2"), ("SNOWFLAKE", "a = 1 OR b = 2")],
+        ),
+        core_schema,
+    )
+
+    warnings = _warning_text(errors)
+    assert not any("revenue" in w and "filter predicates" in w for w in warnings)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_known_blind_spot_not_above_a_test_that_holds_a_condition(core_schema, offline):
+    # Such a test is read as the comparison it holds, and that comparison does
+    # not see a NOT above the test.
+    errors = _VALIDATE.validate_document(
+        _metric_model(
+            "revenue",
+            [
+                ("ANSI_SQL", "SUM(amt) FILTER (WHERE COALESCE(region = 'EU', FALSE))"),
+                ("SNOWFLAKE", "SUM(amt) FILTER (WHERE NOT COALESCE(region = 'EU', FALSE))"),
+            ],
         ),
         core_schema,
     )
@@ -4133,6 +4678,21 @@ def test_warns_on_a_bare_dataset_scoped_metric_reference() -> None:
             "AGG(orders.order_revenue) FILTER (WHERE orders.customer_id = 1)",
             "has a FILTER (WHERE ...) clause; AGG does not take one",
         ),
+        ("AGG(orders.order_revenue) OVER ()", "has an OVER clause; AGG does not take one"),
+        ("(AGG(orders.order_revenue)) OVER ()", "has an OVER clause; AGG does not take one"),
+        (
+            "AGG(orders.order_revenue) OVER (PARTITION BY orders.customer_id)",
+            "has an OVER clause; AGG does not take one",
+        ),
+        ("AGG(orders.order_revenue) OVER w", "has an OVER clause; AGG does not take one"),
+        ("AGG(orders.order_revenue) IGNORE NULLS", "has an IGNORE NULLS clause; AGG does not take one"),
+        # sqlglot parses a null treatment inside the parentheses as one after them.
+        ("AGG(orders.order_revenue IGNORE NULLS)", "has an IGNORE NULLS clause; AGG does not take one"),
+        ("AGG(orders.order_revenue) RESPECT NULLS", "has a RESPECT NULLS clause; AGG does not take one"),
+        (
+            "AGG(orders.order_revenue) WITHIN GROUP (ORDER BY orders.customer_id)",
+            "has a WITHIN GROUP (ORDER BY ...) clause; AGG does not take one",
+        ),
     ],
 )
 def test_rejects_an_invalid_agg_call(expression: str, expected: str) -> None:
@@ -4257,6 +4817,29 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
             "AGG(source.revenue) FILTER (WHERE order_id = 1)",
             "AGG(source.revenue) has a FILTER (WHERE ...) clause; AGG does not take one",
         ),
+        ("AGG(source.revenue) OVER ()", "AGG(source.revenue) has an OVER clause; AGG does not take one"),
+        ("(AGG(source.revenue)) OVER ()", "AGG(source.revenue) has an OVER clause; AGG does not take one"),
+        (
+            "AGG(source.revenue) OVER (PARTITION BY total_usd)",
+            "AGG(source.revenue) has an OVER clause; AGG does not take one",
+        ),
+        ("agg(source.revenue) OVER ()", "AGG(source.revenue) has an OVER clause; AGG does not take one"),
+        (
+            "AGG(source.revenue) IGNORE NULLS",
+            "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one",
+        ),
+        (
+            "AGG(source.revenue IGNORE NULLS)",
+            "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one",
+        ),
+        (
+            "AGG(source.revenue) RESPECT NULLS",
+            "AGG(source.revenue) has a RESPECT NULLS clause; AGG does not take one",
+        ),
+        (
+            "AGG(source.revenue) WITHIN GROUP (ORDER BY total_usd)",
+            "AGG(source.revenue) has a WITHIN GROUP (ORDER BY ...) clause; AGG does not take one",
+        ),
     ],
 )
 def test_rejects_an_invalid_dataset_scoped_agg_call(expression: str, expected: str) -> None:
@@ -4269,6 +4852,121 @@ def test_rejects_an_invalid_dataset_scoped_agg_call(expression: str, expected: s
     assert len(errors) == 1, errors
     assert errors[0].startswith("[Scope] Metric 'orders.revenue_total' in model 'm' (OSSIE_SQL_2026): ")
     assert expected in errors[0]
+    assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("AGG(source.revenue)", None),
+        ("AGG(source.revenue) FILTER (WHERE order_id = 1)", "a FILTER (WHERE ...) clause"),
+        ("AGG(source.revenue) OVER ()", "an OVER clause"),
+        ("AGG(source.revenue) IGNORE NULLS", "an IGNORE NULLS clause"),
+        ("AGG(source.revenue) RESPECT NULLS", "a RESPECT NULLS clause"),
+        ("AGG(source.revenue) WITHIN GROUP (ORDER BY order_id)", "a WITHIN GROUP (ORDER BY ...) clause"),
+        # The innermost modifier of a stack, so one call gives one finding.
+        ("AGG(source.revenue) IGNORE NULLS OVER ()", "an IGNORE NULLS clause"),
+        ("AGG(source.revenue) FILTER (WHERE order_id = 1) OVER ()", "a FILTER (WHERE ...) clause"),
+        # Parentheses are transparent: the modifier still modifies the call.
+        ("(AGG(source.revenue)) OVER ()", "an OVER clause"),
+        ("(AGG(source.revenue)) FILTER (WHERE order_id = 1)", "a FILTER (WHERE ...) clause"),
+        ("(AGG(source.revenue)) IGNORE NULLS", "an IGNORE NULLS clause"),
+        ("(AGG(source.revenue)) WITHIN GROUP (ORDER BY order_id)", "a WITHIN GROUP (ORDER BY ...) clause"),
+        ("(AGG(source.revenue))", None),
+        # sqlglot attaches a null treatment among a call's arguments to the call.
+        ("AGG(source.revenue IGNORE NULLS)", "an IGNORE NULLS clause"),
+        # Not the modified call: the AGG is in the window's PARTITION BY list,
+        # which parentheses around it do not change.
+        ("SUM(total_usd) OVER (PARTITION BY AGG(source.revenue))", None),
+        ("SUM(total_usd) OVER (PARTITION BY (AGG(source.revenue)))", None),
+        # Not the modified call: the AGG is in the FILTER predicate. This only
+        # says the call has no modifier of its own; whether an AGG may stand
+        # in a FILTER predicate is a placement question that no check answers
+        # yet, so validate_document reports nothing for this expression.
+        ("COUNT(order_id) FILTER (WHERE AGG(source.revenue) > 0)", None),
+    ],
+)
+def test_agg_call_modifier_names_the_modifier_of_the_call(expression: str, expected: str | None) -> None:
+    tree, _ = _VALIDATE._parse_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    calls = list(tree.find_all(_VALIDATE.exp.Agg))
+
+    assert len(calls) == 1, expression
+    assert _VALIDATE.agg_call_modifier(calls[0]) == expected
+
+
+def test_a_stack_of_agg_modifiers_is_reported_once() -> None:
+    # Every modifier has to go before the call is valid, so naming the
+    # innermost one keeps the call to a single finding.
+    document = _orders_metrics(revenue_total="AGG(source.revenue) IGNORE NULLS OVER ()")
+
+    errors = _source_measure_findings(document)
+
+    assert len(errors) == 1, errors
+    assert "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one" in errors[0]
+
+
+def test_an_agg_in_a_window_partition_is_not_read_as_a_modified_call() -> None:
+    # The AGG is a child of the window without being the windowed call, so it
+    # is not reported as a call with an OVER clause.
+    document = _orders_metrics(revenue_total="SUM(total_usd) OVER (PARTITION BY AGG(source.revenue))")
+
+    assert [error for error in _source_measure_findings(document) if "does not take one" in error] == []
+
+
+def test_the_agg_argument_is_reported_before_its_modifier() -> None:
+    # A call whose argument is wrong too gives the argument finding, which is
+    # the more basic of the two, and still only one finding.
+    document = _orders_metrics(order_count="COUNT(*)", revenue_total="AGG(total_usd) OVER ()")
+
+    errors = _source_measure_findings(document)
+
+    assert len(errors) == 1, errors
+    assert "AGG(total_usd): AGG in a dataset-scoped metric takes" in errors[0]
+
+
+def test_an_ordinary_aggregate_in_a_metric_may_still_be_windowed() -> None:
+    # The rule is about AGG, which evaluates a measure over the measure's own
+    # input set; it does not reach the other aggregates of a metric.
+    document = _orders_metrics(revenue_total="SUM(total_usd) OVER (PARTITION BY customer_id) / COUNT(order_id)")
+
+    assert _source_measure_findings(document) == []
+
+
+def test_agg_modifier_checks_skip_other_dialects_in_a_dataset_scoped_metric() -> None:
+    # AGG is defined for OSSIE_SQL_2026 only, so in another dialect a modified
+    # AGG call is an ordinary windowed function call.
+    document = _renamed_model()
+    document["datasets"][0]["metrics"] = [_metric("revenue_total", "AGG(total_usd) OVER ()", "SNOWFLAKE")]
+
+    assert _source_measure_findings(document) == []
+
+
+def test_agg_modifier_checks_skip_other_dialects_in_a_model_scoped_metric() -> None:
+    # In another dialect, AGG(orders.order_revenue) is an ordinary call whose
+    # argument is read as a column, so it gets the usual warning about an
+    # undeclared field. A modifier on the call adds nothing to that.
+    windowed = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.order_revenue) OVER ()", "SNOWFLAKE"))
+    bare = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.order_revenue)", "SNOWFLAKE"))
+
+    assert windowed == bare
+    assert windowed
+    assert all(isinstance(finding, _VALIDATE.ValidationWarning) for finding in windowed)
+
+
+def test_the_agg_argument_is_reported_before_its_modifier_in_a_model_scoped_metric() -> None:
+    errors = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.missing) OVER ()"))
+
+    assert len(errors) == 1, errors
+    assert "AGG(orders.missing): 'missing' is not a dataset-scoped metric of dataset 'orders'" in errors[0]
+
+
+def test_a_modified_agg_call_in_a_model_scoped_metric_is_reported_once() -> None:
+    document = _model_metric_over_order_revenue("AGG(orders.order_revenue) OVER (PARTITION BY orders.customer_id)")
+
+    errors = _field_reference_findings(document)
+
+    assert len(errors) == 1, errors
+    assert "AGG(orders.order_revenue) has an OVER clause; AGG does not take one" in errors[0]
     assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
 
 

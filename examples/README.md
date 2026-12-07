@@ -36,6 +36,7 @@ Semantic models are standalone documents. `version` and the model properties are
 - [`flights.semantic_model.yaml`](flights.semantic_model.yaml) is the semantic model referenced by the flights mapping.
 - [`flights.mapping.yaml`](flights.mapping.yaml) and [`sap_business_partner.mapping.yaml`](sap_business_partner.mapping.yaml) are mapping documents validated against [`ontology/mapping.json`](../ontology/mapping.json).
 - [`sap_business_partner.ontology.yaml`](sap_business_partner.ontology.yaml) and [`sap_business_partner.semantic_model.yaml`](sap_business_partner.semantic_model.yaml) are the ontology and semantic model for the SAP example.
+- [`people.ontology.yaml`](people.ontology.yaml), [`people.semantic_model.yaml`](people.semantic_model.yaml), and [`people.mapping.yaml`](people.mapping.yaml) are a small HR example: employees, departments, a reporting line where `Employee` plays both roles, and employee exits.
 
 ## Validation
 
