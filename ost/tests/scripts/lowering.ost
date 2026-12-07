@@ -168,7 +168,9 @@ GROUP BY
 |_} : string
 
 # Grouping by region must preserve revenue even when a non-NULL
-# customer key has no match (Layer 3, S1). C4 is absent from customers.
+# customer key has no match (Section 6, S1). C4 is absent from
+# customers. The first query does not join customers, so its total is
+# the one that the grouped query must preserve.
 begin transaction;
 insert into shop.orders values ('O4', 'C4', 500);
 
