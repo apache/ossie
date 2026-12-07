@@ -277,3 +277,56 @@ def test_unparseable_query_source_names_the_dataset():
             "SELECT AGG(sum_sal) AS sum_sal FROM q.clerks",
             _query_source_catalog("SELECT e.empno, e.sal FROM scott.emp AS e WHER e.job = 'CLERK'"),
         )
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("EXTRACT(DAYOFWEEK FROM hiredate)", "EXTRACT(ISODOW FROM hiredate)"),
+        ("extract(dayofweek from hiredate)", "EXTRACT(ISODOW FROM hiredate)"),
+        ("DATE_PART('dayofweek', hiredate)", "DATE_PART('isodow', hiredate)"),
+        ("DATE_PART('DAYOFWEEK', hiredate)", "DATE_PART('isodow', hiredate)"),
+        ("EXTRACT(DAYOFWEEK FROM hiredate) IN (6, 7)", "EXTRACT(ISODOW FROM hiredate) IN (6, 7)"),
+    ],
+)
+def test_dayofweek_is_written_as_the_iso_day_number(expression: str, expected: str) -> None:
+    # OSSIE_SQL_2026: DAYOFWEEK is Monday 1 to Sunday 7. DuckDB's
+    # DAYOFWEEK is Sunday 0 to Saturday 6; its ISODOW is the ISO number.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expected} AS x\n" in result
+    assert "DAYOFWEEK" not in result.upper()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "EXTRACT(YEAR FROM hiredate)",
+        "EXTRACT(DAYOFYEAR FROM hiredate)",
+        "EXTRACT(ISODOW FROM hiredate)",
+        "DATE_PART('year', hiredate)",
+        "DATE_PART('isodow', hiredate)",
+    ],
+)
+def test_other_date_parts_are_unchanged(expression: str) -> None:
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expression} AS x\n" in result
+
+
+def test_dayofweek_in_a_metric_is_the_iso_day_number() -> None:
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: weekend_sal
+        expression:
+          sql: SUM(CASE WHEN EXTRACT(DAYOFWEEK FROM hiredate) IN (6, 7) THEN sal END)
+""",
+    )
+    result = expand("SELECT AGG(weekend_sal) AS weekend_sal FROM m.staff", catalog)
+    assert "EXTRACT(ISODOW FROM hiredate) IN (6, 7)" in result

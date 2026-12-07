@@ -185,6 +185,7 @@ SQLGLOT_DIALECTS = {
     "CLICKHOUSE": "clickhouse",
     "POSTGRES": "postgres",
     "REDSHIFT": "redshift",
+    "DUCKDB": "duckdb",
 }
 
 # Known non-SQL dialects: sqlglot cannot parse them, so their expressions are
@@ -1037,9 +1038,16 @@ def _column_idents(column) -> list:
     return [part for part in column.parts if isinstance(part, exp.Identifier)]
 
 
-def _ident_written(part) -> str:
-    """Return one identifier as written, quotes included."""
-    return part.sql() if hasattr(part, "sql") else getattr(part, "name", "") or ""
+def _ident_written(part, dialect: str | None = None) -> str:
+    """Return one identifier as written, quotes included.
+
+    dialect is the Ossie dialect the identifier was parsed in, so a quoted
+    identifier keeps that dialect's quotes (BigQuery's backticks, for one).
+    Without it the identifier is rendered in sqlglot's default dialect.
+    """
+    if not hasattr(part, "sql"):
+        return getattr(part, "name", "") or ""
+    return part.sql(dialect=SQLGLOT_DIALECTS.get(dialect)) if dialect else part.sql()
 
 
 def _column_written(column) -> str:
@@ -1204,9 +1212,10 @@ def validate_metric_references(data: dict) -> list[str]:
     An unqualified name, another metric outside AGG, a dataset the model does
     not declare or a field the dataset does not is a warning for now. A misused
     AGG call (an argument that is not a single dataset.metric reference, or a
-    FILTER) is an error: no model written before AGG was allowed can contain
-    one. Dialects sqlglot cannot parse are skipped and an expression that does
-    not parse is left to the SQL check.
+    postfix modifier such as a FILTER or OVER clause) is an error: no model
+    written before AGG was allowed can contain one. Dialects sqlglot cannot
+    parse are skipped and an expression that does not parse is left to the SQL
+    check.
     """
     if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
         return []
@@ -1248,8 +1257,8 @@ def validate_metric_references(data: dict) -> list[str]:
                 if arg is not None:
                     agg_arguments.update(id(c) for c in arg.find_all(exp.Column))
                 message = agg_argument_problem(arg, fields, dataset_metrics, declared_metrics)
-                if message is None and isinstance(call.parent, exp.Filter):
-                    message = f"AGG({arg.sql()}) has a FILTER (WHERE ...) clause; AGG does not take one"
+                if message is None and (modifier := agg_call_modifier(call)):
+                    message = f"AGG({arg.sql()}) has {modifier}; AGG does not take one"
                 if message:
                     findings.append(f"[Reference] {context}: {message}")
             seen = set()
@@ -1316,6 +1325,95 @@ def agg_argument_problem(
     if name in fields[table]:
         return f"AGG({written}) names a field, and fields are never measures; {expected}"
     return f"AGG({written}): '{metric_label}' is not a dataset-scoped metric of dataset '{dataset_label}'"
+
+
+# sqlglot node classes for the postfix modifiers of a function call, each with
+# how the construct reads in an error message. sqlglot parses a modifier as a
+# node that wraps the call, and AGG takes none of them (see
+# agg_call_modifier). Named as strings, like _NON_PORTABLE_NODES, so the module
+# still imports when sqlglot does not. _is_windowed lists these too, Window
+# aside, but it asks a different question: whether one of them stands between a
+# call and a Window. The two lists are deliberately not kept in step, because a
+# modifier that AGG may not take is not necessarily one that sqlglot can place
+# under a Window.
+_AGG_CALL_MODIFIERS = (
+    ("Filter", "a FILTER (WHERE ...) clause"),
+    ("Window", "an OVER clause"),
+    ("IgnoreNulls", "an IGNORE NULLS clause"),
+    ("RespectNulls", "a RESPECT NULLS clause"),
+    ("WithinGroup", "a WITHIN GROUP (ORDER BY ...) clause"),
+)
+
+
+def agg_call_modifier(call) -> str | None:
+    """Name the postfix modifier applied to an AGG call, or None when it has none.
+
+    This version defines two uses of AGG and both are bare calls,
+    `AGG(dataset.metric)` and `AGG(source.measure)`; a metric "may call `AGG`
+    only in the forms that Measure Evaluation: `AGG` lists"
+    (expression_language.md, Reserved Constructs). A modifier makes the call a
+    form that section does not list, so each is an error, and this reads the
+    rest of a call as agg_argument_problem and source_agg_problem read its
+    argument: by the single form the specification gives, not by enumerating
+    the ways to depart from it.
+
+    Metric Scoping states the prohibition once per use, and not in the same
+    words. Rule 7 says a dataset-scoped metric "MUST NOT call `AGG` in any
+    other way", which reaches a modifier directly; rule 6 says a model-scoped
+    metric "MUST NOT refer to a metric in any other way", which is about the
+    reference rather than the call. Both rules name the `FILTER (WHERE ...)`
+    clause outright, so for the model-scoped use the other modifiers rest on
+    Reserved Constructs and Measure Evaluation above.
+
+    The specification spells out only `FILTER (WHERE ...)`, because that is the
+    clause the aggregation section grants to every other aggregate
+    (expression_language.md, Filtered Aggregation), so it is the one a reader
+    would expect to carry over. The others each modify an aggregation that AGG
+    does not itself perform: `AGG(m)` evaluates the measure `m` over m's own
+    input set, wherever the consuming query puts the call
+    (relational_semantics.md, Sections 6 and 8.1). `OVER` would redefine that
+    input set, and windowing a measure is an engine extension the base
+    semantics leave out (Section 5.3); a null treatment or `WITHIN GROUP`
+    clause belongs to the aggregate inside the measure's own definition, which
+    is written where that measure is defined.
+
+    `WITHIN GROUP`, `FILTER` and `OVER` are the postfix clauses the portable
+    grammar gives a function call (grammar/OssieExpression.g4, functionCall),
+    so a parser of the language accepts them on AGG as readily as on any other
+    call and this rule is the only thing that rejects them there. A null
+    treatment clause is in that grammar nowhere, not even as a token, so a
+    parser of the language rejects it on any call. sqlglot parses one, and
+    attaches a null treatment written among a function's arguments to that
+    function's call. `AGG(m IGNORE NULLS)` therefore parses as
+    `AGG(m) IGNORE NULLS` does, and both are reported here as an AGG call with
+    the clause. In `LAG(AGG(m) IGNORE NULLS) OVER (...)`, the clause is among
+    LAG's arguments, so sqlglot attaches it to LAG, and the AGG call is read
+    as bare.
+
+    Modifiers stack, as in `AGG(m) IGNORE NULLS OVER ()`, and the innermost one
+    is named: the call is wrong until every one of them is gone, so naming one
+    keeps a call to a single finding.
+
+    Only the call a modifier applies to is read as modified, which is the one
+    in the wrapper's `this`, through any parentheses around it: a modifier on
+    `(AGG(m))` modifies that call. A window holds its PARTITION BY list
+    directly, so the AGG in `SUM(x) OVER (PARTITION BY AGG(m))` is a child of
+    the Window without being the windowed call, and a filter holds its
+    predicate the same way, so the AGG in `COUNT(x) FILTER (WHERE AGG(m) > 0)`
+    is not the filtered call either. Neither is read as modified. Whether an
+    AGG call may stand in such a place is a question of where AGG may appear,
+    not of the form of the call, and this function does not answer it.
+    """
+    node = call
+    while isinstance(node.parent, exp.Paren) and node.arg_key == "this":
+        node = node.parent
+    if node.arg_key != "this":
+        return None
+    for name, description in _AGG_CALL_MODIFIERS:
+        node_cls = getattr(exp, name, None)
+        if node_cls is not None and isinstance(node.parent, node_cls):
+            return description
+    return None
 
 
 def validate_field_shadowing(data: dict) -> list[str]:
@@ -1709,11 +1807,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         # expression as a measure, which a metrics entry already does, so an
         # expression has nothing to say with it and must not call it. The name
         # is reserved in every capitalization; _function_name upper-cases it.
+        # This parse does not know whether the expression is a field or a
+        # metric, so the advice covers both. A metric drops the wrapper. A
+        # field cannot hold an aggregate, so dropping the wrapper would only
+        # trade this error for the field-aggregate one; it moves the
+        # aggregation to a metric instead.
         if name == "METRIC":
             return (
                 f"[SQL] {context}: METRIC is reserved for metric definition and cannot be called. "
-                f"A metrics entry already marks its expression as a measure, so a metric is "
-                f"written as SUM(amount), not METRIC(SUM(amount))"
+                f"A metrics entry already marks its expression as a measure: in a metric, remove "
+                f"the METRIC wrapper, as in SUM(amount) rather than METRIC(SUM(amount)); in a "
+                f"field, define the aggregation as a metric instead"
             )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
@@ -1727,9 +1831,10 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     statement. Multi-statement strings, DDL/DML/session statements, and an
     Alias root (juxtaposition or a trailing `AS`) are rejected in every
     dialect. Top-level SELECT is not rejected here. OSSIE_SQL_2026 is also
-    checked against the portable language: INTERVAL, an empty IN list, a
-    nested alias, DISTINCT with no argument, and a window function without an
-    OVER clause are errors.
+    checked against the portable language (see `_portable_sql_construct_error`):
+    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
+    window function without an OVER clause, a call to the reserved METRIC
+    function, and vendor syntax the grammar has no rule for are errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
@@ -2535,31 +2640,39 @@ def validate_metric_scoping(data: dict) -> list[str]:
     return errors
 
 
-def validate_field_scoping(data: dict) -> list[str]:
-    """Reject a qualified reference in a field expression.
+FIELD_SCOPE_RULE = (
+    "A field expression refers only to columns of its own dataset's source, by unqualified name, "
+    "and this version does not support one that refers to a field (spec.md, Name Resolution)."
+)
 
-    A field expression names a column of its own dataset's `source`, by
-    single-part (unqualified) name (spec.md, Name Resolution), and this version
-    does not support "a field expression that refers to another field, in the
-    same or another dataset" (spec.md, Unsupported). A qualifier names
-    something a field expression cannot read: another dataset, the declaring
-    dataset, or nothing the document declares at all. In OSSIE_SQL_2026, whose
-    expression language this specification defines, every qualifier is an
-    error, whatever it names, and the message names it as written.
+
+def validate_field_scoping(data: dict) -> list[str]:
+    """Report a qualified reference in a field expression.
+
+    A field expression refers to a column of its own dataset's `source`
+    (spec.md, Name Resolution), and this version does not support "a field
+    expression that refers to another field, in the same or another dataset"
+    (spec.md, Unsupported). A dataset name does not qualify a source column
+    either: a consumer compiles a field expression over the source, whose
+    table need not carry the dataset's name (#459).
+
+    In OSSIE_SQL_2026, whose expression language this specification defines
+    and which has no struct or nested access, a qualified reference is an
+    error whatever its qualifier names, `source` aside (below). The message
+    names each qualifier once, as written.
 
     Every other dialect is a language "Ossie treats as opaque and
     implementations MAY ignore" (spec.md, Dialects), where the same parse is
     also how a struct, row or nested column, a collation's schema and a
     subquery alias read. Only a qualifier that names a declared dataset is
-    reported there, which is the reference the rule is about and the shape
-    reported in #459; a name the document does not declare as a dataset is
-    left to the dialect. The qualifier read is the reference's first part, so
-    a longer vendor path stays with the dialect too.
+    reported there, and as a warning: a struct column can share a dataset's
+    name, and the parse cannot tell the two apart. The qualifier read is the
+    reference's first part, so a longer vendor path stays with the dialect.
 
-    `source.column` is the one qualifier left alone in every dialect. The Name
-    Resolution table grants it to a dataset-scoped metric and says nothing
-    about a field, so a field keeps reading it as it does today; a rule for it
-    belongs with the sentence that defines it, not here.
+    `source.column` is not reported, in any dialect. The Name Resolution
+    table grants it to a dataset-scoped metric and says nothing about a field,
+    so whether a field may use it is for the specification to say, not this
+    check.
 
     This is the field half of validate_metric_scoping, which reports the same
     shape on the metric side and leaves the qualified half of a field
@@ -2604,8 +2717,11 @@ def validate_field_scoping(data: dict) -> list[str]:
         if expression.dialect == PORTABLE_DIALECT:
             for call in tree.find_all(exp.Agg):
                 inside_agg.update(id(c) for c in call.find_all(exp.Column))
+        portable = expression.dialect == PORTABLE_DIALECT
         source_key = SOURCE_QUALIFIER if _uses_ossie_quoting(expression.dialect) else SOURCE_QUALIFIER.casefold()
-        qualifiers = set()
+        # Keyed by the qualifier as the dialect compares it, so `A.x + a.y`
+        # names it once, in the spelling met first.
+        qualifiers: dict[str, str] = {}
         # iter_columns skips every `*`; a qualified one, `customers.*`, still
         # names a dataset or the source and is checked like any other
         # qualified reference.
@@ -2615,23 +2731,28 @@ def validate_field_scoping(data: dict) -> list[str]:
                 continue
             idents = _column_idents(col)
             first = _sql_ident(idents[0], expression.dialect) if idents else ""
-            written_first = _ident_written(idents[0]) if idents else (col.table or "")
+            written_first = _ident_written(idents[0], expression.dialect) if idents else (col.table or "")
             if first == source_key and not col.db:
                 continue
             # An opaque dialect parses a struct, row or nested column and a
             # collation's schema the same way, so only a qualifier that names a
             # declared dataset is read as a reference to one there.
-            if expression.dialect != PORTABLE_DIALECT and first not in declared_datasets(expression.dialect):
+            if not portable and first not in declared_datasets(expression.dialect):
                 continue
             if written_first:
-                qualifiers.add(written_first)
-        if qualifiers:
-            names = ", ".join(repr(q) for q in sorted(qualifiers))
+                qualifiers.setdefault(first or written_first, written_first)
+        if not qualifiers:
+            continue
+        names = ", ".join(repr(q) for q in sorted(qualifiers.values()))
+        if portable:
+            errors.append(f"[Scope] {context} uses qualified reference(s) {names}. {FIELD_SCOPE_RULE}")
+        else:
             errors.append(
-                f"[Scope] {context} uses qualified reference(s) {names}. A field expression "
-                f"references a column of its own dataset's source by single-part (unqualified) "
-                f"name; this version does not support a field expression that refers to another "
-                f"field, in the same or another dataset."
+                ValidationWarning(
+                    f"[Scope] Warning: {context}: qualified reference(s) {names} name a declared dataset. "
+                    f"{FIELD_SCOPE_RULE} If the qualifier is a struct, row or nested column of the "
+                    f"source, ignore this warning."
+                )
             )
 
     return errors
@@ -2640,11 +2761,11 @@ def validate_field_scoping(data: dict) -> list[str]:
 def source_agg_problem(call, field_names: frozenset[str]) -> str | None:
     """Return why a dataset-scoped metric's AGG call is not AGG(source.measure).
 
-    None means the call is a single source.measure reference with no FILTER
-    clause (spec.md, Metric Scoping, rule 7); every other case, including a
-    FILTER clause, returns an error message. The document does not declare
-    which source columns are measures, so only the form of the call is checked
-    (rule 9).
+    None means the call is a bare single source.measure reference (spec.md,
+    Metric Scoping, rule 7); every other case, including a postfix modifier
+    such as a FILTER or OVER clause (see agg_call_modifier), returns an error
+    message. The document does not declare which source columns are measures,
+    so only the form of the call is checked (rule 9).
     """
     expected = "AGG in a dataset-scoped metric takes a single source.measure reference"
     arg = call.this
@@ -2659,8 +2780,8 @@ def source_agg_problem(call, field_names: frozenset[str]) -> str | None:
             f"precedence over the source qualifier, so this dataset's metrics cannot "
             f"refer to source measures"
         )
-    if isinstance(call.parent, exp.Filter):
-        return f"AGG({arg.sql()}) has a FILTER (WHERE ...) clause; AGG does not take one"
+    if modifier := agg_call_modifier(call):
+        return f"AGG({arg.sql()}) has {modifier}; AGG does not take one"
     return None
 
 
@@ -2668,7 +2789,7 @@ def validate_agg_placement(data: dict) -> list[str]:
     """Report misplaced AGG calls.
 
     Report AGG in a field expression, and an AGG call in a dataset-scoped
-    metric that is not AGG(source.measure) without a FILTER clause.
+    metric that is not a bare AGG(source.measure).
 
     This version allows AGG only in metrics (expression_language.md, Measure
     Evaluation: AGG): as AGG(dataset.metric) in a model-scoped metric, which
@@ -2906,7 +3027,9 @@ def validate_ontology(data: dict) -> list[str]:
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
     Also enforces ontology.md extends rules: entity types extend only entity
-    types, and every value type reaches a built-in value type.
+    types, and every value type reaches a built-in value type. A value type that
+    does not is reported at the top of its hierarchy rather than again for every
+    value type below it. A built-in concept keeps its type when it is declared.
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
@@ -2928,14 +3051,20 @@ def validate_ontology(data: dict) -> list[str]:
         errors.append(f"[Unique] Duplicate concept '{dup}' in ontology '{ontology_name}'")
 
     declared = set(concept_names) | BUILT_IN_CONCEPTS
-    kind_map = dict(BUILT_IN_CONCEPT_KINDS)
+    # None marks a concept declared with more than one type
+    kind_map: dict[str, str | None] = dict(BUILT_IN_CONCEPT_KINDS)
     supertypes = {}
     relationships = {}
     for component in components:
         concept = component.get("concept", "<unnamed>")
         concept_kind = component.get("type")
         if isinstance(concept, str) and concept_kind in ("EntityType", "ValueType"):
-            kind_map.setdefault(concept, concept_kind)
+            known_kind = kind_map.setdefault(concept, concept_kind)
+            if known_kind != concept_kind:
+                if concept in BUILT_IN_CONCEPT_KINDS:
+                    errors.append(f"[Reference] Built-in concept '{concept}' is {known_kind}, not {concept_kind}")
+                else:
+                    kind_map[concept] = None
         rel_names = [r.get("name") for r in as_list(component.get("relationships")) if isinstance(r, dict) and r.get("name")]
         for dup in find_duplicates(rel_names):
             errors.append(f"[Unique] Duplicate relationship '{dup}' in concept '{concept}'")
@@ -2963,14 +3092,31 @@ def validate_ontology(data: dict) -> list[str]:
         for parent in parents:
             subtypes.setdefault(parent, []).append(concept_name)
 
-    reaches_built_in_vt = set(BUILT_IN_VALUE_TYPES)
-    pending = list(BUILT_IN_VALUE_TYPES)
+    # A concept that is undeclared, or whose type is not known, is already reported
+    # (here or by the schema), so what extends it is taken to reach a built-in.
+    unknown_kind = {name for name in subtypes.keys() | supertypes.keys() if kind_map.get(name) is None}
+    reaches_built_in_vt = {*BUILT_IN_VALUE_TYPES, *unknown_kind}
+    pending = list(reaches_built_in_vt)
     while pending:
         current = pending.pop()
         for child in subtypes.get(current, ()):
-            if child not in reaches_built_in_vt:
+            if child not in reaches_built_in_vt and kind_map.get(child) == "ValueType":
                 reaches_built_in_vt.add(child)
                 pending.append(child)
+
+    cycles = find_extends_cycles(supertypes)
+    in_cycle = {concept for cycle in cycles for concept in cycle}
+
+    def is_rootless(concept: str) -> bool:
+        return kind_map.get(concept) == "ValueType" and concept not in reaches_built_in_vt
+
+    # The concepts to report: a rootless value type below another one is explained
+    # by it. Every concept on a cycle is below another, so those are kept.
+    rootless = {
+        concept
+        for concept, parents in supertypes.items()
+        if is_rootless(concept) and (concept in in_cycle or not any(is_rootless(parent) for parent in parents))
+    }
 
     for component in components:
         concept = component.get("concept", "<unnamed>")
@@ -2992,7 +3138,8 @@ def validate_ontology(data: dict) -> list[str]:
             else:
                 errors.append(f"[Reference] Value type '{concept}' cannot extend entity type '{supertype}'")
 
-        if concept_kind == "ValueType" and isinstance(concept, str) and concept not in reaches_built_in_vt:
+        if concept in rootless:
+            rootless.remove(concept)  # reported once, also when the concept is declared twice
             errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
         for identifier in as_list(component.get("identify_by")):
@@ -3015,7 +3162,7 @@ def validate_ontology(data: dict) -> list[str]:
             if prefix:
                 errors.append(f"[Reference] Relationship '{rel_name}' iri uses undeclared prefix '{prefix}'")
 
-    for cycle in find_extends_cycles(supertypes):
+    for cycle in cycles:
         errors.append(f"[Reference] Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}")
 
     for path, model in embedded_semantic_models(data):
