@@ -251,6 +251,7 @@ class OssieVendor(str, Enum):  # noqa: UP042
     PRECISELY = "PRECISELY"
     GASP = "GASP"
     CARTO = "CARTO"
+    DRIZZLE_CUBE = "DRIZZLE_CUBE"
 
 
 class OssieDesiredDirection(str, Enum):  # noqa: UP042

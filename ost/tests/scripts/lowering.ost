@@ -167,6 +167,46 @@ GROUP BY
   customers.region
 |_} : string
 
+# Grouping by region must preserve revenue even when a non-NULL
+# customer key has no match (Layer 3, S1). C4 is absent from customers.
+begin transaction;
+insert into shop.orders values ('O4', 'C4', 500);
+
+executeLower("shop_model", {"metrics": ["orders.total_revenue"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+|_} : string
++---------------+
+| total_revenue |
++---------------+
+|           680 |
++---------------+
+
+executeLower("shop_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_revenue"]
+});
+> {_|
+SELECT
+  customers.region,
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+LEFT JOIN shop_model.customers
+  ON orders.customer_id = customers.customer_id
+GROUP BY
+  customers.region
+|_} : string
++--------+---------------+
+| region | total_revenue |
++--------+---------------+
+|        |           500 |
+| EAST   |           150 |
+| WEST   |            30 |
++--------+---------------+
+rollback;
+
 # A model-scoped metric with two components in one branch. Each
 # component becomes a measure of orders, c1 and c2, so the view
 # expander evaluates it with AGG() across the join.

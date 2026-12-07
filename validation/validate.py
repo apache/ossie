@@ -1205,9 +1205,10 @@ def validate_metric_references(data: dict) -> list[str]:
     An unqualified name, another metric outside AGG, a dataset the model does
     not declare or a field the dataset does not is a warning for now. A misused
     AGG call (an argument that is not a single dataset.metric reference, or a
-    FILTER) is an error: no model written before AGG was allowed can contain
-    one. Dialects sqlglot cannot parse are skipped and an expression that does
-    not parse is left to the SQL check.
+    postfix modifier such as a FILTER or OVER clause) is an error: no model
+    written before AGG was allowed can contain one. Dialects sqlglot cannot
+    parse are skipped and an expression that does not parse is left to the SQL
+    check.
     """
     if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
         return []
@@ -1249,8 +1250,8 @@ def validate_metric_references(data: dict) -> list[str]:
                 if arg is not None:
                     agg_arguments.update(id(c) for c in arg.find_all(exp.Column))
                 message = agg_argument_problem(arg, fields, dataset_metrics, declared_metrics)
-                if message is None and isinstance(call.parent, exp.Filter):
-                    message = f"AGG({arg.sql()}) has a FILTER (WHERE ...) clause; AGG does not take one"
+                if message is None and (modifier := agg_call_modifier(call)):
+                    message = f"AGG({arg.sql()}) has {modifier}; AGG does not take one"
                 if message:
                     findings.append(f"[Reference] {context}: {message}")
             seen = set()
@@ -1317,6 +1318,87 @@ def agg_argument_problem(
     if name in fields[table]:
         return f"AGG({written}) names a field, and fields are never measures; {expected}"
     return f"AGG({written}): '{metric_label}' is not a dataset-scoped metric of dataset '{dataset_label}'"
+
+
+# sqlglot node classes for the postfix modifiers of a function call, each with
+# how the construct reads in an error message. sqlglot parses a modifier as a
+# node that wraps the call, and AGG takes none of them (see
+# agg_call_modifier). Named as strings, like _NON_PORTABLE_NODES, so the module
+# still imports when sqlglot does not. _is_windowed lists these too, Window
+# aside, but it asks a different question: whether one of them stands between a
+# call and a Window. The two lists are deliberately not kept in step, because a
+# modifier that AGG may not take is not necessarily one that sqlglot can place
+# under a Window.
+_AGG_CALL_MODIFIERS = (
+    ("Filter", "a FILTER (WHERE ...) clause"),
+    ("Window", "an OVER clause"),
+    ("IgnoreNulls", "an IGNORE NULLS clause"),
+    ("RespectNulls", "a RESPECT NULLS clause"),
+    ("WithinGroup", "a WITHIN GROUP (ORDER BY ...) clause"),
+)
+
+
+def agg_call_modifier(call) -> str | None:
+    """Name the postfix modifier applied to an AGG call, or None when it has none.
+
+    This version defines two uses of AGG and both are bare calls,
+    `AGG(dataset.metric)` and `AGG(source.measure)`; a metric "may call `AGG`
+    only in the forms that Measure Evaluation: `AGG` lists"
+    (expression_language.md, Reserved Constructs). A modifier makes the call a
+    form that section does not list, so each is an error, and this reads the
+    rest of a call as agg_argument_problem and source_agg_problem read its
+    argument: by the single form the specification gives, not by enumerating
+    the ways to depart from it.
+
+    Metric Scoping states the prohibition once per use, and not in the same
+    words. Rule 7 says a dataset-scoped metric "MUST NOT call `AGG` in any
+    other way", which reaches a modifier directly; rule 6 says a model-scoped
+    metric "MUST NOT refer to a metric in any other way", which is about the
+    reference rather than the call. Both rules name the `FILTER (WHERE ...)`
+    clause outright, so for the model-scoped use the other modifiers rest on
+    Reserved Constructs and Measure Evaluation above.
+
+    The specification spells out only `FILTER (WHERE ...)`, because that is the
+    clause the aggregation section grants to every other aggregate
+    (expression_language.md, Filtered Aggregation), so it is the one a reader
+    would expect to carry over. The others each modify an aggregation that AGG
+    does not itself perform: `AGG(m)` evaluates the measure `m` over m's own
+    input set, wherever the consuming query puts the call
+    (relational_semantics.md, Sections 6 and 8.1). `OVER` would redefine that
+    input set, and windowing a measure is an engine extension the base
+    semantics leave out (Section 5.3); a null treatment or `WITHIN GROUP`
+    clause belongs to the aggregate inside the measure's own definition, which
+    is written where that measure is defined.
+
+    `WITHIN GROUP`, `FILTER` and `OVER` are the postfix clauses the portable
+    grammar gives a function call (grammar/OssieExpression.g4, functionCall),
+    so a parser of the language accepts them on AGG as readily as on any other
+    call and this rule is the only thing that rejects them there. A null
+    treatment clause is in that grammar nowhere, not even as a token, so a
+    parser of the language rejects it on any call; sqlglot parses it, and
+    naming it here keeps the rule whole whatever the parser in hand accepts.
+
+    Modifiers stack, as in `AGG(m) IGNORE NULLS OVER ()`, and the innermost one
+    is named: the call is wrong until every one of them is gone, so naming one
+    keeps a call to a single finding.
+
+    Only the call a modifier applies to is read as modified, which is the one
+    in the wrapper's `this`, through any parentheses around it: a modifier on
+    `(AGG(m))` modifies that call. A window holds its PARTITION BY list
+    directly, so the AGG in `SUM(x) OVER (PARTITION BY AGG(m))` is a child of
+    the Window without being the windowed call; it is misplaced for another
+    reason, which is not this function's finding.
+    """
+    node = call
+    while isinstance(node.parent, exp.Paren) and node.arg_key == "this":
+        node = node.parent
+    if node.arg_key != "this":
+        return None
+    for name, description in _AGG_CALL_MODIFIERS:
+        node_cls = getattr(exp, name, None)
+        if node_cls is not None and isinstance(node.parent, node_cls):
+            return description
+    return None
 
 
 def validate_field_shadowing(data: dict) -> list[str]:
@@ -1632,9 +1714,10 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     INTERVAL or BigQuery DATE_ADD(..., INTERVAL ...) dialect entry still
     passes. getattr skips names a given sqlglot version does not ship.
 
-    A ranking or offset function without an OVER clause is rejected too. The
-    grammar reads it as an ordinary function call, since it does not know
-    function names, so the rule is not in the parser fixture.
+    A ranking or offset function without an OVER clause is rejected too, and so
+    is a call to METRIC, which expression_language.md reserves for metric
+    definition. The grammar reads either as an ordinary function call, since it
+    does not know function names, so neither rule is in the parser fixture.
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
@@ -1705,6 +1788,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
+        # expression_language.md, Metric Definition: METRIC marks an aggregate
+        # expression as a measure, which a metrics entry already does, so an
+        # expression has nothing to say with it and must not call it. The name
+        # is reserved in every capitalization; _function_name upper-cases it.
+        if name == "METRIC":
+            return (
+                f"[SQL] {context}: METRIC is reserved for metric definition and cannot be called. "
+                f"A metrics entry already marks its expression as a measure, so a metric is "
+                f"written as SUM(amount), not METRIC(SUM(amount))"
+            )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
     return None
@@ -1969,7 +2062,13 @@ def _column_key(column) -> str:
 
 
 def _comparison_operand(node) -> str:
-    """One side of a comparison, ignoring dialect spelling of the same value."""
+    """One side of a comparison, ignoring dialect spelling of the same value.
+
+    Anything but a column or a literal is keyed by its SQL, rendered in lower
+    case. ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')`` then
+    share a key, and a call has two when two dialects parse it differently or
+    when one entry quotes a column in it.
+    """
     if node is None:
         return ""
     while isinstance(node, exp.Paren):
@@ -1997,7 +2096,31 @@ _FLIPPED_COMPARISON = {
     "LTE": "GTE",
     "EQ": "EQ",
     "NEQ": "NEQ",
+    "NULLSAFEEQ": "NULLSAFEEQ",
+    "NULLSAFENEQ": "NULLSAFENEQ",
 }
+
+# The comparison nodes ``_predicate_token`` reads.
+_COMPARISONS = (
+    (
+        exp.EQ,
+        exp.NEQ,
+        exp.GT,
+        exp.GTE,
+        exp.LT,
+        exp.LTE,
+        exp.NullSafeEQ,
+        exp.NullSafeNEQ,
+        exp.EqualNull,
+        exp.In,
+        exp.Is,
+        exp.Between,
+        exp.Like,
+        exp.ILike,
+    )
+    if SQLGLOT_AVAILABLE
+    else ()
+)
 
 # Calls that make a metric non-reproducible or side-effecting. Read from the
 # parsed tree only; the expression is never executed (GitHub issue #279).
@@ -2012,7 +2135,8 @@ _IMPURE_CALLS = {
 
 def _predicate_token(node) -> str:
     """Normalise one comparison so operand order and IN-list order do not matter."""
-    kind = type(node).__name__.upper()
+    # Snowflake's EQUAL_NULL(a, b) is a IS NOT DISTINCT FROM b.
+    kind = "NULLSAFEEQ" if isinstance(node, exp.EqualNull) else type(node).__name__.upper()
     left = _comparison_operand(node.this)
     if isinstance(node, exp.In):
         items = sorted(_comparison_operand(item) for item in (node.expressions or []))
@@ -2081,40 +2205,93 @@ def _simple_case_comparisons(tree) -> Iterator["exp.EQ"]:
                 yield exp.EQ(this=case.this.copy(), expression=branch.this.copy())
 
 
-# What a boolean condition may nest a tested column under.
+def _decode_search_values(decode) -> list:
+    """Return the values a ``DECODE`` compares its first argument to.
+
+    They alternate with the results. The last argument is a result or the
+    default, never a search value.
+    """
+    return decode.expressions[1:-1:2]
+
+
+def _is_searched_decode(decode) -> bool:
+    """Whether *decode* is ``DECODE(TRUE, qty > 1, ...)``.
+
+    That is a searched ``CASE`` in another spelling: each search value is a
+    condition, not a value ``TRUE`` is compared to.
+    """
+    operand = decode.expressions[0].unnest()
+    return isinstance(operand, exp.Boolean) and operand.this is True
+
+
+def _decode_comparisons(tree) -> Iterator["exp.Binary"]:
+    """Yield the comparison each search value of a ``DECODE`` makes.
+
+    ``DECODE(region, 'EU', amount)`` filters as ``CASE region WHEN 'EU' THEN
+    amount END``. Unlike that ``CASE``, ``DECODE`` matches NULL to NULL, so
+    only a literal other than NULL is ``x = v``. NULL is ``x IS NULL``, and
+    any other search value is ``x IS NOT DISTINCT FROM y``.
+    """
+    for decode in tree.find_all(exp.DecodeCase):
+        if _is_searched_decode(decode):
+            continue
+        operand = decode.expressions[0]
+        for search in _decode_search_values(decode):
+            if not _is_literal_operand(search):
+                compare = exp.NullSafeEQ
+            elif isinstance(search.unnest(), exp.Null):
+                compare = exp.Is
+            else:
+                compare = exp.EQ
+            yield compare(this=operand.copy(), expression=search.copy())
+
+
+# What a boolean condition may nest a test under.
 _CONNECTIVES = (exp.Paren, exp.Not, exp.And, exp.Or) if SQLGLOT_AVAILABLE else ()
 
+# Where the signature reads a condition of its own. A boolean test that holds
+# one is read through it.
+_CONDITIONS = (*_COMPARISONS, exp.If, exp.DecodeCase) if SQLGLOT_AVAILABLE else ()
 
-def _tested_columns(tree) -> Iterator["exp.Column"]:
-    """Yield the columns a filter tests as a boolean rather than by comparison.
 
-    Such a column is written ``is_active``, not ``is_active = TRUE``.
-    Only a slot where SQL requires a boolean is read: the ``WHERE`` of a
-    ``FILTER``, and the condition of a searched ``CASE WHEN`` or ``IF``. A
-    column there is a predicate on its own, which ``_predicate_token`` never
-    sees because there is no comparison node to visit. The ``WHEN`` of a simple
-    ``CASE x WHEN y`` is not such a slot: ``y`` is compared to ``x``
+def _boolean_tests(tree) -> Iterator["exp.Expression"]:
+    """Yield what a filter tests as a boolean with no comparison to read.
+
+    Such a test is written ``is_active`` or ``STARTSWITH(status, 'A')``, not
+    ``is_active = TRUE``. Only a slot where SQL requires a boolean is read: the
+    ``WHERE`` of a ``FILTER``, the condition of a searched ``CASE WHEN`` or
+    ``IF``, and a search value of ``DECODE(TRUE, ...)``. A test there is a
+    predicate on its own, which ``_predicate_token`` never sees because there
+    is no comparison node to visit. The ``WHEN`` of a simple ``CASE x WHEN y``
+    is not such a slot: ``y`` is compared to ``x``
     (``_simple_case_comparisons``).
 
-    A column anywhere else is not read, though it may still be a test: the
-    argument of ``COUNT_IF``, or the operand of ``CAST``, ``COALESCE`` or
-    ``DECODE``. Such a spelling on one side and a bare tested column on the
-    other report drift, as a comparison under ``CAST`` already does
-    (``qty > 100`` against ``CAST(qty AS INT) > 100``).
+    A literal in such a slot, as in ``WHEN TRUE``, does not depend on the row
+    and is not read. Neither is a test that holds a condition of its own,
+    which is read in its place: ``COALESCE(region = 'EU', FALSE)`` stays
+    ``region = 'EU'``, and a ``NOT`` above it goes unseen.
+
+    A test anywhere else is not read, such as the argument of ``COUNT_IF``.
+    A test is read whole, so ``CAST(is_active AS BOOLEAN)`` on one side and a
+    bare ``is_active`` on the other report drift, as a comparison under
+    ``CAST`` already does (``qty > 100`` against ``CAST(qty AS INT) > 100``).
     """
     conditions = [
         node.this for node in tree.find_all(exp.Where, exp.If) if node.this is not None and not _is_simple_case_branch(node)
     ]
+    for decode in tree.find_all(exp.DecodeCase):
+        if _is_searched_decode(decode):
+            conditions.extend(_decode_search_values(decode))
     while conditions:
         node = conditions.pop()
-        if isinstance(node, exp.Column):
-            yield node
-        elif isinstance(node, _CONNECTIVES):
+        if isinstance(node, _CONNECTIVES):
             conditions.extend(operand for operand in (node.this, node.args.get("expression")) if operand is not None)
+        elif not _is_literal_operand(node) and node.find(*_CONDITIONS) is None:
+            yield node
 
 
-def _tested_column_token(column) -> str:
-    """Write a tested column as the comparison it stands for.
+def _boolean_test_token(test) -> str:
+    """Write a boolean test as the comparison it stands for.
 
     ``WHERE is_active`` and ``WHERE is_active = TRUE`` then share one token.
     Since ``TRUE`` and ``1`` already share one (``_comparison_operand``), the
@@ -2122,8 +2299,8 @@ def _tested_column_token(column) -> str:
     engine that reads any nonzero number as true, ``WHERE qty`` and
     ``WHERE qty = 1`` are different filters that agree here.
     """
-    token = f"EQ({_column_key(column)},1)"
-    if _is_negated(column):
+    token = f"EQ({_comparison_operand(test)},1)"
+    if _is_negated(test):
         token = f"NOT({token})"
     return token
 
@@ -2132,10 +2309,10 @@ def _expression_signature(tree, dialect: str) -> tuple:
     """Aggregate class, columns, arithmetic constants, and filter predicates.
 
     Rendered SQL is not compared: ``NVL`` and ``COALESCE``, ``FILTER`` and
-    ``CASE``, ``CASE x WHEN y`` and ``CASE WHEN x = y``, and swapped
-    comparison operands share a signature. Constants
-    that only exist to spell a filter (``ELSE 0``, ``col = 1``) are not
-    arithmetic, so they stay out of the constant set.
+    ``CASE``, ``CASE x WHEN y`` and ``CASE WHEN x = y``, ``DECODE(x, 1, ...)``
+    and ``CASE WHEN x = 1``, and swapped comparison operands share a
+    signature. Constants that only exist to spell a filter (``ELSE 0``,
+    ``col = 1``) are not arithmetic, so they stay out of the constant set.
 
     Columns keep their qualifier, since it names the dataset or ``source`` the
     column comes from. They are read with ``iter_columns``, so the unit of a
@@ -2143,7 +2320,9 @@ def _expression_signature(tree, dialect: str) -> tuple:
 
     A filter that tests a column as a boolean is a predicate too, so
     ``FILTER (WHERE is_active)`` and ``FILTER (WHERE NOT is_active)`` are told
-    apart, and the first agrees with ``FILTER (WHERE is_active = TRUE)``.
+    apart, and the first agrees with ``FILTER (WHERE is_active = TRUE)``. So
+    is any other test with no comparison in it, such as
+    ``FILTER (WHERE STARTSWITH(status, 'A'))``.
 
     This is a heuristic for GitHub issue #279, not a proof that two expressions
     are equivalent: logical combinations like ``AND`` versus ``OR`` over the same
@@ -2165,12 +2344,10 @@ def _expression_signature(tree, dialect: str) -> tuple:
             if constant is not None:
                 constants.add(constant)
     predicates = frozenset(
-        [
-            _predicate_token(node)
-            for node in tree.find_all(exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.In, exp.Is, exp.Between, exp.Like)
-        ]
+        [_predicate_token(node) for node in tree.find_all(*_COMPARISONS)]
         + [_predicate_token(comparison) for comparison in _simple_case_comparisons(tree)]
-        + [_tested_column_token(column) for column in _tested_columns(tree)]
+        + [_predicate_token(comparison) for comparison in _decode_comparisons(tree)]
+        + [_boolean_test_token(test) for test in _boolean_tests(tree)]
     )
     return tuple(sorted(aggregates)), columns, frozenset(constants), predicates
 
@@ -2277,8 +2454,16 @@ def validate_metric_scoping(data: dict) -> list[str]:
     single-part (unqualified) name, and its source columns as `source.column`.
     These rules are enforced:
 
-    * No other qualified reference (`dataset.field`): that is model-scoped and
-      belongs in the model-root metrics.
+    * No other qualified reference (`dataset.field`) in OSSIE_SQL_2026, whose
+      expression language this specification defines and which has no struct
+      or nested access: that reference is model-scoped and belongs in the
+      model-root metrics. Every other dialect is a language "Ossie treats as
+      opaque and implementations MAY ignore" (spec.md, Dialects), where the
+      same parse is also how a struct, row or nested column and a collation's
+      schema read, so only a qualifier that names a dataset this model
+      declares is reported there, and as a warning: the parse cannot tell a
+      struct column that carries a dataset's name from a reference to that
+      dataset.
     * Every unqualified name must be a declared field of the dataset. In
       OSSIE_SQL_2026 a bare name is compared as a normalized identifier
       (expression_language.md); other dialects compare case-insensitively.
@@ -2295,6 +2480,30 @@ def validate_metric_scoping(data: dict) -> list[str]:
 
     model_name = data.get("name", "<unnamed>")
     errors = []
+    declared_for: dict[str, frozenset[str]] = {}
+
+    def declared_datasets(dialect: str) -> frozenset[str]:
+        """Return the datasets this model declares, named as this dialect compares them.
+
+        declared_fields keys a dataset by that name, and resolving a qualifier
+        through it is how validate_metric_references already tells a declared
+        dataset from an unknown one.
+        """
+        if dialect not in declared_for:
+            declared_for[dialect] = frozenset(declared_fields(data, dialect))
+        return declared_for[dialect]
+
+    def named_once(found: dict[str, str]) -> str:
+        """Name each reference of a finding once, in the spelling met first.
+
+        A reference is collected under the identifier key its dialect compares,
+        so `customers.id + CUSTOMERS.region` is one qualifier in a dialect that
+        folds case, and `"CUSTOMERS".id + customers.region` is one in
+        OSSIE_SQL_2026, where a regular identifier upper-cases to the same key.
+        One spelling has to stand for the reference, and it is the one the walk
+        over the expression meets first.
+        """
+        return ", ".join(repr(name) for name in sorted(found.values()))
 
     def scope_errors(expression: Expression) -> list[str]:
         tree, _ = _parse_sql_expression(expression.text, expression.dialect, expression.context(model_name))
@@ -2308,8 +2517,13 @@ def validate_metric_scoping(data: dict) -> list[str]:
         if expression.dialect == PORTABLE_DIALECT:
             for call in tree.find_all(exp.Agg):
                 inside_agg.update(id(c) for c in call.find_all(exp.Column))
-        qualifiers = set()
-        undeclared = set()
+        # Keyed by the identifier as the dialect compares it, valued by the
+        # spelling met first, so one reference is named once (see named_once).
+        # A reference with no identifier to compare keys on its spelling, so
+        # two of them do not pool under an empty key.
+        qualifiers: dict[str, str] = {}
+        dataset_qualifiers: dict[str, str] = {}
+        undeclared: dict[str, str] = {}
         uses_source = False
         source_key = SOURCE_QUALIFIER if _uses_ossie_quoting(expression.dialect) else SOURCE_QUALIFIER.casefold()
         # iter_columns skips every `*`; a qualified one, `customers.*`, still
@@ -2325,26 +2539,47 @@ def validate_metric_scoping(data: dict) -> list[str]:
             if col.table:
                 if first == source_key and not col.db:
                     uses_source = True
-                elif written_first:
-                    qualifiers.add(written_first)
+                elif not written_first:
+                    pass
+                elif expression.dialect == PORTABLE_DIALECT:
+                    qualifiers.setdefault(first or written_first, written_first)
+                # In an opaque dialect only a qualifier that names a declared
+                # dataset is read as a reference to one; the qualifier read is
+                # the reference's first part, so a longer vendor path stays
+                # with the dialect too.
+                elif first in declared_datasets(expression.dialect):
+                    dataset_qualifiers.setdefault(first or written_first, written_first)
             elif first and first not in expression.field_names:
-                undeclared.add(written_first)
+                undeclared.setdefault(first or written_first, written_first)
 
-        prefix = (
-            f"[Scope] Dataset-scoped metric '{expression.dataset_name}.{expression.name}' "
-            f"in model '{model_name}' ({expression.dialect})"
+        subject = (
+            f"Dataset-scoped metric '{expression.dataset_name}.{expression.name}' in model '{model_name}' ({expression.dialect})"
         )
+        prefix = f"[Scope] {subject}"
         out = []
         if qualifiers:
-            names = ", ".join(repr(q) for q in sorted(qualifiers))
+            names = named_once(qualifiers)
             out.append(
                 f"{prefix} uses qualified reference(s) {names}. A dataset-scoped metric "
                 f"expression must reference the dataset's fields by single-part "
                 f"(unqualified) name and its source columns as source.column; a metric "
                 f"that must reference another dataset belongs in the model-root metrics."
             )
+        if dataset_qualifiers:
+            names = named_once(dataset_qualifiers)
+            out.append(
+                ValidationWarning(
+                    f"[Scope] Warning: {subject} uses qualified reference(s) {names}, which "
+                    f"name a dataset this model declares. A dataset-scoped metric expression "
+                    f"must reference the dataset's fields by single-part (unqualified) name "
+                    f"and its source columns as source.column; a metric that must reference "
+                    f"another dataset belongs in the model-root metrics. This dialect is "
+                    f"opaque to the specification, where the same reference reads as a "
+                    f"struct, row or nested column, so it does not fail the document."
+                )
+            )
         if undeclared:
-            names = ", ".join(repr(n) for n in sorted(undeclared))
+            names = named_once(undeclared)
             out.append(
                 f"{prefix} references undeclared field(s) {names}. A dataset-scoped "
                 f"metric may reference only the dataset's declared fields, and its "
@@ -2366,14 +2601,115 @@ def validate_metric_scoping(data: dict) -> list[str]:
     return errors
 
 
+def validate_field_scoping(data: dict) -> list[str]:
+    """Reject a qualified reference in a field expression.
+
+    A field expression names a column of its own dataset's `source`, by
+    single-part (unqualified) name (spec.md, Name Resolution), and this version
+    does not support "a field expression that refers to another field, in the
+    same or another dataset" (spec.md, Unsupported). A qualifier names
+    something a field expression cannot read: another dataset, the declaring
+    dataset, or nothing the document declares at all. In OSSIE_SQL_2026, whose
+    expression language this specification defines, every qualifier is an
+    error, whatever it names, and the message names it as written.
+
+    Every other dialect is a language "Ossie treats as opaque and
+    implementations MAY ignore" (spec.md, Dialects), where the same parse is
+    also how a struct, row or nested column, a collation's schema and a
+    subquery alias read. Only a qualifier that names a declared dataset is
+    reported there, which is the reference the rule is about and the shape
+    reported in #459; a name the document does not declare as a dataset is
+    left to the dialect. The qualifier read is the reference's first part, so
+    a longer vendor path stays with the dialect too.
+
+    `source.column` is the one qualifier left alone in every dialect. The Name
+    Resolution table grants it to a dataset-scoped metric and says nothing
+    about a field, so a field keeps reading it as it does today; a rule for it
+    belongs with the sentence that defines it, not here.
+
+    This is the field half of validate_metric_scoping, which reports the same
+    shape on the metric side and leaves the qualified half of a field
+    expression to this check, as validate_field_shadowing leaves it the
+    unqualified half. A reference is read exactly as that check reads one.
+
+    Checking the expression needs sqlglot; dialects it cannot parse are skipped
+    rather than reported.
+    """
+    if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
+        return []
+
+    model_name = data.get("name", "<unnamed>")
+    dataset_names = [
+        dataset["name"]
+        for dataset in as_list(data.get("datasets"))
+        if isinstance(dataset, dict) and isinstance(dataset.get("name"), str)
+    ]
+    declared_for: dict[str, frozenset[str]] = {}
+
+    def declared_datasets(dialect: str) -> frozenset[str]:
+        """Return the dataset names as SQL identifiers in this dialect compare them."""
+        if dialect not in declared_for:
+            declared_for[dialect] = frozenset(_declared_key(name, dialect) for name in dataset_names)
+        return declared_for[dialect]
+
+    errors = []
+    for expression in iter_expressions(data):
+        # An OSSIE_SQL_2026 dialect entry is opaque and not read (Expression.opaque).
+        if expression.kind != "field" or not expression.text or expression.opaque:
+            continue
+        context = expression.context(model_name)
+        tree, _ = _parse_sql_expression(expression.text, expression.dialect, context)
+        if tree is None:
+            continue
+
+        # validate_agg_placement reports an OSSIE_SQL_2026 field expression that
+        # calls AGG at all, so the names inside the call are not reported again.
+        # It leaves the other dialects alone, where those names are read here.
+        inside_agg = set()
+        if expression.dialect == PORTABLE_DIALECT:
+            for call in tree.find_all(exp.Agg):
+                inside_agg.update(id(c) for c in call.find_all(exp.Column))
+        source_key = SOURCE_QUALIFIER if _uses_ossie_quoting(expression.dialect) else SOURCE_QUALIFIER.casefold()
+        qualifiers = set()
+        # iter_columns skips every `*`; a qualified one, `customers.*`, still
+        # names a dataset or the source and is checked like any other
+        # qualified reference.
+        qualified_stars = (col for col in tree.find_all(exp.Column) if isinstance(col.this, exp.Star) and col.table)
+        for col in (*iter_columns(tree, expression.dialect), *qualified_stars):
+            if id(col) in inside_agg or not col.table:
+                continue
+            idents = _column_idents(col)
+            first = _sql_ident(idents[0], expression.dialect) if idents else ""
+            written_first = _ident_written(idents[0]) if idents else (col.table or "")
+            if first == source_key and not col.db:
+                continue
+            # An opaque dialect parses a struct, row or nested column and a
+            # collation's schema the same way, so only a qualifier that names a
+            # declared dataset is read as a reference to one there.
+            if expression.dialect != PORTABLE_DIALECT and first not in declared_datasets(expression.dialect):
+                continue
+            if written_first:
+                qualifiers.add(written_first)
+        if qualifiers:
+            names = ", ".join(repr(q) for q in sorted(qualifiers))
+            errors.append(
+                f"[Scope] {context} uses qualified reference(s) {names}. A field expression "
+                f"references a column of its own dataset's source by single-part (unqualified) "
+                f"name; this version does not support a field expression that refers to another "
+                f"field, in the same or another dataset."
+            )
+
+    return errors
+
+
 def source_agg_problem(call, field_names: frozenset[str]) -> str | None:
     """Return why a dataset-scoped metric's AGG call is not AGG(source.measure).
 
-    None means the call is a single source.measure reference with no FILTER
-    clause (spec.md, Metric Scoping, rule 7); every other case, including a
-    FILTER clause, returns an error message. The document does not declare
-    which source columns are measures, so only the form of the call is checked
-    (rule 9).
+    None means the call is a bare single source.measure reference (spec.md,
+    Metric Scoping, rule 7); every other case, including a postfix modifier
+    such as a FILTER or OVER clause (see agg_call_modifier), returns an error
+    message. The document does not declare which source columns are measures,
+    so only the form of the call is checked (rule 9).
     """
     expected = "AGG in a dataset-scoped metric takes a single source.measure reference"
     arg = call.this
@@ -2388,8 +2724,8 @@ def source_agg_problem(call, field_names: frozenset[str]) -> str | None:
             f"precedence over the source qualifier, so this dataset's metrics cannot "
             f"refer to source measures"
         )
-    if isinstance(call.parent, exp.Filter):
-        return f"AGG({arg.sql()}) has a FILTER (WHERE ...) clause; AGG does not take one"
+    if modifier := agg_call_modifier(call):
+        return f"AGG({arg.sql()}) has {modifier}; AGG does not take one"
     return None
 
 
@@ -2397,7 +2733,7 @@ def validate_agg_placement(data: dict) -> list[str]:
     """Report misplaced AGG calls.
 
     Report AGG in a field expression, and an AGG call in a dataset-scoped
-    metric that is not AGG(source.measure) without a FILTER clause.
+    metric that is not a bare AGG(source.measure).
 
     This version allows AGG only in metrics (expression_language.md, Measure
     Evaluation: AGG): as AGG(dataset.metric) in a model-scoped metric, which
@@ -2615,6 +2951,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_metric_references(data))
     errors.extend(validate_field_shadowing(data))
     errors.extend(validate_metric_scoping(data))
+    errors.extend(validate_field_scoping(data))
     errors.extend(validate_agg_placement(data))
     errors.extend(validate_field_aggregates(data))
     errors.extend(validate_sql(data))
