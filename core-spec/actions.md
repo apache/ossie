@@ -28,950 +28,502 @@
 **Contributors:** Actions working group: Bei Li, Ankit Tandon, Kurt Stirewalt, Molham Aref,
 Ryuto, Purvaja Narayanaswamy.
 
-This document specifies the schema and semantics for **Actions** (`actions`),
-**Constraints** (`constraints`), **Binding Profiles** (`<model>.profile.<name>.yaml`), and
-optional **Governance Profiles** (`<model>.governance.<name>.yaml`) in Apache Ossie.
+This document specifies two document types in Apache Ossie:
+
+- An **actions document** (`<name>.actions.yaml`) describes write operations and the
+  business rules they expect to hold. It references exactly one host: a semantic model
+  or an ontology.
+- A **binding profile** (`<name>.binding.<profile>.yaml`) attaches the actions of one
+  actions document to callable targets on a platform.
+
 Conformance keywords (**MUST**, **MUST NOT**, **SHOULD**, **MAY**) follow
 [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 
-Ossie describes an operation. It does not execute, authorize, or orchestrate it.
-
-This specification separates **Model Conformance** (structural, reference, and layering
-validity, checkable statically from definitions alone by schemas, catalogs, and
-translators; listed in [Appendix A](#appendix-a-definition-level-checks-model-conformance))
-from **Runtime Conformance** (optional execution and policy-enforcement behavior for
-platforms that run actions; [§6](#6-conformance-model-vs-optional-runtime-profile)).
-
-The three layers in this document (description, binding, governance) are layers of an
-action definition. They are unrelated to the specification layers described in
-[`spec_layers.md`](spec_layers.md).
+Ossie describes an operation. It does not execute, authorize, or orchestrate it. Every
+rule in this document can be checked statically, from the documents alone
+([Appendix A](#appendix-a-definition-level-checks)).
 
 ## Table of Contents
 
-1. [Document Structure and Three-Layer Architecture](#1-document-structure-and-three-layer-architecture)
-2. [Action Object](#2-action-object-layer-1-logical-contract)
-3. [Execution Bindings](#3-execution-bindings-executor-layer-2)
-4. [Constraint Object](#4-constraint-object-layer-1-shared-business-rules)
-5. [Governance Profile](#5-governance-profile-hooks-and-on_error-layer-3-optional)
-6. [Conformance](#6-conformance-model-vs-optional-runtime-profile)
-7. [End-to-End Example](#7-end-to-end-example-three-layers)
-8. [Optional Profiles and Post-v0.1 Roadmap](#8-optional-profiles-and-post-v01-roadmap)
-9. [Appendix A: Definition-Level Checks](#appendix-a-definition-level-checks-model-conformance)
+1. [Documents and Hosts](#1-documents-and-hosts)
+2. [Action Object](#2-action-object)
+3. [Constraint Object](#3-constraint-object)
+4. [Binding Profiles and Targets](#4-binding-profiles-and-targets)
+5. [Conformance](#5-conformance)
+6. [End-to-End Example](#6-end-to-end-example)
+7. [Governance and Roadmap](#7-governance-and-roadmap)
+8. [Open Questions](#8-open-questions)
+9. [Appendix A: Definition-Level Checks](#appendix-a-definition-level-checks)
 10. [Appendix B: Example Fixture](#appendix-b-example-fixture-recordemployeeexit)
 
 ---
 
-## 1. Document Structure and Three-Layer Architecture
+## 1. Documents and Hosts
 
-### 1.1 Host Placement
+### 1.1 Actions Document
 
-This draft places `actions` and `constraints` in the core specification, as two optional
-arrays at the root of a semantic model document, beside `datasets`, `relationships`, and
-`metrics`:
-
-```yaml
-version: 0.3.0.dev0
-name: fulfillment
-datasets: [ ... ]          # `concept` resolves to datasets and relationships
-relationships: [ ... ]
-metrics: [ ... ]
-actions: [ ... ]           # Layer 1: logical write contracts (§2)
-constraints: [ ... ]       # Layer 1: shared business rules and invariants (§4)
-```
-
-In a core document, a `concept` reference names a dataset or relationship declared in the
-model, and a `field` reference names a field declared on that dataset.
-
-Logical actions and constraints are defined over a model's business concepts and do not
-depend on the host. Whether an ontology document can also host them, and the file-naming
-and top-level header conventions of standalone profile files (§1.2), remain open for
-working group decision. Whatever the host, `concept` references resolve uniformly
-against the host's declared datasets (or entities) and relationships.
-
-### 1.2 Three-Layer Separation: Description, Binding, and Governance
-
-Not every consumer executes or governs actions. Data catalogs, lineage tools, and
-ontology translators need portable logical definitions without platform endpoints or
-runtime policies; platforms sharing one business action need independent physical
-bindings; and governance teams need to adjust policy enforcement without modifying
-endpoints or store mappings.
-
-Accordingly, Ossie splits actions into **three composable layers**, where Layer 2 and
-Layer 3 are **sibling overlays** that mirror the logical model's own keys (`actions:`
-matched by `name:`):
-
-| Layer | Contains | Primary consumers | Packaging |
-|---|---|---|---|
-| **1. Logical Model and Constraints** | `actions` (`name`, `description`, `parameters`, `affects`, `reversibility`, `preconditions`, `ai_context`) and `constraints` (§2, §4) | All Ossie consumers (catalogs, translators, planners, agents) | `<model>.yaml` |
-| **2. Binding Profile** | Physical bindings for the model: each action's `executor` (`mcp`, `http`, `grpc`, `sql`, or extension target) and `parameter_map` (§3) | Agents and platforms that query or invoke actions | `<model>.profile.<name>.yaml` per store or environment (or inline `default` shorthand) |
-| **3. Governance Profile (optional)** | Model-wide and per-action enforcement policy (`on_error`, `actions[].hooks.pre`, `on_violation`) (§5) | Platforms that enforce policies over writes | `<model>.governance.<name>.yaml` per environment or tier (or inline `default` shorthand) |
-
-Binding and governance profiles are not mapping documents. The one-per-pair rule for
-mapping documents does not apply to them, and a model may carry several profiles.
-
-#### Sibling Overlay Layout (recommended for multi-platform or governed models)
-
-Profiles live beside `<model>.yaml` and merge onto the logical model **by `name`**,
-using the same top-level `actions:` section as the model itself (so a binding profile
-binds datasets, relationships, and actions with one uniform grammar, without extra
-wrapper keys):
-
-```text
-fulfillment.yaml                    # Layer 1: logical model, declarations only
-fulfillment.profile.prod.yaml       # Layer 2: physical bindings (store + action executors)
-fulfillment.profile.warehouse.yaml  # Layer 2: read-only analytical binding (disables writes)
-fulfillment.governance.prod.yaml    # Layer 3: optional production governance overlay
-fulfillment.governance.dev.yaml     # Layer 3: optional dev governance overlay
-```
-
-```yaml
-# fulfillment.profile.prod.yaml — Layer 2: physical binding profile
-name: prod
-actions:
-  - name: RerouteShipment
-    executor:
-      mcp:
-        server: "https://logistics.example.com/mcp"
-        tool: reroute_shipment
-        parameter_map: { target_warehouse_id: warehouse_id }
-```
-
-```yaml
-# fulfillment.profile.warehouse.yaml — Layer 2: read-only analytical binding profile
-name: warehouse
-actions:
-  - name: RerouteShipment
-    executor: null             # Withdraws any default executor; keeps catalog and lineage metadata
-```
-
-```yaml
-# fulfillment.governance.prod.yaml — Layer 3: optional production governance profile
-name: prod
-on_error: fail_closed
-actions:
-  - name: RerouteShipment
-    hooks:
-      pre:
-        - { constraint: ShipmentNotDispatched,  on_violation: reject }
-        - { constraint: AirFreightOrderMinimum, on_violation: escalate }
-```
-
-```yaml
-# fulfillment.governance.dev.yaml — Layer 3: dev governance overlay
-name: dev
-actions:
-  - name: RerouteShipment
-    hooks:
-      pre:
-        - { constraint: AirFreightOrderMinimum, on_violation: warn }
-```
-
-#### Single-File Inline Shorthand (`default`)
-
-When targeting a single environment, `executor` (Layer 2) and `hooks` (Layer 3) MAY be
-inlined directly on an `Action` inside `<model>.yaml`. Inline declarations form the
-reserved `default` profile and obey the same validation and override rules as sibling
-profiles; the profile name `default` (case-insensitive) MUST NOT be used for a sibling
-profile file.
-
-#### Layering and Override Rules
-
-- **Merge by `name`:** Profiles bind or govern declarations that already exist in
-  `<model>.yaml` by matching `name`. A profile MUST NOT introduce an action name that is
-  absent from the logical model.
-- **Declared vs. performable:** An action whose effective `executor` is non-null is
-  *performable*. Omitting `executor` or setting `executor: null` in a binding profile
-  leaves the action *declared but not performable*, keeping it available for
-  cataloging, lineage, and lossless model interchange.
-- **Binding profile boundary (Layer 2):** A binding profile MAY set or override physical
-  bindings, including `actions[].executor` (or `executor: null`). It MUST NOT modify
-  Layer 1 fields (`parameters`, `affects`, `reversibility`, `preconditions`,
-  `ai_context`), `constraints` definitions, or Layer 3 `hooks`/`on_error`.
-- **Governance profile boundary (Layer 3):** A governance profile MAY set, patch, or
-  clear `on_error` and `actions[].hooks`. It MUST NOT modify Layer 1 fields,
-  `constraints` definitions, or Layer 2 `executor`.
-- **`sql` executor placement:** Address executors (`mcp`, `http`, `grpc`) MAY be declared
-  inline on the logical model as defaults and overridden per binding profile. Because a
-  `sql` executor references a specific store's physical table and column names and
-  dialect, a multi-profile model MUST place `sql` executors in each store's binding
-  profile rather than inline in `<model>.yaml` (single-file models with inline table
-  bindings are the exception).
-- **Inheritance and `hooks` patching:** A profile that omits an action inherits any
-  lower-precedence declaration. In a governance profile, setting `hooks: null` disables
-  all inherited hooks on that action. When a governance profile specifies `hooks.pre`
-  entries, they merge into inherited hooks keyed by `constraint`: unmentioned hooks
-  remain intact, new `constraint` entries are appended, matching entries override
-  `on_violation` in either direction (for example `escalate` to `warn` in `dev`, or
-  `warn` to `reject` in `prod`), and `on_violation: null` removes that single inherited
-  hook. `on_violation: null` MUST NOT appear on an inline base `Action`.
-
----
-
-## 2. `Action` Object (Layer 1: Logical Contract)
-
-An `Action` defines the platform-independent business contract of a write operation.
-
-| Field | Type | Layer | Required | Description |
-|---|---|---|---|---|
-| `name` | `Identifier` | 1 | **Yes** | Unique action identifier (`^[A-Za-z][A-Za-z0-9_]*$`). |
-| `description` | `string` | 1 | Recommended | Human-readable summary of business intent. |
-| `parameters` | `ActionParameter[]` | 1 | No | Typed scalar input arguments (§2.1). |
-| `affects` | `AffectedConcept[]` | 1 | Recommended | Concepts and fields created, modified, or deleted (§2.2). |
-| `reversibility` | `Reversibility` | 1 | No | Whether and how completed changes can be undone (§2.3). |
-| `preconditions` | `Identifier[]` | 1 | No | Constraints (§4) the action expects to hold before it runs. Declarative only: listing a constraint does not enforce it. A governance profile (§5) decides whether and how it is checked. |
-| `ai_context` | string/object | 1 | No | Non-normative planning guidance (`instructions`, `synonyms`, `examples`). MUST NOT be used as an enforcement gate (§2.4). |
-| `nonportable_extensions` | array | 1 | No | Vendor-specific metadata preserved verbatim. See [Non-portable Extensions](spec.md#non-portable-extensions). |
-| `executor` | `Executor \| null` | 2 (shorthand) | No | Optional inline default execution binding (§1.2, §3). Prefer sibling binding profiles for multi-platform models and `sql` executors. |
-| `hooks` | `ActionHooks \| null` | 3 (shorthand) | No | Optional inline governance hooks (§1.2, §5). Prefer sibling governance profiles for governed deployments. |
-
-### 2.1 Parameters (`parameters`)
-
-In v0.1, each parameter carries a scalar value and resolves its type either by
-**projecting** a concept field or by **declaring** a scalar `datatype` inline
-(list-valued parameters for bulk operations are reserved for future versions):
-
-```yaml
-parameters:
-  # Projected from a concept field
-  - field: Order.order_id         # Omitted `name` defaults to `order_id`
-  - name: source_account
-    concept: Account              # Two-key projection form
-    field: account_id
-    description: Account debited.
-  - name: target_account
-    field: Account.account_id     # Dotted shorthand (Concept.field)
-    description: Account credited.
-  # Declared inline (call-specific inputs)
-  - name: amount
-    datatype: Decimal             # Ossie DataType (see spec.md, Data types)
-    description: Amount to transfer.
-  - name: reason
-    datatype: String
-    required: false               # Required unless `default` or `required: false` is set
-```
-
-**Rules:**
-
-- **Concept and field resolution:** In a projected parameter, `concept` MUST resolve to a
-  dataset or relationship declared in the model, and `field` MUST resolve to a field
-  declared on that `concept` (projecting a field from a concept that declares no fields
-  is rejected). Naming a concept in `datatype` MUST be rejected (project its identifier
-  field instead). Composite keys use one projected parameter per key field.
-- **Inheritance and override:** A projected parameter inherits `datatype`,
-  `description`, `label`, and `ai_context` from the referenced field. Specifying
-  `description`, `label`, or `ai_context` on the parameter overrides the inherited value
-  for that parameter; `datatype` MUST NOT be restated.
-- **Disambiguation:** Multiple parameters on the same action sharing a projected
-  `Concept.field` or declared `datatype` MUST each provide a distinct `description`.
-- **Optionality and defaults:** A parameter with neither `default` nor `required: false`
-  is required. Setting `required: true` alongside `default` MUST be rejected.
-- **v0.1 identifier mapping boundary:** v0.1 assumes projected parameters map 1:1 to
-  target wire identifiers (via `parameter_map` renaming in §3). Cross-system
-  identifier lookups and unique target-record resolution (holding calls on zero or
-  ambiguous matches) are deferred to P1 (§8).
-
-**Usage:**
-
-- **Scoped discovery and UI binding:** Runtimes or operational UIs inspecting an `Order`
-  record can filter the model for actions projecting `Order.order_id` (surfacing
-  `CancelOrder` or `IssueCredit` and binding the selected key).
-- **Schema consistency and governance:** Validators detect type mismatches when a concept
-  field's `datatype` changes, and audit loggers can propagate field-level sensitivity or
-  masking metadata to projected arguments.
-- **Target record lookup:** Projected parameters identify the target record and proposed
-  field values evaluated by `hooks.pre` (§5).
-
-### 2.2 Blast Radius (`affects`)
-
-`affects` lists the concepts and fields an action creates, modifies, or deletes:
-
-```yaml
-affects:
-  - concept: Account
-    operation: modify              # create | modify | delete
-    fields: [balance, updated_at]  # Optional: narrows which fields are written
-  - concept: Transfer
-    operation: create
-  - concept: DraftOrder
-    operation: delete
-  - TransferDebits                 # Shorthand for { concept: TransferDebits }, operation unspecified
-```
-
-**Rules:**
-
-- `concept` MUST resolve to a dataset or relationship declared in the model.
-- `fields`, when present, MUST resolve to fields declared on `concept` (naming `fields`
-  on a concept that declares no fields is rejected). `operation: delete` removes the
-  entire concept instance, so `fields` MUST be omitted when `operation: delete`
-  (clearing an individual field on an existing record uses `operation: modify` with
-  `fields`).
-- `operation` is optional. When it is omitted (including the bare-name shorthand), the
-  action writes `concept` without saying how, and consumers MUST treat it as possibly
-  creating, modifying, or deleting instances.
-- Duplicate `(concept, operation)` entries MUST be rejected.
-
-**Usage:**
-
-- **Metric and cache invalidation:** Query engines can intersect `affects` with metric
-  dependencies. For example, `CancelOrder` modifying `Order.status` invalidates cached
-  results for metrics filtering on `Order.status`, whereas an action modifying
-  `Order.memo` does not.
-- **Execution sandboxing and write allowlists:** Gateways and policy proxies can restrict
-  actions by blast radius (such as blocking `operation: delete` or compiling table and
-  column write allowlists).
-
-### 2.3 Reversibility (`reversibility`)
-
-`reversibility` describes whether an action's committed effects can be undone, for
-example when a later step in a multi-step workflow fails after this action has already
-completed:
-
-```yaml
-actions:
-  # Undone via a paired action
-  - name: RerouteShipment
-    parameters: [{ field: Shipment.shipment_id }, { field: Warehouse.warehouse_id }]
-    reversibility:
-      kind: compensating
-      compensating_action: RestoreOriginalWarehouse
-      window: "PT2H"               # Optional ISO-8601 duration during which undo is valid
-  # Cannot be undone once completed
-  - name: PurgeCustomerData
-    parameters: [{ field: Customer.customer_id }]
-    reversibility:
-      kind: irreversible
-```
-
-**Rules:**
-
-- `kind` MUST be `compensating` or `irreversible`.
-- When `kind: compensating`, `compensating_action` is REQUIRED and MUST resolve to a
-  declared `Action` in the model (which defines its own `parameters`, bindings, and
-  governance). `window` is an optional ISO-8601 duration after completion within which
-  compensation is valid.
-- When `kind: irreversible`, `compensating_action` MUST NOT be set.
-- **v0.1 parameter binding boundary:** In v0.1, inputs to `compensating_action`
-  correspond to matching parameter names or projected `Concept.field` inputs from the
-  forward action by convention. Explicit parameter and output mapping (such as
-  forwarding newly created IDs returned by the original action) and residual-effect or
-  recovery-SLA metadata are deferred to P1/P2 (§8).
-
-**Usage:** Workflow orchestrators can undo completed steps by invoking
-`compensating_action` within `window`, while planners can sequence `irreversible` steps
-last or require confirmation before running them.
-
-### 2.4 Planning Guidance (`ai_context`)
-
-`ai_context` provides natural-language hints (`instructions`, `synonyms`, `examples`) to
-help AI agents discover and plan action calls, using the same structure as
-[AI Context](spec.md#ai-context-structure) elsewhere in the core specification.
-`ai_context` is **strictly non-normative for enforcement**: platforms MUST NOT treat
-`ai_context` prose as a policy gate in place of deterministic `constraints` (§4) and
-governance (§5).
-
----
-
-## 3. Execution Bindings (`Executor`) (Layer 2)
-
-Execution bindings attach a logical `Action` to a concrete callable target on a given
-platform or store inside `<model>.profile.<name>.yaml` (or inline as the `default`
-profile).
-
-When `executor` is present and non-null, it MUST specify **at most one** standard
-protocol target (`mcp`, `http`, `grpc`, or `sql`). If none of the four standard protocol
-targets is specified, the `executor` MUST declare at least one vendor-namespaced
-callable target in `nonportable_extensions` (for example, platform-native agent tools,
-language SDK wrappers, or internal functions).
-
-```yaml
-# MCP tool
-executor:
-  mcp:
-    server: "https://logistics-mcp.example.com/mcp"
-    tool: reroute_shipment
-    parameter_map:                 # Optional (mcp, http, grpc): Action param -> wire name
-      target_warehouse_id: warehouse_id
-```
-
-```yaml
-# HTTP / REST
-executor:
-  http:
-    endpoint: "https://api.example.com/v1/orders/{order_id}:cancel"
-    method: POST                   # POST | PUT | PATCH | DELETE
-```
-
-```yaml
-# gRPC
-executor:
-  grpc:
-    service: acme.fulfillment.v1.OrderService
-    method: CancelOrder
-```
-
-```yaml
-# Transactional SQL (placed in the store's binding profile for multi-profile models)
-executor:
-  sql:
-    dialect: POSTGRES              # Optional when inferred from the bound data source
-    statements:
-      - "UPDATE accounts SET balance = balance - @amount WHERE id = @source_account"
-      - "UPDATE accounts SET balance = balance + @amount WHERE id = @target_account"
-```
-
-```yaml
-# Platform-native / SDK callable (via nonportable_extensions)
-executor:
-  nonportable_extensions:
-    - vendor_name: ACME_SDK
-      data:
-        runtime: python
-        callable: "acme_fulfillment.orders:cancel_order"
-```
-
-**Rules:**
-
-- **Required coordinates:** `server` and `tool` (`mcp`), `endpoint` and `method`
-  (`http`), `service` and `method` (`grpc`), and at least one non-blank statement
-  (`sql`) MUST be non-empty.
-- **Parameter mapping (`parameter_map`):** `mcp`, `http`, and `grpc` targets MAY declare
-  `parameter_map` (`map<Identifier, string>`) to rename semantic `Action.parameters` to
-  target wire argument, path, or field names; unmapped parameters default to their
-  declared `name` (`sql` binds `@<param>` directly inside `statements`). Every key in
-  `parameter_map` MUST resolve to a declared parameter on the enclosing `Action`, every
-  value MUST be non-empty, and the resulting wire parameter names across mapped and
-  unmapped parameters MUST be unique.
-- **Type compatibility:** `Executor` bindings rename parameters only and MUST NOT perform
-  lossy coercions or semantic value transformations (such as unit scaling or enum
-  remapping). Runtimes MAY apply standard lossless wire encodings required by the target
-  protocol or schema (such as ISO-8601 strings for `Date`/`DateTime`, string-encoded
-  `Decimal` or 64-bit `Integer` values, and URL-encoded `http` path parameters). Any
-  incompatible or lossy type mismatch between an `Action` parameter's resolved
-  `datatype` (§2.1) and the target callable's schema (such as MCP `inputSchema`, OpenAPI
-  schema, gRPC `.proto` descriptor, or SQL parameter type) MUST fail static validation
-  when target schema metadata is available (and be rejected before execution by
-  conforming runtimes; §6).
-- **`sql` statements and transactions:** Each entry in `statements` MUST be a single
-  `INSERT`, `UPDATE`, `DELETE`, `MERGE`, or `CALL` statement without embedded `;`
-  separators (other than an optional trailing `;`), and every `@<param>` placeholder MUST
-  resolve to a declared parameter on the enclosing `Action` so values are bound as
-  prepared parameters rather than string interpolation. Statements use the physical
-  table and column names of the bound store; in multi-profile models, `sql` executors
-  MUST live in the store's binding profile rather than inline in `<model>.yaml` (§1.2).
-  For conforming runtimes (§6), direct DML statements (`INSERT`, `UPDATE`, `DELETE`,
-  `MERGE`) execute atomically in a single transaction, whereas `CALL` defers transaction
-  boundary management to the invoked stored procedure.
-- **Authentication and secrets:** An executor MAY declare an optional `security` block
-  describing how a caller authenticates to the target: `scheme` (for example `oauth2`,
-  `api_key`, `bearer`, `iam`, `basic`, or `none`) and `scopes` (`string[]`). The block
-  is descriptive only. It MUST NOT contain credentials or secret values, and declaring
-  it neither grants nor checks access. A call resolves under the caller's authorized
-  execution identity, which this specification does not model. Wire-level discovery
-  (MCP OAuth metadata, OpenAPI `securitySchemes`, database IAM) remains authoritative
-  at runtime. Caller context for business
-  authorization rules is deferred to P1 (§8). An executor MUST NOT store credentials or
-  secrets.
-- **Retries and timeouts (v0.1 boundary):** v0.1 does not yet define idempotency or
-  outcome-lookup declarations (deferred to P1; §8). Absent explicit idempotency
-  metadata, callers and runtimes MUST NOT assume an action is safe to retry
-  automatically after a timeout or lost response.
-
-Example of optional binding security metadata (descriptive, no secrets):
-
-```yaml
-executor:
-  mcp:
-    server: "https://hr.example.com/mcp"
-    tool: terminate_employee
-    security:
-      scheme: oauth2
-      scopes: [hr.employees.write]
-```
-
----
-
-## 4. `Constraint` Object (Layer 1: Shared Business Rules)
-
-`constraints` define reusable, deterministic boolean business rules and data invariants
-over the model's concepts (datasets and relationships). Constraints are independent of
-any single consumer: they MAY be evaluated by data quality checks, dataset validation
-pipelines, query engines, or attached to actions via a Governance Profile (§5).
+An actions document is its own file. It references the document whose names it uses,
+the same way a [mapping document](../ontology/ontology.md#mapping-documents) references
+an ontology and a semantic model.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | `Identifier` | **Yes** | Unique constraint identifier within the model. |
-| `description` | string | **Yes** | Human-readable explanation of the rule. |
-| `concepts` | `Identifier[]` | No | Concepts (datasets or relationships) governed by this rule (derived from `expression` when omitted; recommended when `expression` is omitted). |
-| `expression` | object | No | Deterministic boolean predicate over `<Concept>.<field>`, using the core [Expression Object](spec.md#expression-object). Omitting `expression` declares an externally enforced rule. |
-| `external_ref` | `ExternalRuleRef` | No | Authoritative reference (`uri` string, or `{ uri, version }`) to an externally maintained rule without copying its logic. |
-| `ai_context` | string/object | No | Optional non-normative semantic context. |
-| `nonportable_extensions` | array | No | Vendor-specific metadata preserved verbatim. |
+| `version` | string | Yes | Ossie specification version |
+| `name` | string | Yes | Unique name of this actions document; must be non-empty |
+| `description` | string | No | Human-readable description |
+| `semantic_model_ref` | object | One of | Reference to the semantic model that hosts these actions |
+| `ontology_ref` | object | One of | Reference to the ontology that hosts these actions |
+| `constraints` | `Constraint[]` | No | Named business rules that actions list as preconditions (§3) |
+| `actions` | `Action[]` | Yes | Write operations (§2) |
+| `nonportable_extensions` | array | No | Vendor-specific attributes. See [Non-portable Extensions](spec.md#non-portable-extensions) |
+
+`semantic_model_ref` and `ontology_ref` have the `DocumentReference` shape used by mapping
+documents: a `name` equal to the referenced document's own `name`, and an optional `iri`
+saying where to resolve it from.
+
+An actions document MUST declare exactly one of `semantic_model_ref` and `ontology_ref`.
+Declaring both, or neither, is invalid. The referenced document is the **host**: every
+dataset, field, concept, and relationship that an action or constraint names MUST
+resolve in the host.
 
 ```yaml
-constraints:
-  - name: ShippedOrdersNotCancelled
-    concepts: [Order]
-    description: An order with a recorded shipment timestamp cannot have status CANCELLED.
-    expression:
-      sql: "NOT (Order.status = 'CANCELLED' AND Order.shipped_at IS NOT NULL)"
-  - name: ShipmentNotDispatched
-    concepts: [Shipment]
-    description: Shipment status is PENDING or BACKORDERED.
-    expression:
-      sql: "Shipment.status IN ('PENDING', 'BACKORDERED')"
-  - name: AirFreightOrderMinimum
-    concepts: [Shipment]
-    description: Air-tier shipments belong to orders valued at $500 or more.
-    expression:
-      sql: "NOT (Shipment.carrier_tier = 'AIR' AND Shipment.order_value < 500)"
-  - name: WarehouseStockReserved
-    concepts: [Warehouse, Shipment]
-    description: Target warehouse holds reservable stock for the shipment (enforced by inventory service).
-    external_ref:
-      uri: "urn:acme:policy:inventory:warehouse-stock-reserved"
-      version: "2.1"
+# people_hr.actions.yaml, hosted on a semantic model
+version: "0.3.0.dev0"
+name: people_hr_actions
+semantic_model_ref:
+  name: people_hr
+  iri: ./people_hr.semantic_model.yaml
+constraints: [ ... ]
+actions: [ ... ]
 ```
 
-**Rules:**
+```yaml
+# people.actions.yaml, hosted on an ontology
+version: "0.3.0.dev0"
+name: people_actions
+ontology_ref:
+  name: people
+  iri: ./people.ontology.yaml
+constraints: [ ... ]
+actions: [ ... ]
+```
 
-- **No implicit side effects:** Declaring a `Constraint` has no side effect on its own;
-  consumers opt into evaluating it (such as a data quality pipeline checking `Order`
-  constraints across a table, or a Governance Profile attaching constraints in
-  `hooks.pre`). Listing a constraint in an action's `preconditions` (§2) is likewise
-  declarative and triggers no evaluation.
-- **Concept resolution:** Every concept listed in `concepts`, when present, MUST resolve
-  to a dataset or relationship declared in the model.
-- **Deterministic expressions:** When `expression` is present, v0.1 establishes
-  row-level boolean predicates in the portable `sql` form (`OSSIE_SQL_2026`, valid in a
-  SQL `WHERE` or `CHECK` clause) referencing `<Concept>.<field>` as the portable
-  baseline, where every `<Concept>` and `<field>` MUST exist in the model. Evaluators
-  synthesize the surrounding `SELECT ... FROM ... JOIN ... WHERE ...` query from the
-  host model's physical data bindings and relationship definitions. Vendor variants MAY
-  be supplied in `nonportable_dialects`, which also leaves room for aggregate rules and
-  non-SQL deterministic dialects (such as OPA/Rego or relational rule languages) without
-  breaking v0.1 documents.
-- **Externally enforced rules (`external_ref`):** When `expression` is omitted (as in
-  `WarehouseStockReserved`), the constraint records a named domain rule enforced
-  externally by a backing service or gateway. Providing `external_ref` identifies the
-  authoritative external rule (and optionally its configured `version`) without
-  duplicating its logic in Ossie. `external_ref` MUST have a non-empty `uri` when
-  present. Declaring `external_ref` provides catalog visibility only. It does NOT prove
-  runtime enforcement, and recording the *evaluated* revision at execution time belongs
-  to the optional Audit/Evidence profile (§8).
+### 1.2 References Follow the Host
+
+The keys an action uses depend on its host:
+
+| | Semantic model host | Ontology host |
+|---|---|---|
+| What an action changes | `dataset`, with optional `fields` | `concept`, with optional `relationships` |
+| Parameter types | `field: <Dataset>.<field>` or `datatype` | `concept` (an entity type or a value type) |
+| Constraint expressions | Core [Expression Object](spec.md#expression-object) (`sql`) | Expression string, as in `requires` and `derived_by` |
+
+A document MUST NOT mix the two sets of keys. An action hosted on an ontology that says
+`concept: Employee` means the ontology concept `Employee`; an action hosted on a semantic
+model names the dataset `EMPLOYEE` instead.
+
+### 1.3 Choosing a Host
+
+The host is the level at which the action is defined. An operation on a business concept,
+written once for every model mapped to an enterprise ontology, belongs on the ontology.
+An operation that is naturally expressed against one semantic model belongs on that
+model, even when an ontology also exists. The two can sit side by side.
+
+If the same operation is described at both levels, those are two actions, each with its
+own bindings. This version does not relate them.
+
+### 1.4 What Does Not Change
+
+- The semantic model document and its schema are unchanged. Actions add no root field
+  to a semantic model.
+- The ontology document and its schema are unchanged.
+- Mapping documents describe how data populates concepts and relationships. They are not
+  used to execute actions: a mapping need not be invertible, and the datasets it reads
+  need not be writable. How an action runs is stated by its binding (§4), whatever the
+  host.
 
 ---
 
-## 5. Governance Profile (`hooks` and `on_error`) (Layer 3, Optional)
+## 2. Action Object
 
-A **Governance Profile** (`<model>.governance.<name>.yaml`) attaches policy enforcement
-expectations to logical actions using the same `actions:` overlay shape (matched by
-`name`), without modifying Layer 1 action contracts or Layer 2 binding profiles.
-Model-only consumers (catalogs, translators) and ungoverned agents MAY ignore Layer 3
-completely.
+An `Action` describes the platform-independent contract of one write operation.
 
-In v0.1, `hooks` supports the `pre` stage (evaluated before execution starts).
-Post-execution final-state hooks (`hooks.post`: `rollback`, `halt`, `warn`) are deferred
-to an optional post-execution profile (§8).
-
-```yaml
-# fulfillment.governance.prod.yaml
-name: prod
-on_error: fail_closed            # Profile default when a required check errors or times out
-actions:
-  - name: RerouteShipment
-    on_error: fail_closed        # Optional per-action override (fail_closed | escalate | warn)
-    hooks:
-      pre:
-        - { constraint: ShipmentNotDispatched,  on_violation: reject }
-        - { constraint: AirFreightOrderMinimum, on_violation: escalate }
-```
-
-| Stage | Hook fields | Allowed `on_violation` values | Precedence (strictest wins) |
+| Field | Type | Required | Description |
 |---|---|---|---|
-| `hooks.pre` | `constraint` (**required**), `on_violation` (**required**) | `reject` (prevent execution)<br>`escalate` (hold call for human approval)<br>`warn` (proceed and record violation) | `reject` > `escalate` > `warn` |
+| `name` | `Identifier` | **Yes** | Unique within the actions document (`^[A-Za-z][A-Za-z0-9_]*$`) |
+| `description` | string | Recommended | Human-readable summary of business intent |
+| `parameters` | `ActionParameter[]` | No | Typed scalar inputs (§2.1) |
+| `affects` | `Affected[]` | Recommended | What the action creates, modifies, or deletes (§2.2) |
+| `reversibility` | `Reversibility` | No | Whether and how completed changes can be undone (§2.3) |
+| `preconditions` | `Identifier[]` | No | Names of constraints (§3) the action expects to hold before it runs (§2.4) |
+| `ai_context` | string/object | No | Non-normative planning guidance (§2.5) |
+| `nonportable_extensions` | array | No | Vendor-specific metadata preserved verbatim |
 
-### `on_error` (Unverified Policy Check Outcome)
+An action carries no target. Targets live in binding profiles (§4).
 
-`on_error` declares the intended outcome when evaluating an expression-backed `reject`
-or `escalate` pre-hook fails due to a runtime error, timeout, missing state, or
-unsupported evaluator:
+### 2.1 Parameters (`parameters`)
 
-- **Allowed values:** `fail_closed` (block or hold using the hook's configured failure
-  outcome; **default** when omitted), `escalate` (hold for human review), or `warn`
-  (record evaluation failure and proceed; intended only for non-production or shadow
-  environments).
-- **Precedence:** Per-action `on_error` overrides profile-level `on_error`, which
-  defaults to `fail_closed`.
+Each parameter carries one scalar value. List-valued parameters for bulk operations are
+reserved for a later version.
 
-**Model-level rules:**
+**Semantic model host.** A parameter either projects a dataset field, inheriting its
+type, or declares a `datatype`:
 
-- Every `constraint` MUST resolve to a declared `Constraint` in `constraints` (§4), and
-  duplicate `constraint` references within `hooks.pre` MUST be rejected.
-- `on_violation` MUST be one of `reject`, `escalate`, or `warn` (or `null` exclusively in
-  a governance overlay profile to remove an inherited hook; §1.2).
-- `on_error`, when present, MUST be one of `fail_closed`, `escalate`, or `warn`.
-- Attaching a `Constraint` that omits `expression` (§4) records an externally enforced
-  check for visibility rather than a predicate evaluated by the Ossie runtime.
-- All hook checks apply to the effective `Action` after profile resolution.
+```yaml
+parameters:
+  - name: employee_id
+    field: EMPLOYEE.EMPLOYEE_ID   # Projected; also written as dataset: EMPLOYEE, field: EMPLOYEE_ID
+    description: Employee who is leaving.
+  - name: exit_date
+    datatype: Date                # Ossie data type (see spec.md, Data types)
+  - name: reason
+    datatype: String
+    required: false
+```
 
-**Usage:**
+- `field` MUST resolve to a field declared on a dataset of the host. A projected
+  parameter inherits `datatype` from the field and MUST NOT restate it. `description`,
+  `label`, and `ai_context` on the parameter override the inherited values.
+- An omitted `name` defaults to the projected field's name.
+- A dataset name MUST NOT appear in `datatype`. Project its key field instead; a
+  composite key uses one projected parameter per key field.
 
-- **Policy reuse with per-action routing:** Multiple actions can attach the same
-  `Constraint` with different `on_violation` outcomes (for example, `SelfServiceRefund`
-  sets `on_violation: reject` on `RefundUnderLimit`, while `AgentAssistedRefund` sets
-  `on_violation: escalate`).
-- **Environment and shadow-mode overrides:** A `dev` governance profile can patch
-  `{ constraint: AirFreightOrderMinimum, on_violation: warn }` to run automated tests
-  without human approval queues while leaving `ShipmentNotDispatched` (`reject`) intact
-  and without touching Layer 2 bindings.
-- **Pre-execution evaluation with projected parameters:** Before calling
-  `RerouteShipment(shipment_id='SHP-42', tier='AIR')`, a conforming runtime evaluates
-  `AirFreightOrderMinimum` (`NOT (Shipment.carrier_tier = 'AIR' AND Shipment.order_value < 500)`)
-  by substituting the projected input `tier` for `Shipment.carrier_tier` and reading
-  `Shipment.order_value` for `'SHP-42'`.
+**Ontology host.** A parameter names a `concept`, which is either a value type (passed
+as a value) or an entity type (passed by its identifier):
+
+```yaml
+parameters:
+  - name: employee
+    concept: Employee             # Entity type, passed by its identifier (Employee.nr)
+    description: Employee who is leaving.
+  - name: exit_date
+    concept: Date                 # Built-in value type
+  - name: regrettable
+    concept: Boolean
+    required: false
+```
+
+- `concept` MUST resolve to a concept declared in the host ontology or to a built-in
+  concept.
+- An entity-type parameter passes the value of the concept's identifying relationship.
+  In this version, its concept MUST declare `identify_by` with exactly one relationship,
+  and the concept that plays that relationship's second role MUST be a value type.
+- An omitted `name` defaults to the concept's name.
+
+**Both hosts:**
+
+- A parameter with neither `default` nor `required: false` is required. Setting
+  `required: true` alongside `default` MUST be rejected.
+- Parameters on the same action that share a type (the same projected field, `datatype`,
+  or `concept`) MUST each provide a distinct `description`.
+- Parameter names MUST be unique within an action.
+
+### 2.2 What an Action Changes (`affects`)
+
+`affects` lists what an action creates, modifies, or deletes:
+
+```yaml
+# Semantic model host
+affects:
+  - dataset: EMPLOYEE
+    operation: modify            # create | modify | delete
+    fields: [STATUS]             # Optional: narrows which fields are written
+  - dataset: EMPLOYEE_EXIT
+    operation: create
+```
+
+```yaml
+# Ontology host
+affects:
+  - concept: Employee
+    operation: modify
+    relationships: [status]      # Optional: names of relationships declared under the concept
+  - concept: ExitEvent
+    operation: create
+  - ExitEvent                    # Shorthand for { concept: ExitEvent }, operation unspecified
+```
+
+- `dataset` MUST resolve to a dataset of the host semantic model, and `fields` to fields
+  declared on it. `concept` MUST resolve to a concept of the host ontology, and
+  `relationships` to relationships declared under it.
+- `operation: delete` removes whole instances, so `fields` and `relationships` MUST be
+  omitted with it. Clearing a value on an existing instance is `operation: modify`.
+- `operation` is optional. When it is omitted (including the bare-name shorthand), the
+  action writes the dataset or concept without saying how, and consumers MUST treat it
+  as possibly creating, modifying, or deleting instances.
+- Duplicate entries for the same dataset or concept and `operation` MUST be rejected.
+
+Query engines can intersect `affects` with metric dependencies to invalidate cached
+results, and gateways can restrict actions by what they change, for example by blocking
+`operation: delete`.
+
+### 2.3 Reversibility (`reversibility`)
+
+```yaml
+reversibility:
+  kind: compensating
+  compensating_action: ReinstateEmployee
+  window: "P30D"                 # Optional ISO-8601 duration during which undo is valid
+```
+
+- `kind` MUST be `compensating` or `irreversible`.
+- With `kind: compensating`, `compensating_action` is REQUIRED and MUST name an action in
+  the same actions document. `window`, when present, MUST be an ISO-8601 duration.
+- With `kind: irreversible`, `compensating_action` MUST NOT be set.
+- In this version, the compensating action's inputs correspond to the forward action's
+  parameters by name. Explicit parameter and output mapping is deferred (§7).
+
+Orchestrators can undo completed steps by calling `compensating_action` within `window`,
+and planners can run `irreversible` steps last or ask for confirmation first.
+
+### 2.4 Preconditions (`preconditions`)
+
+`preconditions` lists, by name, the constraints (§3) an action expects to hold before it
+runs. Every name MUST resolve to a constraint in the same actions document. Listing a
+constraint is declarative: it does not evaluate or enforce it. Whether and how a runtime
+checks preconditions belongs to the governance profile (§7).
+
+### 2.5 Planning Guidance (`ai_context`)
+
+`ai_context` gives natural-language hints (`instructions`, `synonyms`, `examples`) that
+help agents find and plan action calls, with the same structure as
+[AI Context](spec.md#ai-context-structure) in the core specification. It is never an
+enforcement gate: platforms MUST NOT use `ai_context` in place of constraints.
 
 ---
 
-## 6. Conformance: Model vs. Optional Runtime Profile
+## 3. Constraint Object
 
-To avoid blocking v0.1 adoption on a reference runtime or conformance test harness,
-Apache Ossie defines two distinct conformance levels.
+`constraints` are named, deterministic business rules. Several actions can list the same
+constraint, and a later governance profile can attach checks to them by name (§7). Names
+matter because the ontology's own `requires` entries are unnamed.
 
-### 6.1 Model Conformance (v0.1 Normative Baseline)
-
-All Ossie Action validators, translators, catalogs, and authoring tools MUST conform to
-**Model Conformance**, which consists exclusively of the static definition-level checks
-in [Appendix A](#appendix-a-definition-level-checks-model-conformance). Model
-Conformance verifies schema validity, concept, field, and constraint resolution,
-layering override boundaries, and statically available type compatibility without
-executing any action.
-
-### 6.2 Runtime Conformance (Optional Profile for Executing Platforms)
-
-Platforms that execute Ossie Actions and claim **Runtime Conformance** for Governance
-Profiles (§5) MUST satisfy the following runtime behaviors:
-
-- **Deterministic pre-hook evaluation:** Evaluate all expression-backed `hooks.pre`
-  constraints deterministically before invoking `executor`, applying strictest-wins
-  precedence (`reject` > `escalate` > `warn`). Never use `ai_context` prose as an
-  enforcement gate.
-- **Fail-closed default (`on_error`):** If evaluating an expression-backed `reject` or
-  `escalate` hook errors, times out, cannot read required state, or is unsupported by
-  the runtime, enforce the effective `on_error` policy (defaulting to `fail_closed`:
-  block or hold rather than proceeding silently).
-- **Runtime type safety:** Reject any incompatible or lossy parameter type mismatch
-  against the target callable before invoking `executor` (§3).
-- **SQL transaction and parameterization safety:** Bind `@<param>` placeholders as
-  prepared parameters (never string interpolation), and execute direct DML statements
-  (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) atomically in a single transaction (`CALL`
-  defers transaction boundaries to the stored procedure).
-- **No unsafe automatic retries:** Do not automatically retry an action after a timeout
-  or lost response absent explicit idempotency guarantees (§3).
-
----
-
-## 7. End-to-End Example (Three Layers)
-
-### Layer 1: Logical Model (`fulfillment.yaml`)
-
-The model's `datasets` and `relationships` (declaring `Shipment` and `Warehouse`) are
-omitted for brevity.
-
-```yaml
-constraints:
-  - name: ShipmentNotDispatched
-    concepts: [Shipment]
-    description: Shipment status is PENDING or BACKORDERED.
-    expression:
-      sql: "Shipment.status IN ('PENDING', 'BACKORDERED')"
-  - name: AirFreightOrderMinimum
-    concepts: [Shipment]
-    description: Air-tier shipments require an order value of at least $500.
-    expression:
-      sql: "NOT (Shipment.carrier_tier = 'AIR' AND Shipment.order_value < 500)"
-  - name: WarehouseStockReserved
-    concepts: [Warehouse, Shipment]
-    description: Target warehouse holds reservable stock for the shipment.
-    external_ref:
-      uri: "urn:acme:policy:inventory:warehouse-stock-reserved"
-      version: "2.1"
-
-actions:
-  - name: RerouteShipment
-    description: Reassign a delayed shipment to an alternate warehouse.
-    parameters:
-      - name: shipment_id
-        field: Shipment.shipment_id
-        description: Delayed shipment to reroute.
-      - name: target_warehouse_id
-        field: Warehouse.warehouse_id
-        description: Alternate fulfillment warehouse.
-      - name: tier
-        field: Shipment.carrier_tier
-        default: "GROUND"
-        description: "Carrier tier for the rerouted leg: GROUND or AIR."
-      - name: reason
-        datatype: String
-        description: Operational reason for the reroute.
-    affects:
-      - concept: Shipment
-        operation: modify
-        fields: [warehouse_id, carrier_tier, status]
-    reversibility:
-      kind: compensating
-      compensating_action: RestoreOriginalWarehouse
-      window: "PT2H"
-    ai_context:
-      instructions: Confirm the target warehouse is active before calling.
-
-  - name: RestoreOriginalWarehouse
-    description: Revert a pending rerouted shipment back to its original warehouse.
-    parameters:
-      - field: Shipment.shipment_id
-    affects:
-      - concept: Shipment
-        operation: modify
-        fields: [warehouse_id, status]
-```
-
-### Layer 2: Binding Profiles (`fulfillment.profile.prod.yaml` and `fulfillment.profile.ops_db.yaml`)
-
-```yaml
-# fulfillment.profile.prod.yaml — MCP service binding
-name: prod
-actions:
-  - name: RerouteShipment
-    executor:
-      mcp:
-        server: "https://logistics.example.com/mcp"
-        tool: reroute_shipment
-        parameter_map: { target_warehouse_id: warehouse_id }
-  - name: RestoreOriginalWarehouse
-    executor:
-      mcp:
-        server: "https://logistics.example.com/mcp"
-        tool: restore_original_warehouse
-```
-
-```yaml
-# fulfillment.profile.ops_db.yaml — alternate binding against a relational store
-# (dataset and relationship bindings for the same database sit beside `actions` here)
-name: ops_db
-actions:
-  - name: RerouteShipment
-    executor:
-      sql:
-        dialect: POSTGRES
-        statements:
-          - >-
-            UPDATE shipments
-            SET warehouse_id = @target_warehouse_id,
-                carrier_tier = @tier,
-                status = 'REROUTED'
-            WHERE shipment_id = @shipment_id
-```
-
-### Layer 3: Optional Governance Profiles (`fulfillment.governance.prod.yaml` and `fulfillment.governance.dev.yaml`)
-
-```yaml
-# fulfillment.governance.prod.yaml
-name: prod
-on_error: fail_closed
-actions:
-  - name: RerouteShipment
-    hooks:
-      pre:
-        - { constraint: ShipmentNotDispatched,  on_violation: reject }
-        - { constraint: AirFreightOrderMinimum, on_violation: escalate }
-        - { constraint: WarehouseStockReserved, on_violation: reject } # Externally enforced
-  - name: RestoreOriginalWarehouse
-    hooks:
-      pre:
-        - { constraint: ShipmentNotDispatched, on_violation: reject }
-```
-
-```yaml
-# fulfillment.governance.dev.yaml — relaxes the approval gate for automated testing
-name: dev
-actions:
-  - name: RerouteShipment
-    hooks:
-      pre:
-        - { constraint: AirFreightOrderMinimum, on_violation: warn }
-```
-
----
-
-## 8. Optional Profiles and Post-v0.1 Roadmap
-
-The following capabilities from the working group's requirements list are intentionally
-scoped out of v0.1 to keep the initial baseline small, portable, and statically
-verifiable. Each has a clean extension point in the three-layer model:
-
-| Target | Requirement(s) | Planned layer / profile | Summary |
+| Field | Type | Required | Description |
 |---|---|---|---|
-| **P1 (fast follow)** | **R3.3** | Layer 2 / Mapping | Identifier lookup between the model and the target API, and unique target-record resolution (holding calls on 0 or >1 matches). |
-| **P1 (fast follow)** | **R3.4** | Layer 2 (Binding) | Declarative idempotency keys, TTLs, conflict rules, and outcome-lookup endpoints for safe retries after timeouts. |
-| **P1 (fast follow)** | **R4.1** | Layer 1 | Caller context for business authorization rules, including who the caller is (user, service, or agent). (Declarative binding security metadata is in v0.1, §3.) |
-| **P1 (fast follow)** | **R6.1** | Layer 3 (Governance) | Staged autonomy (`execution_mode`: `recommend_only` / `require_approval` / `auto`) and `approvers` roles. |
-| **P1 (fast follow)** | **R6.4** | Layer 3 / Runtime profile | Unified check evaluation result schema for shadow and warning hooks and standalone checks, so warning-only runs are never confused with enforcement failures. |
-| **P1 / P2 (optional profile)** | **R2.7** (and platform capabilities in **R2.4**) | Layer 3 / Runtime profile | Post-execution final-state checks (`hooks.post`: `rollback` / `halt` / `warn`), rollback consistency validation, transactional preview semantics, and platform enforcement and preview capability declarations. (A `Constraint` defines a general domain invariant; a `post` hook specifies when a runtime verifies it for an action and what recovery action to take.) |
-| **P1 / P2 (optional profile)** | **R6.2, R6.3** | Layer 3 / Runtime profile | Independent human approvers (separation of duties), request-bound approvals with expiry, and post-approval pre-hook re-evaluation. |
-| **P1 / P2 (optional profile)** | **R7.1, R7.2** | Runtime evidence profile | Optional call-record schema linking writes to protected read-evidence references, approvals, checks, outcomes, and active or evaluated definition revisions. |
-| **P2 (future)** | **R2.6, R5.2** | Optional profiles / Layer 1 | Delayed post-write verification (expected evidence, deadline, `pending`/`passed`/`failed`/`inconclusive`), residual undo effects and recovery SLAs, bulk or list-valued parameters (§2.1), and explicit compensation parameter and output mapping (§2.3). |
-
----
-
-## Appendix A: Definition-Level Checks (Model Conformance)
-
-The checks below can be performed on an action model from the definitions alone, without
-executing anything. Each check restates a requirement from §§1–5; this appendix adds no
-new requirements. A definition that fails any of these checks is invalid at the **Model
-Conformance** level (§6.1). Runtime behaviors (§6.2) are part of the optional **Runtime
-Conformance** profile and are excluded here.
-
-Checks marked *(draft)* are proposed wording for fields added late in the discussion and
-are still under review.
-
-### A. Layering and Profiles (§1.2, §5)
-
-- **A1.** Every action `name` in a binding or governance profile resolves to a declared
-  `Action` in the logical model; sibling profile names MUST NOT be `default`
-  (case-insensitive).
-- **A2.** A binding profile MUST NOT modify Layer 1 fields (`parameters`, `affects`,
-  `reversibility`, `preconditions`, `ai_context`), `constraints` definitions, or Layer 3
-  `hooks`/`on_error`; it may only set or override physical bindings (`executor` on
-  actions).
-- **A3.** A governance profile MUST NOT modify Layer 1 fields, `constraints` definitions,
-  or Layer 2 `executor`; it may only set, patch, or clear `on_error` and `hooks`.
-- **A4.** `on_violation: null` MUST NOT appear on an inline base `Action`; it is only
-  valid in a governance overlay profile, where it removes a single inherited hook.
-
-### B. Action Object (§2)
-
-- **B1.** An action's `name` matches `^[A-Za-z][A-Za-z0-9_]*$` and is unique in the
-  model.
-- **B2** *(draft)*. Every name listed in `preconditions` resolves to a declared
-  `Constraint` in the model. The list is declarative only; resolving it does not
-  evaluate the constraint.
-
-### C. Parameters (§2.1)
-
-- **C1.** In a projected parameter, `concept` resolves to a dataset or relationship
-  declared in the model, and `field` resolves to a field declared on that concept.
-- **C2.** A concept named in `datatype` is rejected; the concept's identifier field must
-  be projected instead.
-- **C3.** `datatype` is not restated on a projected parameter (it is inherited from the
-  referenced field).
-- **C4.** Multiple parameters on the same action that share a projected `Concept.field`
-  or a declared `datatype` each provide a distinct `description`.
-- **C5.** `required: true` is not set alongside `default`.
-
-### D. Affects (§2.2)
-
-- **D1.** Each `concept` in `affects` resolves to a dataset or relationship declared in
-  the model.
-- **D2.** `fields`, when present, resolve to fields declared on that concept.
-- **D3.** When `operation: delete`, `fields` is omitted.
-- **D4.** Duplicate `(concept, operation)` entries in `affects` are rejected.
-
-### E. Reversibility (§2.3)
-
-- **E1.** `kind` is `compensating` or `irreversible`.
-- **E2.** When `kind: compensating`, `compensating_action` is present and resolves to a
-  declared `Action` in the model.
-- **E3.** When `kind: irreversible`, `compensating_action` is not set.
-- **E4.** `window`, when present, is a valid ISO-8601 duration.
-
-### F. Governance Hooks (§5)
-
-- **F1.** Every `constraint` referenced by a hook resolves to a declared `Constraint` in
-  the model.
-- **F2.** Duplicate `constraint` references within `hooks.pre` are rejected.
-- **F3.** `on_violation` is one of `reject`, `escalate`, or `warn` (after profile
-  resolution), and `on_error`, when present, is one of `fail_closed`, `escalate`, or
-  `warn`.
-- **F4.** Hook checks (F1–F3) apply to the effective `Action` after profile resolution.
-
-### G. Execution Bindings (§3)
-
-- **G1.** A non-null `executor` specifies at most one standard protocol target (`mcp`,
-  `http`, `grpc`, or `sql`); if none of the four is specified, it specifies at least one
-  vendor-namespaced callable target in `nonportable_extensions`.
-- **G2.** Required coordinates are non-empty: `server` and `tool` (`mcp`); `endpoint` and
-  `method` (`http`); `service` and `method` (`grpc`); at least one non-blank statement
-  (`sql`).
-- **G3.** In `parameter_map`, every key resolves to a declared parameter on the enclosing
-  `Action`, every value is non-empty, and the resulting wire parameter names across
-  mapped and unmapped parameters are unique.
-- **G4.** An incompatible or lossy type mismatch between an `Action` parameter's resolved
-  `datatype` and the target callable's schema fails validation when the target schema
-  metadata is statically available.
-- **G5.** Each `sql` statement is a single `INSERT`, `UPDATE`, `DELETE`, `MERGE`, or
-  `CALL` statement without embedded `;` separators, and every `@<param>` placeholder
-  resolves to a declared parameter on the enclosing `Action`.
-- **G6.** An `executor` does not store credentials or secrets.
-- **G7.** In a multi-profile model, a `sql` executor appears in a binding profile rather
-  than inline in `<model>.yaml`.
-- **G8** *(draft)*. An executor's `security` block contains no credentials or secret
-  values, and `scopes`, when present, is a list of strings.
-
-### H. Constraints (§4)
-
-- **H1.** A constraint's `name` is unique within the model, and `description` is present.
-- **H2.** Every concept in `concepts`, when present, resolves to a dataset or
-  relationship declared in the model.
-- **H3.** In a constraint `expression`, every `<Concept>` and `<field>` referenced exists
-  in the model.
-- **H4.** `external_ref`, when present, contains a non-empty `uri`.
-
----
-
-## Appendix B: Example Fixture (RecordEmployeeExit)
-
-Contributed by Ryuto. A worked example of the Appendix A checks: one positive fixture
-that passes every applicable check, negative fixtures that each break exactly one check,
-and variants that exercise G4 and C4.
-
-**Host-model assumption:** the host model declares `Employee` (fields `employee_id`,
-`status`) and `ExitEvent`. Checks that resolve against the host model (C1, D1, D2, H2,
-H3) are evaluated under that assumption.
-
-**Projected parameter names:** per §2.1, an omitted `name` on a projected parameter
-defaults to the referenced field name, so `field: Employee.employee_id` yields the
-parameter name `employee_id`; the `parameter_map` keys in the binding profiles refer to
-that name.
-
-### B.1 Positive Fixture (expected: passes every applicable check)
-
-#### `people.yaml` (Layer 1)
+| `name` | `Identifier` | **Yes** | Unique within the actions document |
+| `description` | string | **Yes** | Human-readable explanation of the rule |
+| `datasets` / `concepts` | `Identifier[]` | No | What the rule is about: `datasets` on a semantic model host, `concepts` on an ontology host |
+| `expression` | object / string | No | The rule, in the host's expression language (below). Omitted for externally enforced rules |
+| `external_ref` | `ExternalRuleRef` | No | Reference (`uri`, or `{ uri, version }`) to an externally maintained rule |
+| `ai_context` | string/object | No | Non-normative context |
+| `nonportable_extensions` | array | No | Vendor-specific metadata preserved verbatim |
 
 ```yaml
+# Semantic model host: core Expression Object
+constraints:
+  - name: EmployeeIsActive
+    datasets: [EMPLOYEE]
+    description: Only active employees can be exited.
+    expression:
+      sql: "EMPLOYEE.STATUS = 'ACTIVE'"
+```
+
+```yaml
+# Ontology host: expression string, as in requires
 constraints:
   - name: EmployeeIsActive
     concepts: [Employee]
     description: Only active employees can be exited.
-    expression:
-      sql: "Employee.status = 'ACTIVE'"
+    expression: "Employee.status == 'ACTIVE'"
+  - name: ExitApprovedInHrSystem
+    concepts: [ExitEvent]
+    description: The exit is approved in the HR case system.
+    external_ref:
+      uri: "urn:acme:policy:hr:exit-approved"
+      version: "3"
+```
+
+**Rules:**
+
+- On a semantic model host, `expression` is a core
+  [Expression Object](spec.md#expression-object): a row-level boolean predicate in the
+  portable `sql` form, valid in a SQL `WHERE` or `CHECK` clause, that references
+  `<Dataset>.<field>`. Vendor variants MAY be given in `nonportable_dialects`.
+- On an ontology host, `expression` is a non-empty string in the expression syntax that
+  the ontology specification uses for `requires` and `derived_by`, and it references
+  concepts, relationships, and role names of the host.
+- Every name an expression references, and every entry in `datasets` or `concepts`,
+  MUST resolve in the host.
+- A constraint without `expression` records a rule enforced outside Ossie. `external_ref`,
+  when present, MUST have a non-empty `uri`. Declaring it gives catalog visibility only;
+  it does not show that the rule is enforced.
+- Declaring a constraint has no side effect. Consumers opt into evaluating it, for
+  example a data quality check or a governance profile.
+
+---
+
+## 4. Binding Profiles and Targets
+
+A binding profile attaches the actions of one actions document to callable targets on a
+platform or in an environment. It is its own document, and an actions document can have
+several.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | Yes | Ossie specification version |
+| `name` | string | Yes | Name of this profile; must be non-empty |
+| `description` | string | No | Human-readable description |
+| `actions_ref` | object | Yes | `DocumentReference` to the actions document this profile binds |
+| `actions` | list | Yes | One entry per bound action: `name` and `target` |
+
+```yaml
+# people.binding.hr_saas.yaml
+version: "0.3.0.dev0"
+name: hr_saas
+actions_ref:
+  name: people_actions
+  iri: ./people.actions.yaml
+actions:
+  - name: RecordEmployeeExit
+    target:
+      mcp:
+        server: "https://hr.example.com/mcp"
+        tool: terminate_employee
+        parameter_map: { employee: id, exit_date: effective_date }
+```
+
+**Profile rules:**
+
+- Every `name` in `actions` MUST name an action in the referenced actions document, and
+  each action appears at most once per profile.
+- A profile only sets `target`. It MUST NOT restate or change `parameters`, `affects`,
+  `reversibility`, `preconditions`, `ai_context`, or constraints.
+- An action that no profile binds is declared but not performable. It is still useful for
+  catalogs, lineage, and interchange.
+- A profile with `sql` targets uses the physical names of one store, so it is specific to
+  that store and environment, like a query-backed dataset in a deployment document.
+
+### 4.1 Targets
+
+A `target` MUST specify at most one standard protocol target: `mcp`, `http`, `grpc`, or
+`sql`. If it specifies none of them, it MUST declare at least one vendor-namespaced
+callable in `nonportable_extensions`.
+
+```yaml
+target:
+  mcp:
+    server: "https://hr.example.com/mcp"
+    tool: terminate_employee
+    parameter_map: { employee: id }     # Optional (mcp, http, grpc): parameter -> wire name
+```
+
+```yaml
+target:
+  http:
+    endpoint: "https://api.example.com/v1/employees/{employee}:exit"
+    method: POST                        # POST | PUT | PATCH | DELETE
+```
+
+```yaml
+target:
+  grpc:
+    service: acme.hr.v1.EmployeeService
+    method: RecordExit
+```
+
+```yaml
+target:
+  sql:
+    dialect: POSTGRES                   # Optional when inferred from the data source
+    statements:
+      - "CALL people.record_employee_exit(@employee_id, @exit_date, @regrettable)"
+```
+
+```yaml
+target:
+  nonportable_extensions:
+    - vendor_name: ACME_SDK
+      data:
+        runtime: python
+        callable: "acme_hr.exits:record_exit"
+```
+
+**Target rules:**
+
+- **Required coordinates:** `server` and `tool` (`mcp`), `endpoint` and `method`
+  (`http`), `service` and `method` (`grpc`), and at least one non-blank statement (`sql`)
+  MUST be non-empty.
+- **Parameter mapping:** `mcp`, `http`, and `grpc` targets MAY declare `parameter_map`
+  to rename parameters to wire names; unmapped parameters keep their `name`. Every key
+  MUST name a parameter of the bound action, every value MUST be non-empty, and the
+  resulting wire names MUST be unique.
+- **Type compatibility:** a binding renames parameters only. It MUST NOT perform lossy
+  coercions or semantic transformations such as unit scaling or enum remapping.
+  Lossless wire encodings (ISO-8601 strings for dates, string-encoded decimals,
+  URL-encoded path parameters) are allowed. A lossy or incompatible mismatch between a
+  parameter's type and the target's declared schema (MCP `inputSchema`, OpenAPI, gRPC
+  descriptor, SQL signature) MUST fail validation when that schema is available.
+- **`sql` statements:** each entry is a single `INSERT`, `UPDATE`, `DELETE`, `MERGE`, or
+  `CALL` statement with no embedded `;` (a trailing `;` is allowed), and every
+  `@<param>` placeholder MUST name a parameter of the bound action, so values bind as
+  prepared parameters rather than by string interpolation. Direct DML statements are
+  meant to run in one transaction; `CALL` leaves transaction boundaries to the procedure.
+- **Security metadata:** a target MAY declare a descriptive `security` block with
+  `scheme` (for example `oauth2`, `api_key`, `bearer`, `iam`, `basic`, or `none`) and
+  `scopes` (`string[]`). It MUST NOT contain credentials or secret values, and it neither
+  grants nor checks access. A call resolves under the caller's authorized execution
+  identity, which this specification does not model.
+- **Retries:** this version defines no idempotency metadata (§7). Without it, callers
+  MUST NOT assume an action is safe to retry automatically after a timeout or lost
+  response.
+
+---
+
+## 5. Conformance
+
+Validators, translators, catalogs, and authoring tools conform to this specification by
+performing the static checks in [Appendix A](#appendix-a-definition-level-checks). They
+verify document structure, host resolution, references between actions, constraints and
+profiles, and type compatibility where target schemas are available, without executing
+anything.
+
+Runtime behavior (evaluating preconditions, fail-closed handling, transactions, retries)
+is not part of this version's conformance. It moves to the governance profile (§7).
+
+---
+
+## 6. End-to-End Example
+
+The same `RecordEmployeeExit` operation, written once per host. Both use the
+[People example](../examples/people.ontology.yaml), whose ontology and semantic model are
+already in `examples/`.
+
+### 6.1 Hosted on the Ontology (`people.actions.yaml`)
+
+```yaml
+version: "0.3.0.dev0"
+name: people_actions
+ontology_ref:
+  name: people
+  iri: ./people.ontology.yaml
+
+constraints:
+  - name: EmployeeIsActive
+    concepts: [Employee]
+    description: Only active employees can be exited.
+    expression: "Employee.status == 'ACTIVE'"
 
 actions:
   - name: RecordEmployeeExit
     description: Record that an employee has left the company.
     parameters:
-      - field: Employee.employee_id
+      - name: employee
+        concept: Employee
         description: Employee who is leaving.
       - name: exit_date
-        datatype: Date
+        concept: Date
         description: Last day of employment.
       - name: regrettable
-        datatype: Boolean
+        concept: Boolean
+        required: false
         description: Whether this is regrettable attrition.
     affects:
-      - concept: Employee
-        operation: modify
-        fields: [status]
       - concept: ExitEvent
         operation: create
+      - concept: Employee
+        operation: modify
+        relationships: [status]
+    preconditions: [EmployeeIsActive]
     reversibility:
       kind: compensating
       compensating_action: ReinstateEmployee
@@ -979,150 +531,322 @@ actions:
   - name: ReinstateEmployee
     description: Reverse a recorded exit.
     parameters:
-      - field: Employee.employee_id
+      - name: employee
+        concept: Employee
     affects:
       - concept: Employee
         operation: modify
-        fields: [status]
+        relationships: [status]
       - concept: ExitEvent
         operation: delete
 ```
 
-#### `people.profile.hr_db.yaml` (Layer 2, stored procedures)
+### 6.2 Hosted on the Semantic Model (`people_hr.actions.yaml`)
 
 ```yaml
-name: hr_db
+version: "0.3.0.dev0"
+name: people_hr_actions
+semantic_model_ref:
+  name: people_hr
+  iri: ./people.semantic_model.yaml
+
+constraints:
+  - name: EmployeeIsActive
+    datasets: [EMPLOYEE]
+    description: Only active employees can be exited.
+    expression:
+      sql: "EMPLOYEE.STATUS = 'ACTIVE'"
+
 actions:
   - name: RecordEmployeeExit
-    executor:
+    description: Record that an employee has left the company.
+    parameters:
+      - name: employee_id
+        field: EMPLOYEE.EMPLOYEE_ID
+        description: Employee who is leaving.
+      - name: exit_date
+        datatype: Date
+        description: Last day of employment.
+      - name: regrettable
+        datatype: Boolean
+        required: false
+        description: Whether this is regrettable attrition.
+    affects:
+      - dataset: EMPLOYEE_EXIT
+        operation: create
+      - dataset: EMPLOYEE
+        operation: modify
+        fields: [STATUS]
+    preconditions: [EmployeeIsActive]
+    reversibility:
+      kind: compensating
+      compensating_action: ReinstateEmployee
+
+  - name: ReinstateEmployee
+    description: Reverse a recorded exit.
+    parameters:
+      - name: employee_id
+        field: EMPLOYEE.EMPLOYEE_ID
+    affects:
+      - dataset: EMPLOYEE
+        operation: modify
+        fields: [STATUS]
+      - dataset: EMPLOYEE_EXIT
+        operation: delete
+```
+
+### 6.3 Binding Profiles
+
+```yaml
+# people.binding.hr_saas.yaml: binds the ontology-hosted actions to an HR SaaS MCP server
+version: "0.3.0.dev0"
+name: hr_saas
+actions_ref:
+  name: people_actions
+  iri: ./people.actions.yaml
+actions:
+  - name: RecordEmployeeExit
+    target:
+      mcp:
+        server: "https://hr.example.com/mcp"
+        tool: terminate_employee
+        parameter_map: { employee: id, exit_date: effective_date }
+  - name: ReinstateEmployee
+    target:
+      mcp:
+        server: "https://hr.example.com/mcp"
+        tool: rehire_employee
+        parameter_map: { employee: id }
+```
+
+```yaml
+# people_hr.binding.hr_db_prod.yaml: binds the model-hosted actions to stored procedures
+version: "0.3.0.dev0"
+name: hr_db_prod
+actions_ref:
+  name: people_hr_actions
+  iri: ./people_hr.actions.yaml
+actions:
+  - name: RecordEmployeeExit
+    target:
       sql:
         dialect: POSTGRES
         statements:
           - "CALL people.record_employee_exit(@employee_id, @exit_date, @regrettable)"
   - name: ReinstateEmployee
-    executor:
+    target:
       sql:
         dialect: POSTGRES
         statements:
           - "CALL people.reinstate_employee(@employee_id)"
 ```
 
-#### `people.profile.hr_saas.yaml` (Layer 2, MCP tools with different argument names)
+In the MCP profile, `employee` is sent as `id` and carries the employee's `EmployeeNumber`
+(the value of `Employee.nr`). Neither profile uses the mapping document.
 
-```yaml
-name: hr_saas
-actions:
-  - name: RecordEmployeeExit
-    executor:
-      mcp:
-        server: "https://hr.example.com/mcp"
-        tool: terminate_employee
-        parameter_map: { employee_id: id, exit_date: effective_date }
-  - name: ReinstateEmployee
-    executor:
-      mcp:
-        server: "https://hr.example.com/mcp"
-        tool: rehire_employee
-        parameter_map: { employee_id: id }
-```
+---
 
-#### `people.governance.prod.yaml` (Layer 3, optional)
+## 7. Governance and Roadmap
 
-```yaml
-name: prod
-on_error: fail_closed
-actions:
-  - name: RecordEmployeeExit
-    hooks:
-      pre:
-        - { constraint: EmployeeIsActive, on_violation: reject }
-```
+### 7.1 Governance Profile (Staged Follow-Up)
 
-#### Expected results, check by check
+Governance is a separate, later profile. It is not out of scope. The working group's
+requirements list deterministic constraint checks and fail-closed defaults as P0, and the
+governance profile is where they land:
 
-| Check | Result | Note |
-|---|---|---|
-| A1 | Pass | Every action name in the profiles (`RecordEmployeeExit`, `ReinstateEmployee`) resolves to a declared Action in `people.yaml`; no profile is named `default`. |
-| A2 | Pass | The binding profiles (`hr_db`, `hr_saas`) only set `executor`; neither modifies Layer 1 fields, constraint definitions, or `hooks`/`on_error`. |
-| A3 | Pass | The governance profile (`prod`) only sets `on_error` and `hooks`; it does not modify Layer 1 fields, constraint definitions, or any executor. |
-| A4 | Pass | No `on_violation: null` anywhere. |
-| B1 | Pass | `RecordEmployeeExit` and `ReinstateEmployee` match the name pattern and are unique. |
-| B2 | n/a | No `preconditions` present. |
-| C1 | Pass* | `Employee.employee_id` resolves under the host-model assumption. |
-| C2 | Pass | `exit_date` (`Date`) and `regrettable` (`Boolean`) name datatypes, not concepts. |
-| C3 | Pass | The projected parameter does not restate `datatype`. |
-| C4 | Pass | No two parameters share a field or datatype, so C4 passes trivially; see B.3 for a variant that exercises it. |
-| C5 | Pass | Neither `required` nor `default` appears in the fixture. |
-| D1 | Pass* | `Employee` and `ExitEvent` are declared under the host-model assumption. |
-| D2 | Pass* | `status` is a declared field of `Employee`. |
-| D3 | Pass | The `ExitEvent` delete entry omits `fields`. |
-| D4 | Pass | No duplicate `(concept, operation)` pairs. |
-| E1 | Pass | `kind: compensating`. |
-| E2 | Pass | `compensating_action: ReinstateEmployee` is present and resolves to a declared Action. |
-| E3 | n/a | The action is not `irreversible`. |
-| E4 | n/a | No `window` present. |
-| F1 | Pass | The pre-hook references `EmployeeIsActive`, which is declared. |
-| F2 | Pass | One constraint reference in `hooks.pre`. |
-| F3 | Pass | `reject` is an allowed `on_violation`, and `on_error: fail_closed` is an allowed value. |
-| F4 | Pass | F1–F3 are evaluated on the effective Action after the governance profile is applied. |
-| G1 | Pass | Each executor names exactly one standard protocol target (`sql` or `mcp`). |
-| G2 | Pass | The `sql` executors have one non-blank statement each; the `mcp` executors have `server` and `tool`. |
-| G3 | Pass | The `parameter_map` keys (`employee_id`, `exit_date`) are declared parameters of `RecordEmployeeExit`; values are non-empty; the resulting wire names (`id`, `effective_date`, plus unmapped `regrettable`) are unique. Same for `ReinstateEmployee` (`employee_id` → `id`). |
-| G4 | Not exercised | The fixture includes no target-callable schema metadata. See B.3. |
-| G5 | Pass | Each `sql` statement is a single `CALL` with no embedded `;`, and every placeholder (`@employee_id`, `@exit_date`, `@regrettable`) resolves to a declared parameter. |
-| G6 | Pass | No credentials or secrets; the MCP server value is a plain URL. |
-| G7 | Pass | The model has multiple profiles, and the `sql` executors appear in the `hr_db` binding profile, not inline in `people.yaml`. |
-| G8 | n/a | No `security` block present. |
-| H1 | Pass | `EmployeeIsActive` is unique in the model and has a `description`. |
-| H2 | Pass* | `concepts: [Employee]` resolves under the host-model assumption. |
-| H3 | Pass* | The expression references `Employee.status`, which exists under the host-model assumption. |
-| H4 | n/a | No `external_ref` present. |
+- attaching checks to actions by constraint name, with an outcome per check (`reject`,
+  `escalate`, or `warn`), applied strictest first;
+- a fail-closed default when a check cannot be evaluated (error, timeout, missing state,
+  or an unsupported evaluator);
+- per-environment overrides, so a `dev` profile can relax an approval gate without
+  touching bindings;
+- runtime conformance for platforms that enforce these checks.
 
-\* Evaluated under the host-model assumption above.
+Named constraints (§3) and `preconditions` (§2.4) are the attachment points, so the
+governance profile can be added without changing actions documents.
 
-### B.2 Negative Fixtures (each a one-line break of B.1; expected: fails the named check)
+### 7.2 Roadmap
 
-| # | Break | Expected failing check | Note |
+| Target | Requirement(s) | Where | Summary |
 |---|---|---|---|
-| N1 | In `hr_saas`, `parameter_map` key `emp_id` instead of `employee_id` | G3 | Every `parameter_map` key must resolve to a declared parameter on the enclosing Action. |
-| N2 | `compensating_action` points at `ReinstateEmployees` (not declared), while `ReinstateEmployee` stays declared | E2 | With `kind: compensating`, `compensating_action` must resolve to a declared Action. Keeping `ReinstateEmployee` declared means the binding profiles still resolve, so only E2 fails. |
-| N3 | The `hr_db` profile also redefines `parameters` on `RecordEmployeeExit` | A2 | A binding profile must not modify Layer 1 fields (`parameters`, `affects`, `reversibility`, `preconditions`, `ai_context`). |
-| N4 | The `hr_db` `CALL` statement uses `@employee` instead of `@employee_id` | G5 | `@employee` is not a declared parameter of `RecordEmployeeExit`. |
-| N5 | The governance hook points at `EmployeeActive`, which is not declared | F1 | Every `constraint` referenced by a hook must resolve to a declared Constraint. |
+| **P0 (staged)** | Governance | Governance profile | Deterministic pre-execution checks and fail-closed defaults (§7.1). |
+| **P1** | **R3.3** | Binding | Identifier lookup between the host and the target API, and unique target-record resolution (holding calls on 0 or more than 1 match). |
+| **P1** | **R3.4** | Binding | Idempotency keys, TTLs, conflict rules, and outcome lookup for safe retries after timeouts. |
+| **P1** | **R4.1** | Action | Caller context for business authorization rules, including who the caller is (user, service, or agent). |
+| **P1** | **R6.1** | Governance profile | Staged autonomy (`recommend_only`, `require_approval`, `auto`) and approver roles. |
+| **P1** | **R6.4** | Governance profile | One result schema for shadow, warning, and enforcing checks. |
+| **P1 / P2** | **R2.7**, **R2.4** | Governance profile | Post-execution checks, rollback consistency, preview semantics, and platform capability declarations. |
+| **P1 / P2** | **R6.2**, **R6.3** | Governance profile | Independent approvers, request-bound approvals with expiry, and re-evaluation after approval. |
+| **P1 / P2** | **R7.1**, **R7.2** | Evidence profile | Call records linking writes to read evidence, approvals, checks, outcomes, and definition revisions. |
+| **P2** | **R2.6**, **R5.2** | Action / profiles | Delayed post-write verification, residual undo effects, list-valued parameters (§2.1), and explicit compensation mapping (§2.3). |
 
-Each negative fixture is otherwise identical to B.1, so a validator that fails it for a
-different check than the named one has found something worth reporting.
+---
 
-### B.3 G4 Variants and C4 Extra
+## 8. Open Questions
 
-#### G4 fail: stored-procedure type mismatch
+1. **File names and location.** `<name>.actions.yaml` and `<name>.binding.<profile>.yaml`,
+   and whether this specification stays in `core-spec/` or moves to its own folder, as
+   deployment documents do in #869.
+2. **Built-in types on an ontology host.** The core data types include `Time`,
+   `DateTimeTz`, and `Opaque`, which are not ontology built-in concepts, so an
+   ontology-hosted parameter cannot use them today.
+3. **Composite identifiers.** An entity-type parameter needs a single identifying
+   relationship in this version (§2.1). `ExitEvent`, identified by `employee` and
+   `exit_date`, cannot be a parameter yet.
+4. **Action IRIs.** Whether an action gets an optional `iri`, for example to say it is a
+   schema.org `CreateAction`, `UpdateAction`, or `DeleteAction`.
+5. **Relating the same operation at two levels** (§1.3).
+6. **Dry runs.** Whether a target can declare a preview or dry-run mode.
 
-Target schema, statically available from the Postgres catalog:
+---
+
+## Appendix A: Definition-Level Checks
+
+The checks below need only the documents; nothing is executed. Each restates a rule from
+§§1–4 and adds no new requirement. A document that fails one is invalid. Letters follow
+the previous draft, so Ryuto's fixtures keep their check names. The governance checks
+(previously F) move to the governance profile, and G7 (where inline `sql` executors may
+appear) no longer applies, since targets only appear in binding profiles.
+
+### A. Documents and Hosts (§1, §4)
+
+- **A1.** An actions document declares exactly one of `semantic_model_ref` and
+  `ontology_ref`, and the reference resolves to a document with that `name`.
+- **A2.** A binding profile only sets `target`. It does not restate or change
+  `parameters`, `affects`, `reversibility`, `preconditions`, `ai_context`, or
+  constraints.
+- **A3.** Every action `name` in a binding profile names an action in the actions
+  document its `actions_ref` resolves to, at most once per profile.
+- **A4.** A document uses the keys of its host only (§1.2): no `concept`, `concepts`, or
+  `relationships` on a semantic model host, and no `dataset`, `datasets`, `fields`,
+  `field`, or `datatype` on an ontology host.
+
+### B. Action Object (§2)
+
+- **B1.** An action's `name` matches `^[A-Za-z][A-Za-z0-9_]*$` and is unique in the
+  actions document.
+- **B2.** Every name in `preconditions` names a constraint in the same actions document.
+- **B3.** An action declares no `target`.
+
+### C. Parameters (§2.1)
+
+- **C1.** On a semantic model host, a projected `field` resolves to a field of a dataset
+  in the host. On an ontology host, `concept` resolves to a concept of the host or a
+  built-in concept.
+- **C2.** On a semantic model host, `datatype` does not name a dataset. On an ontology
+  host, an entity-type parameter's concept declares `identify_by` with exactly one
+  relationship, whose second role is played by a value type.
+- **C3.** A projected parameter does not restate `datatype`.
+- **C4.** Parameters on the same action that share a type each provide a distinct
+  `description`, and parameter names are unique within the action.
+- **C5.** `required: true` is not set alongside `default`.
+
+### D. Affects (§2.2)
+
+- **D1.** Each `dataset` or `concept` in `affects` resolves in the host.
+- **D2.** `fields` resolve to fields of that dataset; `relationships` resolve to
+  relationships declared under that concept.
+- **D3.** With `operation: delete`, `fields` and `relationships` are omitted.
+- **D4.** Duplicate entries for the same dataset or concept and `operation` are rejected.
+
+### E. Reversibility (§2.3)
+
+- **E1.** `kind` is `compensating` or `irreversible`.
+- **E2.** With `kind: compensating`, `compensating_action` is present and names an action
+  in the same actions document.
+- **E3.** With `kind: irreversible`, `compensating_action` is not set.
+- **E4.** `window`, when present, is a valid ISO-8601 duration.
+
+### G. Targets (§4.1)
+
+- **G1.** A `target` specifies at most one of `mcp`, `http`, `grpc`, and `sql`; if none,
+  it declares at least one vendor-namespaced callable in `nonportable_extensions`.
+- **G2.** Required coordinates are non-empty: `server` and `tool` (`mcp`); `endpoint` and
+  `method` (`http`); `service` and `method` (`grpc`); at least one non-blank statement
+  (`sql`).
+- **G3.** In `parameter_map`, every key names a parameter of the bound action, every
+  value is non-empty, and the resulting wire names are unique.
+- **G4.** A lossy or incompatible mismatch between a parameter's type and the target's
+  schema fails validation when that schema is available.
+- **G5.** Each `sql` statement is a single `INSERT`, `UPDATE`, `DELETE`, `MERGE`, or `CALL`
+  with no embedded `;`, and every `@<param>` names a parameter of the bound action.
+- **G6.** A target stores no credentials or secrets.
+- **G8.** A `security` block contains no credentials or secret values, and `scopes`, when
+  present, is a list of strings.
+
+### H. Constraints (§3)
+
+- **H1.** A constraint's `name` is unique in the actions document, and `description` is
+  present.
+- **H2.** Every entry in `datasets` or `concepts` resolves in the host.
+- **H3.** Every name an `expression` references resolves in the host.
+- **H4.** `external_ref`, when present, has a non-empty `uri`.
+- **H5.** `expression` has the host's form: an Expression Object on a semantic model
+  host, a non-empty string on an ontology host.
+
+---
+
+## Appendix B: Example Fixture (RecordEmployeeExit)
+
+Contributed by Ryuto, updated to the actions document. The positive fixture is §6: the
+ontology-hosted `people.actions.yaml` with `people.binding.hr_saas.yaml`, and the
+model-hosted `people_hr.actions.yaml` with `people_hr.binding.hr_db_prod.yaml`. Both
+resolve against the People example in `examples/`.
+
+### B.1 Expected Results
+
+| Check | Ontology host (§6.1) | Semantic model host (§6.2) |
+|---|---|---|
+| A1 | Pass: only `ontology_ref`, resolving to `people` | Pass: only `semantic_model_ref`, resolving to `people_hr` |
+| A2 | Pass: `hr_saas` only sets `target` | Pass: `hr_db_prod` only sets `target` |
+| A3 | Pass: both bound names are declared, once each | Pass |
+| A4 | Pass: only ontology keys | Pass: only semantic model keys |
+| B1, B2, B3 | Pass: unique names; `EmployeeIsActive` is declared; no `target` in the document | Pass |
+| C1 | Pass: `Employee`, plus built-ins `Date` and `Boolean` | Pass: `EMPLOYEE.EMPLOYEE_ID` exists |
+| C2 | Pass: `Employee` is identified by `nr` alone, played by the value type `EmployeeNumber` | Pass: `Date` and `Boolean` are data types |
+| C3 | n/a | Pass: `employee_id` does not restate `datatype` |
+| C4, C5 | Pass: no shared types; no `required: true` with `default` | Pass |
+| D1, D2 | Pass: `ExitEvent`, `Employee`, and `Employee.status` exist | Pass: `EMPLOYEE_EXIT`, `EMPLOYEE`, and `EMPLOYEE.STATUS` exist |
+| D3, D4 | Pass: the `ExitEvent` delete names no relationships; no duplicates | Pass |
+| E1–E3 | Pass: `ReinstateEmployee` is declared | Pass |
+| E4 | n/a | n/a |
+| G1, G2 | Pass: one `mcp` target each, with `server` and `tool` | Pass: one `sql` target each, one statement each |
+| G3 | Pass: `employee` and `exit_date` are parameters; wire names `id`, `effective_date`, `regrettable` are unique | n/a |
+| G4 | Not exercised (see B.3) | Not exercised (see B.3) |
+| G5 | n/a | Pass: single `CALL` statements; `@employee_id`, `@exit_date`, `@regrettable` are parameters |
+| G6, G8 | Pass: no secrets; no `security` block | Pass |
+| H1–H3 | Pass: `Employee.status` exists | Pass: `EMPLOYEE.STATUS` exists |
+| H4 | n/a | n/a |
+| H5 | Pass: a string | Pass: an Expression Object |
+
+### B.2 Negative Fixtures
+
+Each is a one-line change to the fixture above and fails only the named check.
+
+| # | Change | Fails | Note |
+|---|---|---|---|
+| N1 | In `hr_saas`, `parameter_map` key `emp` instead of `employee` | G3 | Every key must name a parameter of the bound action. |
+| N2 | `compensating_action: ReinstateEmployees`, while `ReinstateEmployee` stays declared | E2 | The bindings still resolve, so only E2 fails. |
+| N3 | `hr_db_prod` also sets `parameters` on `RecordEmployeeExit` | A2 | A binding profile only sets `target`. |
+| N4 | The `hr_db_prod` `CALL` uses `@employee` instead of `@employee_id` | G5 | `@employee` is not a parameter of the model-hosted action. |
+| N5 | `people_hr.actions.yaml` also declares `ontology_ref: { name: people }` | A1 | An actions document has exactly one host. |
+| N6 | The ontology-hosted action uses `dataset: EMPLOYEE_EXIT` in `affects` | A4 | Keys follow the host. |
+
+A validator that fails one of these for a different check has found something worth
+reporting.
+
+### B.3 G4 Variants and a C4 Extra
+
+**G4 fail.** The target schema, available from the Postgres catalog, is:
 
 ```text
-people.record_employee_exit(p_employee_id INTEGER, p_exit_date INTEGER, p_regrettable BOOLEAN)
+people.record_employee_exit(p_employee_id VARCHAR, p_exit_date INTEGER, p_regrettable BOOLEAN)
 ```
 
-Everything else is identical to B.1. The model parameter `exit_date` is declared `Date`,
-but the callable's `p_exit_date` is `INTEGER`, an incompatible type mismatch, so this
-variant **fails G4** and only G4. The mismatch is placed on `exit_date` (a declared
-`Date`) rather than on the projected `employee_id`, so it can be checked without
-assumptions about the type of `Employee.employee_id`.
+`exit_date` is a `Date` and `p_exit_date` is an `INTEGER`, so the model-hosted fixture
+fails G4 and only G4. With `p_exit_date DATE`, it passes.
 
-#### G4 pass companion
-
-Same catalog entry, but with `p_exit_date DATE`:
-
-```text
-people.record_employee_exit(p_employee_id INTEGER, p_exit_date DATE, p_regrettable BOOLEAN)
-```
-
-This variant **passes G4**: every Action parameter's resolved datatype matches the
-callable's argument type.
-
-#### C4 extra: two `Date` parameters sharing a description
-
-Add one parameter to `RecordEmployeeExit` in B.1, otherwise identical:
+**C4 extra.** Add this parameter to the model-hosted `RecordEmployeeExit`:
 
 ```yaml
       - name: notice_date
@@ -1130,7 +854,5 @@ Add one parameter to `RecordEmployeeExit` in B.1, otherwise identical:
         description: Last day of employment.
 ```
 
-`exit_date` carries the same description and the same declared datatype (`Date`), so
-this variant **fails C4** and only C4. (`notice_date` is passed by neither executor; no
-check requires every executor to consume every parameter.) With a distinct description
-(for example "Date the exit was notified.") the same variant **passes C4**.
+`exit_date` has the same `datatype` and description, so the action fails C4 and only C4.
+With a distinct description, such as "Date the exit was notified.", it passes.
