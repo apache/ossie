@@ -50,8 +50,8 @@ Cases `a*` return rows. Cases `e*` raise an error. `e01` to `e19` follow the
 order of the table in Section 8, without `e10`, and `e20` and `e21` test that
 order. `e22` to `e25` use the `stores` data and follow the same order; `e24`
 and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 16). `a22` and `e26` use the
-`retail` data and test a `OneToMany` relationship (Section 4). `a09`, `a23`,
-and `a24` test the column names of the SQL result binding (Section 3.8.1):
+`retail` data and test a `OneToMany` relationship (Section 4). `a09`, `a24`,
+and `a25` test the column names of the SQL result binding (Section 3.8.1):
 default names and aliases, and equal names within a branch and across
 branches.
 
@@ -66,7 +66,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22` to `a24`, `e01` to `e09`, `e11` to `e21`, `e26` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24`, `a25`, `e01` to `e09`, `e11` to `e21`, `e26` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 

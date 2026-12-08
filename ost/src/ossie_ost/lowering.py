@@ -630,7 +630,7 @@ class _Lowerer:
     # Rows 12 to 16.
 
     def _check_paths(self, dimensions, metrics: list[Metric], filter_dataset):
-        """Check rows 13 to 17, and return the home dataset of each branch, and its join tree."""
+        """Check rows 12 to 16, and return the home dataset of each branch, and its join tree."""
         m = self.model
 
         def reaches(metric: Metric, target: OssieDataset) -> bool:

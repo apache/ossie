@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a23
+# Wide table compliance case a24
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -39,7 +39,7 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a23. Columns of one branch can have the same name.
+# a24. Columns of one branch can have the same name.
 # Question: What is the order amount by customer, for the customer of the
 # customers dataset and the customer of the orders dataset?
 # Both dimensions have the name customer_id by default, and the metric has

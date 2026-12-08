@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a24
+# Wide table compliance case a25
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -39,7 +39,7 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a24. Columns of different branches can have the same name.
+# a25. Columns of different branches can have the same name.
 # Question: What are the return amount, the order amount, and the visit
 # count by customer region?
 # The first metric has the name total_returns by default, and the other two
