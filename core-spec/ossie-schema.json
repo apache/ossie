@@ -267,7 +267,7 @@
       "additionalProperties": false
     },
     "Source": {
-      "description": "The table or view that holds a dataset's rows. A string is table shorthand when its parts are joined by '.'; any other string, including a query, stays valid and keeps its meaning. An object is identified by `kind`. Consumers reject a kind they do not support.",
+      "description": "Where a dataset's rows come from. A string is a table reference or a query, with a consumer-specific meaning. An object is identified by `kind`; consumers reject a kind they do not support.",
       "type": ["string", "object"],
       "if": {
         "type": "string"
@@ -295,18 +295,6 @@
         }
       }
     },
-    "IdentifierPartName": {
-      "type": "string",
-      "minLength": 1,
-      "allOf": [
-        {
-          "pattern": "^(?![\\s\\S]*[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029])[\\s\\S]+$"
-        },
-        {
-          "pattern": "\\S"
-        }
-      ]
-    },
     "TableSource": {
       "type": "object",
       "description": "A table or view",
@@ -317,27 +305,11 @@
         "identifier": {
           "type": "array",
           "items": {
-            "oneOf": [
-              {
-                "$ref": "#/$defs/IdentifierPartName"
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "$ref": "#/$defs/IdentifierPartName"
-                  },
-                  "level": {
-                    "$ref": "#/$defs/IdentifierPartName"
-                  }
-                },
-                "required": ["name", "level"],
-                "additionalProperties": false
-              }
-            ]
+            "type": "string",
+            "minLength": 1
           },
           "minItems": 1,
-          "description": "Ordered, exact stored name parts, outermost first. A plain string is a name with no implied level. An object states a known name and level. There is no arity limit."
+          "description": "Name parts, outermost first; the last part names the table or view. Each part is one name as stored."
         }
       },
       "required": ["kind", "identifier"],
