@@ -19,7 +19,7 @@
 version: 0.3.0.dev0
 name: Dataset sources
 datasets:
-# A string in shorthand form names a table: its parts are split on ".".
+# A string source, as in earlier versions. Its meaning is consumer-specific.
 - name: customers
   source: crm.public.customers
   primary_key: [customer_id]
@@ -28,23 +28,17 @@ datasets:
     expression:
       sql: customer_id
 
-# The list form names any table, including one whose own name contains a dot,
-# as Apache Polaris allows. The connection that reaches it is each consumer's;
-# a producer that needs its own keeps it in nonportable_extensions, never secrets.
+# A table named by its parts, outermost first. A part may contain a dot.
 - name: eu_customers
   source:
     kind: table
     identifier: [prod, sales, eu.customers]
-  nonportable_extensions:
-  - vendor_name: BI_TOOL
-    data: {connection: warehouse_prod}
   fields:
   - name: customer_id
     expression:
       sql: customer_id
 
-# One known part: each consumer may bind the leading database and schema from
-# its own context, so the same model runs in every environment.
+# A single part: each consumer supplies any leading context it needs.
 - name: refunds
   source:
     kind: table
@@ -53,17 +47,3 @@ datasets:
   - name: refund_id
     expression:
       sql: refund_id
-
-# Producers may label parts they know. Quote a name that YAML would otherwise
-# read as a number. Plain parts have no implied level.
-- name: orders_2024
-  source:
-    kind: table
-    identifier:
-    - {name: sales, level: catalog}
-    - {name: public, level: schema}
-    - {name: orders, level: table}
-  fields:
-  - name: order_id
-    expression:
-      sql: order_id
