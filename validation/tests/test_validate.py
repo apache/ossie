@@ -1721,6 +1721,11 @@ def test_rejects_a_sql_statement_in_ossie_sql_2026() -> None:
         ("EXPORT DATA OPTIONS(uri='gs://b/p') AS SELECT 1", "BIGQUERY", "EXPORT"),
         ("BEGIN TRANSACTION", "BIGQUERY", "TRANSACTION"),
         ("BEGIN TRANSACTION;", "BIGQUERY", "TRANSACTION"),
+        ("INSTALL httpfs", "DUCKDB", "INSTALL"),
+        ("FORCE INSTALL httpfs", "DUCKDB", "INSTALL"),
+        ("ATTACH 'https://example.com/x.db' AS y", "DUCKDB", "ATTACH"),
+        ("DETACH y", "DUCKDB", "DETACH"),
+        ("SUMMARIZE orders", "DUCKDB", "SUMMARIZE"),
     ],
     ids=[
         "snowflake-show",
@@ -1738,6 +1743,11 @@ def test_rejects_a_sql_statement_in_ossie_sql_2026() -> None:
         "bigquery-export",
         "bigquery-begin-transaction",
         "bigquery-begin-transaction-semicolon",
+        "duckdb-install",
+        "duckdb-force-install",
+        "duckdb-attach",
+        "duckdb-detach",
+        "duckdb-summarize",
     ],
 )
 def test_rejects_a_dialect_sql_statement_used_as_an_expression(expression: str, dialect: str, kind: str) -> None:
@@ -1808,6 +1818,14 @@ def test_still_accepts_queries_and_value_expressions(expression: str) -> None:
     cannot parse (drop * 2) are retried with the first token quoted.
     """
     assert _VALIDATE.validate_sql_expression(expression, "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["attach", "detach", "attach IS NULL", "orders.attach"])
+def test_a_column_named_after_a_duckdb_statement_is_still_an_expression(expression: str) -> None:
+    # ATTACH and DETACH are statements under DUCKDB, but a column may carry
+    # either name, alone or inside a larger expression.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")

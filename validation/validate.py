@@ -303,6 +303,9 @@ _SQL_STATEMENT_CLASS_NAMES = (
     "Get",
     "ListStage",
     "Detach",
+    "Attach",
+    "Install",
+    "Summarize",
 )
 _SQL_STATEMENT_TYPES: tuple[type, ...] = (
     tuple(cls for name in _SQL_STATEMENT_CLASS_NAMES if (cls := getattr(exp, name, None)) is not None)
