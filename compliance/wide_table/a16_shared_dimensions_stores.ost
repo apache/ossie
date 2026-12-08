@@ -42,7 +42,9 @@ modelFile("stores_model", "stores/stores_model.ossie.yaml");
 # Question: What are the sales and return amounts by item brand and year?
 # store_sales and store_returns each form a branch to item and date_dim. Keys
 # are the brand and year pairs from either branch. Acme in 2024 has sales and
-# no returns, so total_returns is NULL. Appendix B.3 shared dimensions.
+# no returns, so total_returns is NULL. SR3's item I9 has no match, so its
+# return forms a NULL brand key in 2024 that has no sales (Section 6, S1).
+# Appendix B.3 shared dimensions.
 # Spec: 4, 5.4, 5.5, B.3
 # ----------------------------------------------------------------------------
 executeLower("stores_model", {
@@ -103,6 +105,7 @@ LEFT JOIN b_store_returns
 +-------+------+-------------+---------------+
 | brand | year | total_sales | total_returns |
 +-------+------+-------------+---------------+
+|       | 2024 |             |            20 |
 | Acme  | 2023 |         125 |            10 |
 | Acme  | 2024 |         200 |               |
 | Beta  | 2024 |          90 |             5 |

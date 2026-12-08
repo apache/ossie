@@ -54,7 +54,7 @@ The Ossie core specification (current version: **0.3.0.dev0**, latest released: 
 | **Semantic Model** | The top-level container representing a complete semantic model, including datasets, relationships, and metrics. |
 | **Datasets** | Logical datasets representing business entities (fact and dimension tables), with fields, primary keys, and unique keys. |
 | **Fields** | Row-level attributes for grouping, filtering, and metric expressions. Fields support multiple SQL dialects for cross-platform compatibility. |
-| **Relationships** | Foreign key connections between datasets, supporting both simple and composite keys. |
+| **Relationships** | Equality conditions between the fields of two datasets, supporting both simple and composite keys, with an optional cardinality. |
 | **Metrics** | Quantitative measures (sums, averages, ratios, etc.). A model-scoped metric's expression may combine fields from several datasets; a dataset-scoped metric is defined on one dataset's relation: it aggregates the dataset's rows, or derives from measures of the dataset's `source`. |
 | **Non-portable Extensions** | Vendor-specific metadata in `nonportable_extensions`. Core semantics do not depend on it. Behavior defined only there is not portable Ossie behavior. |
 | **AI Context** | Optional annotations at every level (model, dataset, field, relationship, metric) to help AI tools understand business meaning — including instructions, synonyms, and example queries. |
@@ -73,7 +73,7 @@ Use this map to find the document for the layer you are reading or implementing:
 | Portable expressions | [Expression language](../core-spec/expression_language.md), [grammar](../core-spec/grammar/) |
 | Query interfaces | [Relational semantics](../core-spec/relational_semantics.md), [wide-table semantics](../core-spec/wide_table_semantics.md) |
 | Machine-readable schemas | [JSON Schema](../core-spec/ossie-schema.json), [YAML reference](../core-spec/spec.yaml) |
-| Ontology | [Ontology specification](../ontology/ontology.md), [mapping schema](../ontology/mapping.json) |
+| Ontology | [Ontology specification](../ontology/ontology.md), [ontology schema](../ontology/ontology.json), [mapping schema](../ontology/mapping.json) |
 | Extensions | [Overview](../extensions/README.md), [dialects](../extensions/dialects.md), [vendors](../extensions/vendors.md), [non-portable extensions](../extensions/nonportable_extensions.md) |
 | Compliance | [Overview](../compliance/README.md), [expression cases](../compliance/expressions/), [portability ladder](../compliance/portability/), [query cases](../compliance/query/), [wide-table cases](../compliance/wide_table/) |
 | Examples | [Examples guide](../examples/README.md), [minimal model](../examples/minimal.yaml), [TPC-DS model](../examples/tpcds_semantic_model.yaml), [BI SQL shapes](../bi-sql-examples/README.md) |
@@ -202,7 +202,7 @@ A key architectural feature of Ossie is its multi-dialect expression system. An 
 ```yaml
 expression:
   sql: LOWER(email)                 # primary, portable OSSIE_SQL_2026 form
-  dialects:
+  nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: LOWER(email)::VARCHAR
     - dialect: DATABRICKS
@@ -325,7 +325,7 @@ A practical guide for organizations looking to adopt Ossie.
 | **Field** | A row-level attribute within a dataset, used for grouping, filtering, or as part of metric expressions. Fields can be simple column references or computed expressions. A field's logical data type is declared by the optional top-level `datatype` field (one of `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, or `Opaque`). |
 | **Dimension** | A categorical attribute used to slice and filter data (e.g., region, product category, date). In Ossie, dimensions are represented as fields with optional metadata such as `is_time`. |
 | **Metric** | A quantitative measure computed by aggregating fields (e.g., total revenue, average order value). A dataset-scoped metric is defined on an individual dataset's relation, for a measure that semantically belongs to the dataset: it aggregates the dataset's rows, or derives from measures of the dataset's `source`; a model-scoped metric is defined at the model root and may span datasets. |
-| **Relationship** | A foreign key connection between two datasets, defining how they can be joined. Relationships are always many-to-one (from the referencing dataset to the referenced dataset). |
+| **Relationship** | Equality conditions between the fields of two datasets, defining how they can be joined. Its optional `cardinality` is `ManyToOne` (the default), `OneToMany`, or `OneToOne`. |
 | **Dialect** | A SQL or expression language variant an expression is written in (e.g., `ANSI_SQL`). A free-form string; `OSSIE_SQL_2026` is the only dialect Ossie defines, and all others are opaque. |
 | **Non-portable Extension** | Vendor-specific metadata on a model, dataset, field, relationship, or metric, stored as `nonportable_extensions`. The core specification does not interpret it, and portable behavior does not depend on it. |
 | **AI Context** | Optional annotations on any Ossie construct (model, dataset, field, relationship, metric) that provide additional context for AI tools — including natural language instructions, synonyms, and example queries. |

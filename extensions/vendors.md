@@ -48,22 +48,28 @@ Quoted and unquoted values under `data` are shown in
 
 `validation/validate.py` does not interpret `data` unless a vendor is named. With
 `--vendor THOUGHTSPOT` it hands the `data` object of every `THOUGHTSPOT` entry in
-a semantic model or a mapping document to the validator the vendor's own package
-registers under the entry point group `ossie.vendor_validators`, with the token
-from the table below as the entry point name. The validator is a callable
+a semantic model, in a mapping document, or in a semantic model embedded under
+the `ontology_mappings` of an ontology document to the validator the vendor's own
+package registers under the entry point group `ossie.vendor_validators`, with the
+token from the table below as the entry point name. The validator is a callable
 `check(payload, site)`: `payload` is a copy of the `data` object, and `site` has
 `kind` (one of `model`, `dataset`, `field`, `metric`, `relationship`, `mapping`),
-`name` (for `model` and `mapping`, the name of the document), and `dataset` (the
-owning dataset of a field or a dataset-scoped metric, otherwise `None`). Read
-these by attribute.
+`name` (for `model` and `mapping`, the name of the semantic model or the mapping
+document), and `dataset` (the owning dataset of a field or a dataset-scoped
+metric, otherwise `None`). Read these by attribute.
+
+A site does not identify one entry. It does not say which `ontology_mappings`
+item an embedded semantic model comes from, so entries in two embedded models can
+have equal sites, and so do two entries of one vendor on the same object.
 
 `site.node` is a copy of the object the entry sits on: the field, the metric,
-the dataset, the relationship, or, for `model` and `mapping`, the whole
-document. The copy carries no `nonportable_extensions` where the schema places
-them, on the object or on the datasets, fields, metrics and relationships nested
-in it, so the entries of other vendors and the validator's own other entries are
-not in it. Unlike `payload`, it can hold values JSON does not have, such as a
-date under `ai_context`.
+the dataset, the relationship, or, for `model` and `mapping`, the whole semantic
+model or mapping document. For an embedded semantic model it is that model, not
+the ontology document. The copy carries no `nonportable_extensions` where the
+schema places them, on the object or on the datasets, fields, metrics and
+relationships nested in it, so the entries of other vendors and the validator's
+own other entries are not in it. Unlike `payload`, it can hold values JSON does
+not have, such as a date under `ai_context`.
 
 The validator returns the findings to report, a single finding, or `None` for
 none. Returned on its own, `""` or `{}` is none as well. A finding is a message
@@ -81,9 +87,12 @@ def check(payload, site):
 The script prefixes an error with the vendor and the site (`[Vendor THOUGHTSPOT]
 Field 'orders.amount' in model 'sales': ...`). A warning is printed as `[Vendor
 THOUGHTSPOT] Warning: Field 'orders.amount' in model 'sales': ...` and does not
-fail the file. A dict with another key, another `severity`, or no `message`
-string is reported as an error that names the problem. So is a message that is
-empty or only whitespace, and a finding that is neither a string nor a dict.
+fail the file. For an embedded semantic model the site is preceded by its place
+in the ontology document (`[Vendor THOUGHTSPOT] ontology_mappings -> 0 ->
+semantic_model: Field 'orders.amount' in model 'sales': ...`). A dict with
+another key, another `severity`, or no `message` string is reported as an error
+that names the problem. So is a message that is empty or only whitespace, and a
+finding that is neither a string nor a dict.
 
 A list or a tuple is always read as several findings, so a returned `("stale",
 "warning")` is two messages. Each item is a finding, so `""` or `{}` among
@@ -109,8 +118,11 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | Vendor | Description |
 |--------|-------------|
 | `ATACCAMA` | Ataccama-specific attributes |
+| `CARTO` | CARTO-specific attributes |
 | `DATABRICKS` | Databricks-specific attributes |
 | `DBT` | dbt-specific attributes |
+| `DRIZZLE_CUBE` | drizzle-cube-specific attributes |
+| `ELASTICORE` | ElastiCORE-specific attributes |
 | `GASP` | GASP Standard-specific attributes (SaaS metrics) |
 | `GOODDATA` | GoodData-specific attributes |
 | `HEX` | Hex-specific attributes |
@@ -118,6 +130,7 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | `OMNI` | Omni-specific attributes |
 | `POWER_BI` | Microsoft Power BI-specific attributes |
 | `PRECISELY` | Precisely-specific attributes |
+| `RILL` | Rill-specific attributes (formats, time series and grain settings, measure and dimension options, rollups; versioned by a `_v` key in `data`) |
 | `SALESFORCE` | Salesforce/Tableau-specific attributes |
 | `SEMANTIDO` | Semantido-specific attributes |
 | `SIGMA` | Sigma Computing-specific attributes |

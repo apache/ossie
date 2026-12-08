@@ -64,7 +64,7 @@ GROUP BY
 | year | total_returns |
 +------+---------------+
 | 2023 |            10 |
-| 2024 |             5 |
+| 2024 |            25 |
 +------+---------------+
 
 # End a21_single_path_on_ambiguous_model.ost
