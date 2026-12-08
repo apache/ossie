@@ -35,6 +35,7 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | `CLICKHOUSE` | ClickHouse SQL |
 | `DATABRICKS` | Databricks SQL |
 | `DAX` | Data Analysis Expressions (Power BI / Analysis Services) |
+| `DUCKDB` | DuckDB SQL, also used for MotherDuck |
 | `HOLISTICS_AQL` | Holistics AQL (Analytical Query Language) |
 | `MAQL` | GoodData MAQL (Multi-Dimensional Analytical Query Language) |
 | `MDX` | Multi-Dimensional Expressions |

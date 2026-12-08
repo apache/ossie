@@ -1201,6 +1201,14 @@ def test_window_function_without_over_is_left_to_other_dialects() -> None:
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
 
 
+_METRIC_CALL_ERROR = (
+    "METRIC is reserved for metric definition and cannot be called. A metrics entry already "
+    "marks its expression as a measure: in a metric, remove the METRIC wrapper, as in "
+    "SUM(amount) rather than METRIC(SUM(amount)); in a field, define the aggregation as a "
+    "metric instead"
+)
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
@@ -1232,11 +1240,7 @@ def test_window_function_without_over_is_left_to_other_dialects() -> None:
 def test_rejects_a_portable_metric_call(expression: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
-    assert error == (
-        "[SQL] ctx: METRIC is reserved for metric definition and cannot be called. "
-        "A metrics entry already marks its expression as a measure, so a metric is "
-        "written as SUM(amount), not METRIC(SUM(amount))"
-    )
+    assert error == f"[SQL] ctx: {_METRIC_CALL_ERROR}"
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1282,9 +1286,22 @@ def test_validate_sql_rejects_a_metric_call_and_keeps_the_name_free() -> None:
     }
 
     assert _VALIDATE.validate_sql(_document([dataset], [])) == [
-        "[SQL] Metric 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): METRIC is reserved for metric "
-        "definition and cannot be called. A metrics entry already marks its expression as a measure, "
-        "so a metric is written as SUM(amount), not METRIC(SUM(amount))"
+        f"[SQL] Metric 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): {_METRIC_CALL_ERROR}"
+    ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_validate_semantic_model_rejects_a_metric_call_in_a_field() -> None:
+    # The error is the only one reported for the field. Its advice must not be
+    # to drop the wrapper alone: SUM(amount) in a field is the field-aggregate
+    # error, so the message also points a field at a metric.
+    dataset = {
+        **_ORDERS,
+        "fields": [*_ORDERS["fields"], {"name": "wrapped", "expression": {"sql": "METRIC(SUM(amount))"}}],
+    }
+
+    assert _VALIDATE.validate_semantic_model(_document([dataset], [])) == [
+        f"[SQL] Field 'orders.wrapped' in model 'm' (OSSIE_SQL_2026): {_METRIC_CALL_ERROR}"
     ]
 
 
@@ -1711,6 +1728,11 @@ def test_rejects_a_sql_statement_in_ossie_sql_2026() -> None:
         ("EXPORT DATA OPTIONS(uri='gs://b/p') AS SELECT 1", "BIGQUERY", "EXPORT"),
         ("BEGIN TRANSACTION", "BIGQUERY", "TRANSACTION"),
         ("BEGIN TRANSACTION;", "BIGQUERY", "TRANSACTION"),
+        ("INSTALL httpfs", "DUCKDB", "INSTALL"),
+        ("FORCE INSTALL httpfs", "DUCKDB", "INSTALL"),
+        ("ATTACH 'https://example.com/x.db' AS y", "DUCKDB", "ATTACH"),
+        ("DETACH y", "DUCKDB", "DETACH"),
+        ("SUMMARIZE orders", "DUCKDB", "SUMMARIZE"),
     ],
     ids=[
         "snowflake-show",
@@ -1728,6 +1750,11 @@ def test_rejects_a_sql_statement_in_ossie_sql_2026() -> None:
         "bigquery-export",
         "bigquery-begin-transaction",
         "bigquery-begin-transaction-semicolon",
+        "duckdb-install",
+        "duckdb-force-install",
+        "duckdb-attach",
+        "duckdb-detach",
+        "duckdb-summarize",
     ],
 )
 def test_rejects_a_dialect_sql_statement_used_as_an_expression(expression: str, dialect: str, kind: str) -> None:
@@ -1798,6 +1825,14 @@ def test_still_accepts_queries_and_value_expressions(expression: str) -> None:
     cannot parse (drop * 2) are retried with the first token quoted.
     """
     assert _VALIDATE.validate_sql_expression(expression, "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["attach", "detach", "attach IS NULL", "orders.attach"])
+def test_a_column_named_after_a_duckdb_statement_is_still_an_expression(expression: str) -> None:
+    # ATTACH and DETACH are statements under DUCKDB, but a column may carry
+    # either name, alone or inside a larger expression.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -2777,6 +2812,116 @@ def test_long_value_type_chain_reaches_built_in() -> None:
     assert validate_ontology(_ontology(components)) == []
 
 
+def _value_type(name: str, **fields) -> dict:
+    return {"concept": name, "type": "ValueType", **fields}
+
+
+def test_unknown_supertype_is_not_also_reported_as_a_missing_built_in() -> None:
+    components = [
+        _value_type("Money", extends=["Decmal"]),
+        _value_type("Salary", extends=["Money"]),
+        _value_type("Bonus", extends=["Money"]),
+    ]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert errors == ["[Reference] Concept 'Money' extends unknown concept 'Decmal'"]
+
+
+@pytest.mark.parametrize("top_fields", [{}, {"extends": ["Any"]}])
+def test_missing_built_in_is_reported_once_at_the_top_of_a_value_type_hierarchy(top_fields: dict) -> None:
+    components = [
+        _value_type("Salary", extends=["Money"]),
+        _value_type("Bonus", extends=["Salary"]),
+        _value_type("Money", **top_fields),
+    ]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert [e for e in errors if "built-in value type" in e] == [
+        "[Reference] Value type 'Money' does not extend a built-in value type"
+    ]
+
+
+def test_value_types_below_a_rootless_cycle_are_not_reported() -> None:
+    components = [
+        _value_type("A", extends=["B"]),
+        _value_type("B", extends=["A"]),
+        _value_type("C", extends=["A"]),
+        _value_type("D", extends=["C"]),
+    ]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert errors == [
+        "[Reference] Value type 'A' does not extend a built-in value type",
+        "[Reference] Value type 'B' does not extend a built-in value type",
+        "[Reference] Concept 'A' extends itself: A -> B -> A",
+    ]
+
+
+def test_value_type_cycle_that_reaches_a_built_in_is_only_a_cycle() -> None:
+    components = [_value_type("A", extends=["B", "Decimal"]), _value_type("B", extends=["A"])]
+
+    errors = validate_ontology(_ontology(components))
+
+    assert errors == ["[Reference] Concept 'A' extends itself: A -> B -> A"]
+
+
+def test_duplicate_value_type_reports_a_missing_built_in_once() -> None:
+    errors = validate_ontology(_ontology([_value_type("Floating"), _value_type("Floating")]))
+
+    assert errors == [
+        "[Unique] Duplicate concept 'Floating' in ontology 'o'",
+        "[Reference] Value type 'Floating' does not extend a built-in value type",
+    ]
+
+
+def test_value_type_does_not_reach_a_built_in_through_an_entity_type() -> None:
+    errors = validate_ontology(_ontology([_concept("E", extends=["String"]), _value_type("V", extends=["E"])]))
+
+    assert errors == [
+        "[Reference] Entity type 'E' cannot extend value type 'String'",
+        "[Reference] Value type 'V' cannot extend entity type 'E'",
+        "[Reference] Value type 'V' does not extend a built-in value type",
+    ]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_concept_declared_with_two_types_is_only_a_duplicate(swap: bool) -> None:
+    parties = [_value_type("Party"), _concept("Party")]
+    if swap:
+        parties.reverse()
+    subtypes = [_concept("Person", extends=["Party"]), _value_type("Code", extends=["Party"])]
+
+    assert validate_ontology(_ontology(parties + subtypes)) == ["[Unique] Duplicate concept 'Party' in ontology 'o'"]
+
+
+@pytest.mark.parametrize(
+    ("component", "error"),
+    [
+        (_concept("String"), "[Reference] Built-in concept 'String' is ValueType, not EntityType"),
+        (_value_type("Any"), "[Reference] Built-in concept 'Any' is EntityType, not ValueType"),
+    ],
+)
+def test_built_in_concept_cannot_be_declared_with_another_type(component: dict, error: str) -> None:
+    assert validate_ontology(_ontology([component])) == [error]
+
+
+@pytest.mark.parametrize("component", [_concept("Any"), _value_type("String")])
+def test_built_in_concept_may_be_declared_with_its_own_type(component: dict) -> None:
+    assert validate_ontology(_ontology([component])) == []
+
+
+def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
+    components = [_value_type(f"VT{i}", extends=[f"VT{i + 1}"]) for i in range(_LONG_CHAIN)]
+    components.append(_value_type(f"VT{_LONG_CHAIN}"))
+
+    assert validate_ontology(_ontology(components)) == [
+        f"[Reference] Value type 'VT{_LONG_CHAIN}' does not extend a built-in value type"
+    ]
+
+
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
     party = _concept("Party", relationships=[_ontology_relationship("nr", "Integer")])
     person = _concept("Person", extends=["Party"], identify_by=["nr"])
@@ -2923,11 +3068,99 @@ def test_ontology_cli_rejects_invalid_prefix_iri(run_validator, offline) -> None
 def test_ontology_checks_tolerate_malformed_shapes() -> None:
     # Schema validation owns shape errors; the semantic pass must not crash on them.
     document = _ontology(
-        ["not a component", _concept("Order", extends="Any", identify_by="nr", relationships=[None, {}])],
+        [
+            "not a component",
+            _concept(
+                "Order",
+                extends="Any",
+                identify_by="nr",
+                relationships=[None, {}, {"name": "bad_roles", "roles": "String", "multiplicity": "OneToOne"}],
+            ),
+        ],
         prefixes="foaf",
     )
 
     assert validate_ontology(document) == []
+
+
+@pytest.mark.parametrize(
+    ("roles", "multiplicity"),
+    [
+        (None, None),
+        ([], None),
+        ([{"concept": "String"}], None),
+        ([{"concept": "String"}], "ManyToOne"),
+        ([{"concept": "String"}], "OneToOne"),
+        ([{"concept": "String"}, {"concept": "Date"}], None),
+        ([{"concept": "String"}, {"concept": "Date"}], "ManyToOne"),
+    ],
+)
+def test_ontology_relationship_multiplicity_accepts_matching_arity(roles: list[dict] | None, multiplicity: str | None) -> None:
+    relationship: dict = {"name": "rel", "verbalizes": ["{Order} rel"]}
+    if roles is not None:
+        relationship["roles"] = roles
+    if multiplicity is not None:
+        relationship["multiplicity"] = multiplicity
+
+    assert validate_ontology(_ontology([_concept("Order", relationships=[relationship])])) == []
+
+
+@pytest.mark.parametrize(
+    ("roles", "multiplicity", "expected"),
+    [
+        (
+            None,
+            "ManyToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' requires at least 2 roles",
+        ),
+        (
+            [],
+            "ManyToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' requires at least 2 roles",
+        ),
+        (
+            None,
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+        (
+            [],
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+        (
+            [{"concept": "String"}, {"concept": "Date"}],
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 3; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+    ],
+)
+def test_ontology_relationship_multiplicity_rejects_mismatched_arity(
+    roles: list[dict] | None, multiplicity: str, expected: str
+) -> None:
+    relationship: dict = {"name": "rel", "multiplicity": multiplicity, "verbalizes": ["{Order} rel"]}
+    if roles is not None:
+        relationship["roles"] = roles
+
+    assert validate_ontology(_ontology([_concept("Order", relationships=[relationship])])) == [expected]
+
+
+def test_ontology_cli_rejects_one_to_one_on_non_binary_relationship(run_validator, offline) -> None:
+    relationship = {
+        "name": "purchased_on",
+        "roles": [{"concept": "String"}, {"concept": "Date"}],
+        "multiplicity": "OneToOne",
+        "verbalizes": ["{Order} purchased {String} on {Date}"],
+    }
+    document = _ontology([_concept("Order", relationships=[relationship])])
+
+    exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert (
+        "[Arity] Relationship 'Order.purchased_on' has arity 3; multiplicity 'OneToOne' is only valid for binary relationships"
+    ) in output
+    assert "Validation FAILED with 1 error(s)" in output
 
 
 def test_ontology_cli_reports_dangling_references(run_validator, offline) -> None:
@@ -3810,10 +4043,56 @@ def test_the_field_scope_error_names_the_field_and_its_qualifiers_once() -> None
 
     assert _VALIDATE.validate_field_scoping(doc) == [
         "[Scope] Field 'orders.flag' in model 'm' (OSSIE_SQL_2026) uses qualified reference(s) "
-        "'a', 'b'. A field expression references a column of its own dataset's source by "
-        "single-part (unqualified) name; this version does not support a field expression that "
-        "refers to another field, in the same or another dataset."
+        "'a', 'b'. A field expression refers only to columns of its own dataset's source, by "
+        "unqualified name, and this version does not support one that refers to a field "
+        "(spec.md, Name Resolution)."
     ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "dialect", "kept", "dropped"),
+    [
+        pytest.param("A.x + a.y", "OSSIE_SQL_2026", "'A'", "'a'", id="portable-regular-identifiers"),
+        pytest.param("Customers.id || CUSTOMERS.name", "SNOWFLAKE", "'Customers'", "'CUSTOMERS'", id="case-insensitive-dialect"),
+    ],
+)
+def test_the_field_scope_message_names_one_qualifier_once_whatever_its_spelling(
+    sql: str, dialect: str, kept: str, dropped: str
+) -> None:
+    # The qualifiers compare equal in the dialect, so the message names one,
+    # in the spelling met first, rather than listing each spelling.
+    errors = _VALIDATE.validate_field_scoping(_orders_field(sql, dialect))
+
+    assert len(errors) == 1
+    assert kept in errors[0] and dropped not in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_message_keeps_two_qualifiers_the_portable_dialect_tells_apart() -> None:
+    # In OSSIE_SQL_2026 a quoted identifier is compared as written and a
+    # regular one upper-cased, so "a" and a are two names.
+    errors = _VALIDATE.validate_field_scoping(_orders_field('"a".x + a.y'))
+
+    assert len(errors) == 1
+    assert """reference(s) '"a"', 'a'.""" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_message_shows_a_quoted_qualifier_in_its_dialect() -> None:
+    errors = _VALIDATE.validate_field_scoping(_orders_field("`customers`.id", "BIGQUERY"))
+
+    assert len(errors) == 1
+    assert "reference(s) '`customers`' name a declared dataset" in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_field_scope_message_does_not_claim_a_field_the_qualifier_does_not_name() -> None:
+    # `ghost` names neither a dataset nor a field.
+    errors = _VALIDATE.validate_field_scoping(_orders_field("ghost.col"))
+
+    assert len(errors) == 1
+    assert "another field" not in errors[0]
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -3846,6 +4125,7 @@ def test_the_field_scope_check_reads_every_dialect(dialect: str) -> None:
 
     assert len(errors) == 1
     assert f"({dialect})" in errors[0] and "'customers'" in errors[0]
+    assert isinstance(errors[0], _VALIDATE.ValidationWarning)
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -3870,12 +4150,31 @@ def test_a_vendor_dialect_qualifier_that_names_no_dataset_is_left_alone(sql: str
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize("sql", ["orders.amount", "ORDERS.amount", "customers.id"])
-def test_a_vendor_dialect_qualifier_that_names_a_dataset_is_reported(sql: str) -> None:
+def test_a_vendor_dialect_qualifier_that_names_a_dataset_is_a_warning(sql: str) -> None:
     # _declared_key reads the YAML name as _sql_ident reads the parsed one, so
-    # a case-insensitive dialect still matches ORDERS against orders.
+    # a case-insensitive dialect still matches ORDERS against orders. A warning,
+    # not an error: in an opaque dialect a struct column can share the name.
     errors = _VALIDATE.validate_field_scoping(_orders_field(sql, "BIGQUERY"))
 
-    assert len(errors) == 1 and errors[0].startswith("[Scope]")
+    assert len(errors) == 1 and errors[0].startswith("[Scope] Warning:")
+    assert isinstance(errors[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_struct_column_named_like_a_dataset_does_not_fail_the_document() -> None:
+    # `customers` here is a STRUCT column of orders' source; the parse cannot
+    # tell it from the dataset of that name, so it is only a warning.
+    doc = _orders_with(
+        fields=[
+            {"name": "amount", "expression": _ds_expr("amount")},
+            {"name": "customer_name", "expression": _ds_expr("customers.name", "BIGQUERY")},
+        ]
+    )
+
+    scope = [error for error in _VALIDATE.validate_semantic_model(doc) if error.startswith("[Scope]")]
+
+    assert len(scope) == 1
+    assert all(isinstance(error, _VALIDATE.ValidationWarning) for error in scope)
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -4267,6 +4566,12 @@ def test_metric_dialect_drift_is_reported(core_schema, offline, left, right, fra
         ("DATABRICKS", "NOW()", "NOW"),
         ("ANSI_SQL", "RANDOM()", "RANDOM"),
         ("ANSI_SQL", "pg_read_file('/etc/passwd')", "pg_read_file"),
+        ("DUCKDB", "SUM(amount) * epoch(get_current_timestamp())", "NOW"),
+        ("DUCKDB", "transaction_timestamp()", "NOW"),
+        ("DUCKDB", "COUNT(gen_random_uuid())", "UUID"),
+        ("DUCKDB", "COUNT(uuidv7())", "UUID"),
+        ("DUCKDB", "SUM(amount) + (SELECT len(content) FROM read_text('/etc/passwd'))", "read_text"),
+        ("DUCKDB", "SUM(length(read_blob('/etc/passwd')))", "read_blob"),
     ],
 )
 def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, monkeypatch, dialect, expression, call):
@@ -4687,6 +4992,8 @@ def test_warns_on_a_bare_dataset_scoped_metric_reference() -> None:
         ),
         ("AGG(orders.order_revenue) OVER w", "has an OVER clause; AGG does not take one"),
         ("AGG(orders.order_revenue) IGNORE NULLS", "has an IGNORE NULLS clause; AGG does not take one"),
+        # sqlglot parses a null treatment inside the parentheses as one after them.
+        ("AGG(orders.order_revenue IGNORE NULLS)", "has an IGNORE NULLS clause; AGG does not take one"),
         ("AGG(orders.order_revenue) RESPECT NULLS", "has a RESPECT NULLS clause; AGG does not take one"),
         (
             "AGG(orders.order_revenue) WITHIN GROUP (ORDER BY orders.customer_id)",
@@ -4828,6 +5135,10 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
             "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one",
         ),
         (
+            "AGG(source.revenue IGNORE NULLS)",
+            "AGG(source.revenue) has an IGNORE NULLS clause; AGG does not take one",
+        ),
+        (
             "AGG(source.revenue) RESPECT NULLS",
             "AGG(source.revenue) has a RESPECT NULLS clause; AGG does not take one",
         ),
@@ -4868,11 +5179,16 @@ def test_rejects_an_invalid_dataset_scoped_agg_call(expression: str, expected: s
         ("(AGG(source.revenue)) IGNORE NULLS", "an IGNORE NULLS clause"),
         ("(AGG(source.revenue)) WITHIN GROUP (ORDER BY order_id)", "a WITHIN GROUP (ORDER BY ...) clause"),
         ("(AGG(source.revenue))", None),
+        # sqlglot attaches a null treatment among a call's arguments to the call.
+        ("AGG(source.revenue IGNORE NULLS)", "an IGNORE NULLS clause"),
         # Not the modified call: the AGG is in the window's PARTITION BY list,
         # which parentheses around it do not change.
         ("SUM(total_usd) OVER (PARTITION BY AGG(source.revenue))", None),
         ("SUM(total_usd) OVER (PARTITION BY (AGG(source.revenue)))", None),
-        # Not a modifier of the AGG call: the AGG is in the FILTER predicate.
+        # Not the modified call: the AGG is in the FILTER predicate. This only
+        # says the call has no modifier of its own; whether an AGG may stand
+        # in a FILTER predicate is a placement question that no check answers
+        # yet, so validate_document reports nothing for this expression.
         ("COUNT(order_id) FILTER (WHERE AGG(source.revenue) > 0)", None),
     ],
 )
@@ -4922,14 +5238,32 @@ def test_an_ordinary_aggregate_in_a_metric_may_still_be_windowed() -> None:
     assert _source_measure_findings(document) == []
 
 
-def test_agg_modifier_checks_skip_other_dialects() -> None:
+def test_agg_modifier_checks_skip_other_dialects_in_a_dataset_scoped_metric() -> None:
     # AGG is defined for OSSIE_SQL_2026 only, so in another dialect a modified
     # AGG call is an ordinary windowed function call.
     document = _renamed_model()
     document["datasets"][0]["metrics"] = [_metric("revenue_total", "AGG(total_usd) OVER ()", "SNOWFLAKE")]
 
     assert _source_measure_findings(document) == []
-    assert _VALIDATE.validate_agg_placement(document) == []
+
+
+def test_agg_modifier_checks_skip_other_dialects_in_a_model_scoped_metric() -> None:
+    # In another dialect, AGG(orders.order_revenue) is an ordinary call whose
+    # argument is read as a column, so it gets the usual warning about an
+    # undeclared field. A modifier on the call adds nothing to that.
+    windowed = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.order_revenue) OVER ()", "SNOWFLAKE"))
+    bare = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.order_revenue)", "SNOWFLAKE"))
+
+    assert windowed == bare
+    assert windowed
+    assert all(isinstance(finding, _VALIDATE.ValidationWarning) for finding in windowed)
+
+
+def test_the_agg_argument_is_reported_before_its_modifier_in_a_model_scoped_metric() -> None:
+    errors = _field_reference_findings(_model_metric_over_order_revenue("AGG(orders.missing) OVER ()"))
+
+    assert len(errors) == 1, errors
+    assert "AGG(orders.missing): 'missing' is not a dataset-scoped metric of dataset 'orders'" in errors[0]
 
 
 def test_a_modified_agg_call_in_a_model_scoped_metric_is_reported_once() -> None:
@@ -5755,8 +6089,8 @@ def test_metric_check_skips_an_ossie_sql_2026_dialect_entry() -> None:
 def test_reference_checks_skip_a_dialect_this_validator_does_not_parse() -> None:
     # A dialect outside SQLGLOT_DIALECTS is carried, not read: validate_sql warns
     # once that it went unchecked, and these checks say nothing about it.
-    document = _renamed_model(metrics=[_metric("revenue", "SUM(total_usd)", dialect="DUCKDB")])
-    document["datasets"][0]["fields"].append(_field("total_eur", "total_usd * 0.9", dialect="DUCKDB"))
+    document = _renamed_model(metrics=[_metric("revenue", "SUM(total_usd)", dialect="ACME_SQL")])
+    document["datasets"][0]["fields"].append(_field("total_eur", "total_usd * 0.9", dialect="ACME_SQL"))
 
     assert _field_reference_findings(document) == []
 
@@ -5981,6 +6315,150 @@ def test_invalid_sql_is_reported_under_postgres() -> None:
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_invalid_sql_is_reported_under_redshift() -> None:
     assert _is_error_not_warning(_VALIDATE.validate_sql(_unparseable_document("REDSHIFT")))
+
+
+def test_duckdb_is_parsed_as_sql() -> None:
+    # DuckDB is a SQL dialect sqlglot reads, so an expression in it is parsed
+    # with sqlglot's duckdb reader, not skipped.
+    assert _VALIDATE.SQLGLOT_DIALECTS["DUCKDB"] == "duckdb"
+    assert "DUCKDB" not in _VALIDATE.NON_SQL_DIALECTS
+
+
+def _integer_division_document(dialect: str) -> dict:
+    # `//` is DuckDB's integer division, which sqlglot's default reader
+    # rejects, so a dialect passing it shows the duckdb reader was used.
+    # (`::` casts and list literals parse under the default too.)
+    body = "orders.amount_cents // 100"
+    expression = {"nonportable_dialects": [{"dialect": dialect, "expression": body}]}
+    dataset = {**_ORDERS, "fields": [{"name": "amount_dollars", "expression": expression}]}
+    return _document([dataset], [])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_an_integer_division_is_valid_sql_under_duckdb() -> None:
+    assert _VALIDATE.validate_sql(_integer_division_document("DUCKDB")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_integer_division_is_invalid_under_ansi_sql() -> None:
+    # The control for the test above: the same body under ANSI_SQL is an error.
+    assert _is_error_not_warning(_VALIDATE.validate_sql(_integer_division_document("ANSI_SQL")))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_invalid_sql_is_reported_under_duckdb() -> None:
+    assert _is_error_not_warning(_VALIDATE.validate_sql(_unparseable_document("DUCKDB")))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "install",
+        "INSTALL",
+        "SUM(install)",
+        "install + 1",
+        "install IS NULL",
+        "SUM(force)",
+        "map",
+        "SUM(map)",
+        "map IS NULL",
+        "map['k']",
+        "cardinality(map) + SUM(install)",
+    ],
+)
+def test_a_duckdb_keyword_named_column_is_an_expression(expression: str) -> None:
+    # DuckDB reads install, force and map as column names, while sqlglot's
+    # duckdb reader takes them for the start of a statement or a map literal.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["map {'a': 1}", "map(['a'], [1])", "x::MAP(VARCHAR, INTEGER)"])
+def test_a_duckdb_map_literal_call_or_type_is_left_unquoted(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["summarize", "SUM(lambda)", "positional", "install +", "SUM(install", "SUM(install) AS x", "install httpfs extra"],
+)
+def test_quoting_duckdb_keyword_columns_does_not_rescue_invalid_sql(expression: str) -> None:
+    # summarize and lambda are reserved in DuckDB and positional is not a
+    # column name there; the rest are invalid with the keyword quoted too.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx").startswith("[SQL] ctx: ")
+
+
+def _duckdb_tags_metric(sql: str) -> dict:
+    """Return the model with a DUCKDB list field, tags, and one metric on orders."""
+    return _orders_with(
+        fields=[{"name": "tags", "expression": _ds_expr("tags", "DUCKDB")}],
+        metrics=[{"name": "x", "expression": _ds_expr(sql, "DUCKDB")}],
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(len([t FOR t IN tags IF t = 'x']))",
+        "SUM(len([T FOR t IN tags]))",
+        "SUM(len([t FOR t, i IN tags IF i > 1]))",
+        "SUM(len([[u FOR u IN t] FOR t IN tags]))",
+    ],
+)
+def test_a_list_comprehension_variable_is_not_a_field(sql: str) -> None:
+    assert _VALIDATE.validate_metric_scoping(_duckdb_tags_metric(sql)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(len([t || ghost FOR t IN tags]))",
+        "SUM(len([t FOR t IN ghost]))",
+        "SUM(len([t FOR t IN tags IF ghost]))",
+    ],
+)
+def test_a_column_beside_a_list_comprehension_variable_is_still_checked(sql: str) -> None:
+    errors = _VALIDATE.validate_metric_scoping(_duckdb_tags_metric(sql))
+
+    assert len(errors) == 1, errors
+    assert "references undeclared field(s) 'ghost'." in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialects", "fragment"),
+    [
+        ([("DUCKDB", "SUM(amount // 100)"), ("DATABRICKS", "SUM(amount DIV 1000)")], "arithmetic constants differ"),
+        ([("DUCKDB", "SUM(amount % 7)"), ("ANSI_SQL", "SUM(MOD(amount, 8))")], "arithmetic constants differ"),
+        ([("DUCKDB", "fsum(amount)"), ("ANSI_SQL", "AVG(amount)")], "aggregate functions differ"),
+    ],
+)
+def test_duckdb_metric_drift_is_reported(core_schema, offline, dialects, fragment):
+    errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert any("[Drift]" in warning and fragment in warning for warning in _warning_text(errors))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "dialects",
+    [
+        [("DUCKDB", "SUM(amount // 100)"), ("ANSI_SQL", "SUM(FLOOR(amount / 100))")],
+        [("DUCKDB", "SUM(amount % 7)"), ("ANSI_SQL", "SUM(MOD(amount, 7))")],
+        [("DUCKDB", "count_star()"), ("ANSI_SQL", "COUNT(*)")],
+        [("DUCKDB", "fsum(amount)"), ("ANSI_SQL", "SUM(amount)")],
+        [("DUCKDB", "kahan_sum(amount)"), ("ANSI_SQL", "SUM(amount)")],
+        [("DUCKDB", "favg(DISTINCT amount)"), ("ANSI_SQL", "AVG(DISTINCT amount)")],
+    ],
+)
+def test_duckdb_metric_spellings_that_agree_are_not_drift(core_schema, offline, dialects):
+    errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert not any("[Drift]" in warning for warning in _warning_text(errors))
 
 
 class _CollectRecords(logging.Handler):

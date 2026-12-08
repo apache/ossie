@@ -35,7 +35,7 @@ is replaced with its query, as a subquery.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -50,6 +50,23 @@ from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSeman
 DIALECTS = (OssieDialect.ANSI_SQL,)
 
 
+def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
+    """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``."""
+    if expression.name.upper() == "DAYOFWEEK":
+        return f"EXTRACT(ISODOW FROM {generator.sql(expression, 'expression')})"
+    return generator.extract_sql(expression)
+
+
+def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> str:
+    """Write the ``'dayofweek'`` part of ``DATE_PART`` as ``'isodow'``."""
+    args: list[object] = expression.expressions
+    if expression.name.upper() == "DATE_PART" and len(args) == 2:
+        part = args[0]
+        if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+            return generator.func("DATE_PART", exp.Literal.string("isodow"), args[1])
+    return generator.anonymous_sql(expression)
+
+
 class Sql(DuckDB):
     """DuckDB SQL, as the expander reads and writes it.
 
@@ -57,6 +74,11 @@ class Sql(DuckDB):
     from DuckDB's default. This dialect writes it if the query did, so
     that the expansion does not rely on the default of the database.
     It also writes ``x IS NOT NULL``, not ``NOT x IS NULL``.
+
+    The ``DAYOFWEEK`` part of ``EXTRACT`` and ``DATE_PART`` is the ISO
+    8601 day number of OSSIE_SQL_2026 (Monday is 1, Sunday is 7), so
+    this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
+    ``DAYOFWEEK`` numbers Sunday as 0.
     """
 
     class Parser(DuckDB.Parser):
@@ -75,7 +97,13 @@ class Sql(DuckDB):
             return ordered
 
     class Generator(DuckDB.Generator):
-        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, and ``x IS NOT NULL``."""
+        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, ``x IS NOT NULL``, and ``DAYOFWEEK`` as ``ISODOW``."""
+
+        TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
+            **DuckDB.Generator.TRANSFORMS,
+            exp.Extract: _extract_sql,
+            exp.Anonymous: _anonymous_sql,
+        }
 
         def ordered_sql(self, expression: exp.Ordered) -> str:
             sql = super().ordered_sql(expression)
