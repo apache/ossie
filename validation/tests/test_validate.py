@@ -3104,12 +3104,12 @@ def test_ontology_relationship_multiplicity_accepts_matching_arity(roles: list[d
         (
             None,
             "ManyToOne",
-            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' requires at least 2 roles",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' needs at least one entry in roles",
         ),
         (
             [],
             "ManyToOne",
-            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' requires at least 2 roles",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' needs at least one entry in roles",
         ),
         (
             None,

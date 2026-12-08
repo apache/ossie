@@ -43,9 +43,10 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 Ontology documents (--schema ontology/ontology.json) are checked for unique
 concept and relationship names, valid namespace-prefix IRIs, and for extends,
 identify_by, roles and QName prefixes that resolve to something declared, and
-for EntityType / ValueType extends rules (ontology.md). Each ontology_mappings
-semantic model gets the same core checks as a standalone model, with the
-mapping path on every diagnostic.
+for EntityType / ValueType extends rules and the arity each relationship
+multiplicity needs (ontology.md). Each ontology_mappings semantic model gets
+the same core checks as a standalone model, with the mapping path on every
+diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
@@ -3131,12 +3132,13 @@ def validate_ontology(data: dict) -> list[str]:
     validate_references: concept names are unique within the ontology,
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
-    Also enforces ontology.md extends and multiplicity rules: entity types extend
-    only entity types, every value type reaches a built-in value type, ManyToOne
-    requires at least two roles, and OneToOne requires a binary relationship. A
-    value type that
+    Also enforces ontology.md extends rules: entity types extend only entity
+    types, and every value type reaches a built-in value type. A value type that
     does not is reported at the top of its hierarchy rather than again for every
     value type below it. A built-in concept keeps its type when it is declared.
+    A multiplicity must fit its relationship's arity (ontology.md,
+    Multiplicities): ManyToOne needs at least one entry in roles, and OneToOne
+    exactly one.
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
@@ -3267,7 +3269,8 @@ def validate_ontology(data: dict) -> list[str]:
                 multiplicity = relationship.get("multiplicity")
                 if multiplicity == "ManyToOne" and arity < 2:
                     errors.append(
-                        f"[Arity] Relationship '{rel_name}' has arity {arity}; multiplicity 'ManyToOne' requires at least 2 roles"
+                        f"[Arity] Relationship '{rel_name}' has arity {arity}; "
+                        f"multiplicity 'ManyToOne' needs at least one entry in roles"
                     )
                 elif multiplicity == "OneToOne" and arity != 2:
                     errors.append(
