@@ -414,18 +414,9 @@ An expression that needs elapsed time takes it from a smaller part, and is then 
 one unit of that part: `DATEDIFF(second, start_ts, end_ts) / 86400.0` is the elapsed time in
 days, to within a second.
 
-Engines read an unspecified `DATEDIFF` in two ways: some count boundaries crossed, others count
-whole units elapsed, so `month`, `quarter`, `year` and `week` differ whenever the end is earlier
-in its period than the start, and `day`, `hour`, `minute` and `second` differ on timestamps. An
-engine whose `DATEDIFF` counts whole units elapsed evaluates an equivalent expression instead:
-
-- the same function over the truncated values, where both arguments sit on a boundary, so
-  elapsed and crossed units agree. For `month`:
-  `DATEDIFF(month, DATE_TRUNC('month', start_date), DATE_TRUNC('month', end_date))`; or
-- for `month`, `(YEAR(end_date) - YEAR(start_date)) * 12 + MONTH(end_date) - MONTH(start_date)`,
-  and for `year`, `YEAR(end_date) - YEAR(start_date)`.
-
-`DATEDIFF(day, ...)` over `DATE` values has the same result under both readings.
+Engines differ in how an unspecified `DATEDIFF` counts. For the equivalent an engine that counts
+whole units elapsed evaluates instead, see the non-normative
+[extensions/function_mappings.md](../extensions/function_mappings.md#date-difference-equivalents).
 
 ### Date/Time Construction (REQUIRED)
 
