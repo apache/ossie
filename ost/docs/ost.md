@@ -499,6 +499,16 @@ that are deterministic:
   `connect` also forgets the models and views that the script has
   defined.
 
+  In the database that `connect` opens, an `ORDER BY` item that says
+  neither `NULLS FIRST` nor `NULLS LAST` sorts NULL as the largest
+  value: last for `ASC` and first for `DESC`, as *Window ORDER BY NULL
+  Placement* in `core-spec/expression_language.md` requires. DuckDB
+  puts NULL last in both directions by default, so `connect` sets
+  `default_null_order` to `nulls_last_on_asc_first_on_desc`. The
+  setting also applies to the `ORDER BY` of an aggregate function, and
+  to DuckDB functions that sort in descending order, such as
+  `list_sort(l, 'DESC')`.
+
 `createView(name, sql)`
 : Defines a view *name* whose query is *sql*. The query may define
   measures, using `METRIC()`. A query that reads the view is
