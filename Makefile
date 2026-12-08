@@ -95,6 +95,9 @@ validate: ## Validate all canonical example documents
 	@$(UV) run --no-project validation/validate.py examples/sap_business_partner.ontology.yaml --schema $(ONTOLOGY_SCHEMA)
 	@$(UV) run --no-project validation/validate.py examples/sap_business_partner.semantic_model.yaml
 	@$(UV) run --no-project validation/validate.py examples/sap_business_partner.mapping.yaml --schema $(MAPPING_SCHEMA)
+	@$(UV) run --no-project validation/validate.py examples/people.ontology.yaml --schema $(ONTOLOGY_SCHEMA)
+	@$(UV) run --no-project validation/validate.py examples/people.semantic_model.yaml
+	@$(UV) run --no-project validation/validate.py examples/people.mapping.yaml --schema $(MAPPING_SCHEMA)
 	@echo "--- Canonical example validation complete ---"
 
 .PHONY: test-validation
@@ -190,6 +193,14 @@ compliance-query: ## Run query compliance cases with the ost runner
 	@echo "--- Running query compliance cases ---"
 	@$(UV) run --project ost ost -d compliance compliance/query
 	@echo "--- Query compliance cases complete ---"
+
+.PHONY: compliance-wide-table
+compliance-wide-table: DEPENDENCIES := $(UV)
+compliance-wide-table: ## Run wide table compliance cases with the ost runner
+	$(call check_deps,$(DEPENDENCIES))
+	@echo "--- Running wide table compliance cases ---"
+	@$(UV) run --project ost ost -d compliance compliance/wide_table
+	@echo "--- Wide table compliance cases complete ---"
 
 ##@ Quality
 

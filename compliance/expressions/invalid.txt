@@ -44,3 +44,15 @@ created_at AT TIME ZONE store_zone
 created_at AT TIME ZONE UPPER('utc')
 created_at AT TIME ZONE
 created_at AT ZONE 'UTC'
+
+# Constructs the grammar has no token or rule for
+x::int
+?
+:start_date
+@start_date
+ARRAY[1, 2]
+x[1]
+{'a': 1}
+x LIKE 'a!%' ESCAPE '!'
+*
+t.*
