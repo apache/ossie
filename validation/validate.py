@@ -3131,8 +3131,10 @@ def validate_ontology(data: dict) -> list[str]:
     validate_references: concept names are unique within the ontology,
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
-    Also enforces ontology.md extends rules: entity types extend only entity
-    types, and every value type reaches a built-in value type. A value type that
+    Also enforces ontology.md extends and multiplicity rules: entity types extend
+    only entity types, every value type reaches a built-in value type, ManyToOne
+    requires at least two roles, and OneToOne requires a binary relationship. A
+    value type that
     does not is reported at the top of its hierarchy rather than again for every
     value type below it. A built-in concept keeps its type when it is declared.
     Each ontology_mappings semantic_model gets those core checks too, with
@@ -3259,7 +3261,20 @@ def validate_ontology(data: dict) -> list[str]:
             if not isinstance(relationship, dict):
                 continue
             rel_name = f"{concept}.{relationship.get('name', '<unnamed>')}"
-            for role in as_list(relationship.get("roles")):
+            raw_roles = relationship.get("roles")
+            if raw_roles is None or isinstance(raw_roles, list):
+                arity = len(raw_roles or ()) + 1
+                multiplicity = relationship.get("multiplicity")
+                if multiplicity == "ManyToOne" and arity < 2:
+                    errors.append(
+                        f"[Arity] Relationship '{rel_name}' has arity {arity}; multiplicity 'ManyToOne' requires at least 2 roles"
+                    )
+                elif multiplicity == "OneToOne" and arity != 2:
+                    errors.append(
+                        f"[Arity] Relationship '{rel_name}' has arity {arity}; "
+                        f"multiplicity 'OneToOne' is only valid for binary relationships"
+                    )
+            for role in as_list(raw_roles):
                 role_concept = role.get("concept") if isinstance(role, dict) else None
                 if role_concept and role_concept not in declared:
                     errors.append(f"[Reference] Relationship '{rel_name}' has a role played by unknown concept '{role_concept}'")

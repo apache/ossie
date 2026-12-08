@@ -3061,11 +3061,99 @@ def test_ontology_cli_rejects_invalid_prefix_iri(run_validator, offline) -> None
 def test_ontology_checks_tolerate_malformed_shapes() -> None:
     # Schema validation owns shape errors; the semantic pass must not crash on them.
     document = _ontology(
-        ["not a component", _concept("Order", extends="Any", identify_by="nr", relationships=[None, {}])],
+        [
+            "not a component",
+            _concept(
+                "Order",
+                extends="Any",
+                identify_by="nr",
+                relationships=[None, {}, {"name": "bad_roles", "roles": "String", "multiplicity": "OneToOne"}],
+            ),
+        ],
         prefixes="foaf",
     )
 
     assert validate_ontology(document) == []
+
+
+@pytest.mark.parametrize(
+    ("roles", "multiplicity"),
+    [
+        (None, None),
+        ([], None),
+        ([{"concept": "String"}], None),
+        ([{"concept": "String"}], "ManyToOne"),
+        ([{"concept": "String"}], "OneToOne"),
+        ([{"concept": "String"}, {"concept": "Date"}], None),
+        ([{"concept": "String"}, {"concept": "Date"}], "ManyToOne"),
+    ],
+)
+def test_ontology_relationship_multiplicity_accepts_matching_arity(roles: list[dict] | None, multiplicity: str | None) -> None:
+    relationship: dict = {"name": "rel", "verbalizes": ["{Order} rel"]}
+    if roles is not None:
+        relationship["roles"] = roles
+    if multiplicity is not None:
+        relationship["multiplicity"] = multiplicity
+
+    assert validate_ontology(_ontology([_concept("Order", relationships=[relationship])])) == []
+
+
+@pytest.mark.parametrize(
+    ("roles", "multiplicity", "expected"),
+    [
+        (
+            None,
+            "ManyToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' requires at least 2 roles",
+        ),
+        (
+            [],
+            "ManyToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' requires at least 2 roles",
+        ),
+        (
+            None,
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+        (
+            [],
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+        (
+            [{"concept": "String"}, {"concept": "Date"}],
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 3; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+    ],
+)
+def test_ontology_relationship_multiplicity_rejects_mismatched_arity(
+    roles: list[dict] | None, multiplicity: str, expected: str
+) -> None:
+    relationship: dict = {"name": "rel", "multiplicity": multiplicity, "verbalizes": ["{Order} rel"]}
+    if roles is not None:
+        relationship["roles"] = roles
+
+    assert validate_ontology(_ontology([_concept("Order", relationships=[relationship])])) == [expected]
+
+
+def test_ontology_cli_rejects_one_to_one_on_non_binary_relationship(run_validator, offline) -> None:
+    relationship = {
+        "name": "purchased_on",
+        "roles": [{"concept": "String"}, {"concept": "Date"}],
+        "multiplicity": "OneToOne",
+        "verbalizes": ["{Order} purchased {String} on {Date}"],
+    }
+    document = _ontology([_concept("Order", relationships=[relationship])])
+
+    exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert (
+        "[Arity] Relationship 'Order.purchased_on' has arity 3; multiplicity 'OneToOne' is only valid for binary relationships"
+    ) in output
+    assert "Validation FAILED with 1 error(s)" in output
 
 
 def test_ontology_cli_reports_dangling_references(run_validator, offline) -> None:
