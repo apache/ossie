@@ -50,10 +50,12 @@ description: >
   partners, the customer role derived from them, and the customer master data
   maintained per sales area.
 
-value_types:
-  # Value types carrying DDIC domain semantics.
+concepts:
+
+  # ---- Value types carrying DDIC domain semantics -------------------------
 
   - name: BusinessPartnerNumber
+    type: ValueType
     description: >
       Identifier of a business partner. Technical origin: DDIC domain BU_PARTNER
       (CHAR 10, ALPHA conversion). The leading-zero conversion routine is a
@@ -63,6 +65,7 @@ value_types:
       - "LENGTH(BusinessPartnerNumber) <= 10"
 
   - name: BusinessPartnerCategory
+    type: ValueType
     description: >
       Category of a business partner. Technical origin: DDIC domain BU_TYPE with
       fixed values — 1 = person, 2 = organization, 3 = group. The fixed values
@@ -72,6 +75,7 @@ value_types:
       - "BusinessPartnerCategory == '1' OR BusinessPartnerCategory == '2' OR BusinessPartnerCategory == '3'"
 
   - name: CustomerNumber
+    type: ValueType
     description: >
       Identifier of a business partner in its customer role. Technical origin:
       DDIC domain KUNNR (CHAR 10, ALPHA).
@@ -80,6 +84,7 @@ value_types:
       - "LENGTH(CustomerNumber) <= 10"
 
   - name: CountryCode
+    type: ValueType
     description: >
       Country key. Technical origin: DDIC domain LAND1 (CHAR 3); values are
       commonly ISO 3166-1 alpha-2. The value is carried through from
@@ -91,29 +96,35 @@ value_types:
       - "LENGTH(CountryCode) <= 3"
 
   - name: SalesOrganization
+    type: ValueType
     description: "Sales organization. DDIC domain VKORG (CHAR 4, check table TVKO)."
     extends: [ String ]
     requires:
       - "LENGTH(SalesOrganization) <= 4"
 
   - name: DistributionChannel
+    type: ValueType
     description: "Distribution channel. DDIC domain VTWEG (CHAR 2, check table TVTW)."
     extends: [ String ]
     requires:
       - "LENGTH(DistributionChannel) <= 2"
 
   - name: Division
+    type: ValueType
     description: "Division. DDIC domain SPART (CHAR 2, check table TSPA)."
     extends: [ String ]
     requires:
       - "LENGTH(Division) <= 2"
 
   - name: PartnerName
+    type: ValueType
     description: "Full name of the business partner (BUT000 name fields, concatenated business view)."
     extends: [ String ]
 
-entity_types:
+  # ---- Entity types -------------------------------------------------------
+
   - name: BusinessPartner
+    type: EntityType
     description: >
       A person, organization, or group with which the company has a business
       interest. Source entity: BusinessPartner (BUT000-class). Identity is
@@ -165,6 +176,7 @@ entity_types:
           - "{BusinessPartner} acts as customer {CustomerNumber}"
 
   - name: Customer
+    type: EntityType
     description: >
       A business partner in its customer role. Source entity: Customer
       (I_Customer). Modeled as a derived subtype: rather than asserting its
@@ -178,6 +190,7 @@ entity_types:
       - "EXISTS ( BusinessPartner.customer_nr )"
 
   - name: CustomerSalesArea
+    type: EntityType
     description: >
       Customer master data per sales area. Source entity: CustomerSalesArea
       (KNVV-class), key = Customer + SalesOrganization + DistributionChannel +
