@@ -179,6 +179,7 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     [
         ("joined", ""),
         ("JOINED", ""),
+        ("joined", " GROUP BY e.deptno"),
         ("spine", " GROUP BY e.deptno"),
         ("SPINE", " GROUP BY e.deptno"),
     ],
