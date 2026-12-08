@@ -2081,6 +2081,23 @@ def test_deeply_nested_sql_reports_a_diagnostic_instead_of_crashing() -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_recursion_error_reads_the_same_raised_bare_or_as_a_parse_error(monkeypatch: pytest.MonkeyPatch, wrapped: bool) -> None:
+    # Older sqlglot lets RecursionError escape the parser; newer sqlglot raises
+    # a ParseError from it. Either way the validator reports one message.
+    def parse_one(*args: object, **kwargs: object) -> object:
+        if wrapped:
+            raise _VALIDATE.ParseError("Maximum recursion depth exceeded while parsing") from RecursionError()
+        raise RecursionError()
+
+    monkeypatch.setattr(_VALIDATE.sqlglot, "parse_one", parse_one)
+
+    result = _VALIDATE.validate_sql_expression("((1))", "ANSI_SQL", "ctx")
+
+    assert result == "[SQL] ctx: expression is too deeply nested to parse"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_non_string_expression_surfaces_instead_of_being_reported_valid() -> None:
     # Only RecursionError is caught, so a genuine bug -- a non-string expression
     # reaching the parser -- raises loudly rather than being masked as valid SQL
