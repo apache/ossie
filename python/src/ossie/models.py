@@ -197,6 +197,7 @@ class OssieDialect(str, Enum):  # noqa: UP042
     REDSHIFT = "REDSHIFT"
     PYICEBERG = "PYICEBERG"
     OMNI = "OMNI"
+    DUCKDB = "DUCKDB"
 
 
 class OssieDataType(str, Enum):  # noqa: UP042
@@ -255,6 +256,9 @@ class OssieVendor(str, Enum):  # noqa: UP042
     PRECISELY = "PRECISELY"
     GASP = "GASP"
     CARTO = "CARTO"
+    DRIZZLE_CUBE = "DRIZZLE_CUBE"
+    ELASTICORE = "ELASTICORE"
+    RILL = "RILL"
 
 
 class OssieDesiredDirection(str, Enum):  # noqa: UP042
