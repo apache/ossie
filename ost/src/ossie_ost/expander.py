@@ -173,8 +173,10 @@ def expand(sql: str, catalog: Catalog) -> str:
     # Expand each SELECT after the SELECTs within it, so that the
     # measures of its subqueries and CTEs are known.
     outputs: dict[int, Measures] = {}
+    # A SELECT that is a subquery or a CTE passes its columns to another SELECT.
+    passed = {id(node.this) for node in tree.find_all(exp.Subquery, exp.CTE)}
     for select in _selects_inner_first(tree):
-        outputs[id(select)] = _expand_select(select, catalog, ctes, outputs)
+        outputs[id(select)] = _expand_select(select, catalog, ctes, outputs, id(select) not in passed)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
@@ -253,6 +255,7 @@ def _expand_select(
     catalog: Catalog,
     ctes: dict[str, exp.Expression],
     outputs: dict[int, Measures],
+    top: bool = False,
 ) -> Measures:
     """Expand a SELECT, and return the measures of its output.
 
@@ -294,8 +297,11 @@ def _expand_select(
         node.replace(_substitute(node, expression))
         evaluated = True
     if evaluated:
+        _hide_source_columns(select, measures)
         return {}
     output = _project_measures(select, alias, measures)
+    if top:
+        _hide_source_columns(select, measures)
     if output and select.args.get("distinct"):
         raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
     return output
@@ -570,6 +576,30 @@ def _source_columns(dataset: OssieDataset) -> list[str]:
             if column.table.lower() == "source" and column.name.lower() not in names:
                 names.append(column.name.lower())
     return names
+
+
+def _hide_source_columns(select: exp.Select, measures: Measures) -> None:
+    """Exclude from each ``*`` in ``select`` the ``"$source.column"`` columns that ``measures`` read.
+
+    They carry source columns to the measures; the relation's columns
+    are its fields and metrics (Relational Query Interface, Section 3).
+    """
+    names: list[str] = []
+    for expression in measures.values():
+        if isinstance(expression, ValueError):
+            continue
+        for column in expression.find_all(exp.Column):
+            if column.name.startswith("$source.") and column.name not in names:
+                names.append(column.name)
+    if not names:
+        return
+    for item in select.expressions:
+        star = item.unalias()
+        if isinstance(star, exp.Column):
+            star = star.this
+        if isinstance(star, exp.Star):
+            excluded = star.args.get("except_") or []
+            star.set("except_", excluded + [exp.column(exp.to_identifier(n, quoted=True)) for n in names])
 
 
 def _source_column(name: str) -> exp.Identifier:

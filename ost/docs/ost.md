@@ -524,7 +524,11 @@ that are deterministic:
   with a derived table over the dataset's source. The derived table
   projects each field as its expression, under the field's name, and
   each source column that a metric reads as `source.column` under a
-  name that no field can have, `"$source.column"`.
+  name that no field can have, `"$source.column"`. A `*` in a
+  subquery or CTE keeps these columns, so that a measure over a
+  source column can pass through it; any other `*` excludes them
+  (`* EXCLUDE ("$source.column")`), so that a query returns only the
+  relation's fields.
 
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational

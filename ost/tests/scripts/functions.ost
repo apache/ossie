@@ -1099,6 +1099,98 @@ FROM (
 +----------+
 | NEW YORK |
 +----------+
+# The "$source.column" columns stay out of what * returns: the
+# relation's columns are its fields and metrics.
+select * from fx.dept where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+select d.* from fx.dept as d where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+select * from (select * from fx.dept) where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+with c as (select * from fx.dept) select * from c where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+select * from fx.dept where deptno = 10 union all select * from fx.dept where deptno = 20;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
+|     20 | RESEARCH   | dallas   |
++--------+------------+----------+
+expand(select * from fx.dept);
+> {_|
+SELECT
+  *
+  EXCLUDE ("$source.loc")
+FROM (
+  SELECT
+    deptno,
+    dname,
+    LOWER(loc) AS loc,
+    loc AS "$source.loc"
+  FROM scott.dept
+) AS dept
+|_} : string
+# A measure over a source column still passes through *.
+select agg(max_source_loc) as m from (select * from fx.dept);
++----------+
+| m        |
++----------+
+| NEW YORK |
++----------+
+with c as (select * from fx.dept) select agg(max_source_loc) as m from c;
++----------+
+| m        |
++----------+
+| NEW YORK |
++----------+
+# The same holds when every field is its name, but a metric reads
+# source.column.
+modelInline("fy", {_|
+version: 0.3.0.dev0
+name: fy
+datasets:
+  - name: dept
+    source: scott.dept
+    primary_key: [deptno]
+    fields:
+      - name: deptno
+        expression: {sql: deptno}
+      - name: dname
+        expression: {sql: dname}
+      - name: loc
+        expression: {sql: loc}
+    metrics:
+      - name: max_source_loc
+        expression: {sql: MAX(source.loc)}
+|_});
+select * from fy.dept where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | NEW YORK |
++--------+------------+----------+
+select agg(max_source_loc) as m from (select * from fy.dept);
++----------+
+| m        |
++----------+
+| NEW YORK |
++----------+
 # A dataset whose fields are all their names still reads its source directly.
 expand(select agg(sum_sal) from m.staff);
 > {_|
