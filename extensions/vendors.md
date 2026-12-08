@@ -118,8 +118,11 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | Vendor | Description |
 |--------|-------------|
 | `ATACCAMA` | Ataccama-specific attributes |
+| `CARTO` | CARTO-specific attributes |
 | `DATABRICKS` | Databricks-specific attributes |
 | `DBT` | dbt-specific attributes |
+| `DRIZZLE_CUBE` | drizzle-cube-specific attributes |
+| `ELASTICORE` | ElastiCORE-specific attributes |
 | `GASP` | GASP Standard-specific attributes (SaaS metrics) |
 | `GOODDATA` | GoodData-specific attributes |
 | `HEX` | Hex-specific attributes |
@@ -127,6 +130,7 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | `OMNI` | Omni-specific attributes |
 | `POWER_BI` | Microsoft Power BI-specific attributes |
 | `PRECISELY` | Precisely-specific attributes |
+| `RILL` | Rill-specific attributes (formats, time series and grain settings, measure and dimension options, rollups; versioned by a `_v` key in `data`) |
 | `SALESFORCE` | Salesforce/Tableau-specific attributes |
 | `SEMANTIDO` | Semantido-specific attributes |
 | `SIGMA` | Sigma Computing-specific attributes |

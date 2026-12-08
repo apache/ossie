@@ -35,18 +35,36 @@ is replaced with its query, as a subquery.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.optimizer.scope import Scope, build_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
 
 # The dialects whose expressions the expander can read, in order of
 # preference.
 DIALECTS = (OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL)
+
+
+def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
+    """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``."""
+    if expression.name.upper() == "DAYOFWEEK":
+        return f"EXTRACT(ISODOW FROM {generator.sql(expression, 'expression')})"
+    return generator.extract_sql(expression)
+
+
+def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> str:
+    """Write the ``'dayofweek'`` part of ``DATE_PART`` as ``'isodow'``."""
+    args: list[object] = expression.expressions
+    if expression.name.upper() == "DATE_PART" and len(args) == 2:
+        part = args[0]
+        if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+            return generator.func("DATE_PART", exp.Literal.string("isodow"), args[1])
+    return generator.anonymous_sql(expression)
 
 
 class Sql(DuckDB):
@@ -56,6 +74,11 @@ class Sql(DuckDB):
     from DuckDB's default. This dialect writes it if the query did, so
     that the expansion does not rely on the default of the database.
     It also writes ``x IS NOT NULL``, not ``NOT x IS NULL``.
+
+    The ``DAYOFWEEK`` part of ``EXTRACT`` and ``DATE_PART`` is the ISO
+    8601 day number of OSSIE_SQL_2026 (Monday is 1, Sunday is 7), so
+    this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
+    ``DAYOFWEEK`` numbers Sunday as 0.
     """
 
     class Parser(DuckDB.Parser):
@@ -74,7 +97,13 @@ class Sql(DuckDB):
             return ordered
 
     class Generator(DuckDB.Generator):
-        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, and ``x IS NOT NULL``."""
+        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, ``x IS NOT NULL``, and ``DAYOFWEEK`` as ``ISODOW``."""
+
+        TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
+            **DuckDB.Generator.TRANSFORMS,
+            exp.Extract: _extract_sql,
+            exp.Anonymous: _anonymous_sql,
+        }
 
         def ordered_sql(self, expression: exp.Ordered) -> str:
             sql = super().ordered_sql(expression)
@@ -161,6 +190,14 @@ def references(sql: str, catalog: Catalog) -> bool:
 Measures = dict[str, exp.Expression | ValueError]
 
 
+@dataclass
+class _QueryOutput:
+    """Logical column names before expansion, and the measures passed through."""
+
+    columns: list[str]
+    measures: Measures = field(default_factory=dict)
+
+
 def expand(sql: str, catalog: Catalog) -> str:
     """Return a query, without measures, equivalent to ``sql``.
 
@@ -169,12 +206,13 @@ def expand(sql: str, catalog: Catalog) -> str:
     """
     tree = _parse(sql)
     _replace_views(tree, catalog, [])
-    ctes = {cte.alias_or_name.lower(): cte.this for cte in tree.find_all(exp.CTE)}
     # Expand each SELECT after the SELECTs within it, so that the
     # measures of its subqueries and CTEs are known.
-    outputs: dict[int, Measures] = {}
+    # Keep the logical names separate from backing columns that measure
+    # projection may introduce while expanding child queries.
+    outputs = {id(query): _QueryOutput(query.named_selects) for query in tree.find_all(exp.Query)}
     for select in _selects_inner_first(tree):
-        outputs[id(select)] = _expand_select(select, catalog, ctes, outputs)
+        outputs[id(select)].measures = _expand_select(select, catalog, _ctes_in_scope(select), outputs)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
@@ -219,26 +257,33 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
         table.replace(exp.Subquery(this=query, alias=alias))
 
 
+def _ctes_in_scope(node: exp.Expression) -> dict[str, exp.Expression]:
+    """Return CTE definitions visible from ``node``, with inner scopes taking precedence."""
+    scopes = []
+    child = node
+    while node is not None:
+        if isinstance(node, exp.With):
+            index = next((i for i, cte in enumerate(node.expressions) if cte is child), len(node.expressions))
+            visible = node.expressions[: index + 1 if node.args.get("recursive") else index]
+            scopes.append(visible)
+        elif (with_ := node.args.get("with_")) is not None and with_ is not child:
+            scopes.append(with_.expressions)
+        child, node = node, node.parent
+
+    visible_ctes = {}
+    for scope in reversed(scopes):
+        for cte in scope:
+            visible_ctes[cte.alias_or_name.lower()] = cte.this
+    return visible_ctes
+
+
 def _is_cte(table: exp.Table) -> bool:
     """Return whether ``table`` refers to a CTE, which hides a view of the same name.
 
     A CTE is in scope in the query that its WITH belongs to, in the CTEs
     after it in that WITH, and, if the WITH is RECURSIVE, in itself.
     """
-    name = table.name.lower()
-    child, node = table, table.parent
-    while node is not None:
-        if isinstance(node, exp.With):
-            index = next((i for i, cte in enumerate(node.expressions) if cte is child), len(node.expressions))
-            visible = node.expressions[: index + 1 if node.args.get("recursive") else index]
-        elif (with_ := node.args.get("with_")) is not None and with_ is not child:
-            visible = with_.expressions
-        else:
-            visible = []
-        if any(cte.alias_or_name.lower() == name for cte in visible):
-            return True
-        child, node = node, node.parent
-    return False
+    return table.name.lower() in _ctes_in_scope(table)
 
 
 def _parse(sql: str) -> exp.Expression:
@@ -252,7 +297,7 @@ def _expand_select(
     select: exp.Select,
     catalog: Catalog,
     ctes: dict[str, exp.Expression],
-    outputs: dict[int, Measures],
+    outputs: dict[int, _QueryOutput],
 ) -> Measures:
     """Expand a SELECT, and return the measures of its output.
 
@@ -267,7 +312,9 @@ def _expand_select(
     relations = [from_.this] if from_ else []
     relations += [join.this for join in joins]
     inputs = [(r, m) for r in relations if (m := _measures(r, catalog, ctes, outputs))]
-    if not inputs:
+    if joins:
+        _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
+    if not inputs or not _uses_measures(select, inputs):
         for relation in relations:
             _replace_dataset(relation, catalog)
         return {}
@@ -301,6 +348,130 @@ def _expand_select(
     return output
 
 
+def _uses_measures(select: exp.Select, inputs: list[tuple[exp.Expression, Measures]]) -> bool:
+    """Return whether this SELECT evaluates or reads an input measure.
+
+    A relation can declare measures that the query does not use. Such a
+    query only needs its sources expanded, whether it reads one or several
+    relations. Keep this classification separate from measure evaluation.
+    """
+    if any(True for _ in _measure_calls(select)) or any(isinstance(item, exp.Star) for item in select.expressions):
+        return True
+    # Keep local subquery columns separate, but include correlated references
+    # back to this SELECT. Output aliases are not input measure references.
+    scope = build_scope(select)
+    assert scope is not None
+    columns = list(scope.find_all(exp.Column))
+    scopes = {id(child.expression): child for child in scope.traverse()}
+    for column in scope.columns:
+        if column.find_ancestor(exp.Select) is select:
+            continue
+        child = scopes.get(id(column.find_ancestor(exp.Select)))
+        while child is not None and child is not scope:
+            if _binds_column(child, column):
+                break
+            child = child.parent
+        else:
+            columns.append(column)
+    aliases = {item.alias.lower() for item in select.expressions if item.alias}
+    for column in columns:
+        if not column.table and column.name.lower() in aliases:
+            clause = column.find_ancestor(exp.Order, exp.Having, exp.Qualify)
+            if clause is not None and clause.parent is select:
+                continue
+        for relation, measures in inputs:
+            if column.table and column.table.lower() != relation.alias_or_name.lower():
+                continue
+            if isinstance(column.this, exp.Star) or column.name.lower() in measures:
+                return True
+    return False
+
+
+def _binds_column(scope: Scope, column: exp.Column) -> bool:
+    """Return whether a child scope binds a potentially correlated column locally.
+
+    Without schema qualification, sqlglot also lists unqualified local
+    columns as external. A known source output, including a column-list
+    alias, shadows the outer column with the same name.
+    """
+    for name, (_, source) in scope.selected_sources.items():
+        if column.table:
+            if column.table.lower() == name.lower():
+                return True
+        elif isinstance(source, Scope):
+            names = source.outer_columns + source.expression.named_selects[len(source.outer_columns) :]
+            if column.name.lower() in {name.lower() for name in names}:
+                return True
+    return False
+
+
+def _expand_implicit_joins(
+    select: exp.Select,
+    relations: list[exp.Expression],
+    inputs: list[tuple[exp.Expression, Measures]],
+    catalog: Catalog,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> None:
+    """Resolve implicit JOIN keys before replacing model relations with sources.
+
+    USING and NATURAL keys are not Column nodes. They cannot be measures,
+    even when the SELECT evaluates other measures. A resolved NATURAL JOIN
+    becomes USING (or ON TRUE), so undeclared physical source columns do
+    not become additional join keys after expansion.
+    """
+    measures = {id(relation): set(names) for relation, names in inputs}
+    left_measures = measures.get(id(relations[0]), set())
+    left_columns = _relation_columns(relations[0], catalog, ctes, outputs)
+    for join in select.args.get("joins") or []:
+        right_measures = measures.get(id(join.this), set())
+        right_columns = _relation_columns(join.this, catalog, ctes, outputs)
+        keys = {key.name.lower() for key in join.args.get("using") or []}
+        natural = join.method == "NATURAL"
+        resolved_natural = natural and left_columns is not None and right_columns is not None
+        if resolved_natural:
+            keys = left_columns & right_columns
+        elif natural and (left_measures or right_measures):
+            raise ValueError("view expander cannot resolve NATURAL JOIN keys with measures without known source columns")
+        if keys & (left_measures | right_measures):
+            raise ValueError("view expander does not support measures as join keys")
+        if resolved_natural:
+            join.set("method", None)
+            if keys:
+                join.set("using", [exp.to_identifier(key) for key in sorted(keys)])
+            else:
+                join.set("on", exp.true())
+        if join.kind not in ("SEMI", "ANTI"):
+            left_measures = left_measures | right_measures
+            left_columns = None if left_columns is None or right_columns is None else left_columns | right_columns
+
+
+def _relation_columns(
+    relation: exp.Expression,
+    catalog: Catalog,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> set[str] | None:
+    """Return known model/query output names, or None if the schema is unknown."""
+    aliases = relation.alias_column_names
+    if isinstance(relation, exp.Table) and (dataset := catalog.dataset(relation)) is not None:
+        if dataset.fields is None:
+            return None
+        names = [field.name for field in dataset.fields] + [metric.name for metric in dataset.metrics or []]
+    else:
+        query = relation.this if isinstance(relation, exp.Subquery) else None
+        if isinstance(relation, exp.Table) and not relation.db:
+            query = ctes.get(relation.name.lower())
+            if query is not None and isinstance(query.parent, exp.CTE):
+                aliases = aliases or query.parent.alias_column_names
+        output = outputs.get(id(query))
+        if output is None or "*" in output.columns:
+            return None
+        names = output.columns
+    names = aliases + names[len(aliases) :]
+    return {name.lower() for name in names}
+
+
 def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Expression]]:
     """Yield each ``AGG(m)`` in a SELECT, but not in its subqueries, and its argument ``m``."""
     for node in select.walk():
@@ -314,7 +485,7 @@ def _expand_join(
     relations: list[exp.Expression],
     catalog: Catalog,
     ctes: dict[str, exp.Expression],
-    outputs: dict[int, Measures],
+    outputs: dict[int, _QueryOutput],
 ) -> None:
     """Expand an aggregate SELECT that joins relations and evaluates measures.
 
@@ -492,11 +663,11 @@ def _measures(
     relation: exp.Expression,
     catalog: Catalog,
     ctes: dict[str, exp.Expression],
-    outputs: dict[int, Measures],
+    outputs: dict[int, _QueryOutput],
 ) -> Measures:
     """Return the measures of a relation in a FROM clause."""
     if isinstance(relation, exp.Subquery):
-        return outputs.get(id(relation.this), {})
+        return output.measures if (output := outputs.get(id(relation.this))) is not None else {}
     if not isinstance(relation, exp.Table):
         return {}
     dataset = catalog.dataset(relation)
@@ -506,7 +677,7 @@ def _measures(
                 raise ValueError(f"view expander does not support field expressions yet: {field.name}")
         return {m.name.lower(): _metric(m.expression) for m in dataset.metrics or []}
     if not relation.db and (cte := ctes.get(relation.name.lower())) is not None:
-        return outputs.get(id(cte), {})
+        return output.measures if (output := outputs.get(id(cte))) is not None else {}
     return {}
 
 
