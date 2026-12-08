@@ -59,6 +59,14 @@ A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
 (see "Comparing results") or raises the error with the expected code.
 
+The cases cover the full behavior of the specification, and a conforming
+implementation can support part of it. An implementation MAY decline a case
+that returns rows by raising `E_UNSUPPORTED_QUERY` (Section 9). A declined
+case is unsupported rather than failed. For example, an implementation whose
+SQL engine cannot return equal column names can decline `a24` and `a25`. A
+case that raises an error cannot be declined, because Section 8 gives its
+error precedence. Any other outcome fails the case.
+
 Fixtures
 --------
 

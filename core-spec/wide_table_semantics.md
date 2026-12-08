@@ -106,7 +106,7 @@ MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, MAY, and OPTIONA
 
 - **P1. Reuse `AGG()`.** Layer 2 handles fan-out and double counting; Layer 3 adds no separate measure-evaluation rules.
 - **P2. Explicit defaults.** Every row that a metric aggregates contributes unless filtered; unmatched rows enter a NULL group; groups from every metric are retained.
-- **P3. Reject unsupported cases.** Future versions may define cases that currently fail. Engines must not silently ignore unknown options.
+- **P3. Reject unsupported cases.** Future versions may define cases that currently fail. Engines must not silently ignore unknown options, and an engine that cannot answer a query rejects it rather than approximate the answer.
 - **P4. Separate semantics from syntax.** The specification defines meaning; query representations and result bindings define encoding.
 
 ---
@@ -196,7 +196,7 @@ A result binding represents the result of Section 3.6, independently of the quer
 
 The result is a SQL relation with the columns, column types, column order, and rows of Section 3.6. The name of each column is the alias of its entry, if given; otherwise, the final identifier of its reference. For example, `customers.region` becomes `region`, `orders.total_revenue` becomes `total_revenue`, and the model-scoped metric `revenue_per_customer` keeps its name. Names SHOULD use the spelling from the query or model.
 
-Column names need not be unique, and equal names are not an error. References to the columns follow the name resolution rules of the SQL engine that reads the relation.
+Column names need not be unique, and equal names are not an error. An engine whose SQL engine cannot return equal names can decline the query (Section 9), but does not rename a column. References to the columns follow the name resolution rules of the SQL engine that reads the relation.
 
 #### 3.8.2 JSON result binding
 
@@ -395,6 +395,7 @@ An engine reports each error with its code. If a query meets the conditions of s
 | 14 | `E_NO_ANCHOR` | A query without metrics has no anchor. | Section 5.6 |
 | 15 | `E_UNSUPPORTED_FILTER_PATH` | The filter has a dataset, and a metric, or the anchor, does not reach it. | Sections 5.3, 5.6 |
 | 16 | `E_AMBIGUOUS_PATH` | Two or more paths lead between datasets that the lowering joins, or two or more datasets qualify as the anchor. | Sections 4, 5.6 |
+| 17 | `E_UNSUPPORTED_QUERY` | The engine declines the query. | Section 9 |
 
 An error in row 12, 13, or 15 MUST identify the dimension or the filter, and a metric (or the anchor) that does not reach its dataset. Diagnostics SHOULD identify the relevant query parts, metrics, datasets, and relationships, and suggest a remedy when one exists (such as a Layer 2 query).
 
@@ -402,11 +403,13 @@ An error in row 12, 13, or 15 MUST identify the dimension or the filter, and a m
 
 ## 9. Conformance
 
-Conformance is semantic: each query must produce the specified error, or a result with the column count, column order, column types, and rows that Sections 3.6 and 5 specify. Query representations and result bindings define how queries, results, and errors are encoded, and interoperability between their implementations.
+Conformance is semantic: each query must produce the specified error, or a result with the column count, column order, column types, and rows that Sections 3.6 and 5 specify, unless the engine declines it. Query representations and result bindings define how queries, results, and errors are encoded, and interoperability between their implementations.
 
 An engine conforms if it satisfies Sections 3, 4, 5, and 8 through every query representation and result binding it offers. It need not generate SQL text, but SHOULD expose its lowering, for example through `EXPLAIN`.
 
 An engine MAY answer a query that this version rejects only when the query or the model requests that behavior explicitly, for example through an engine-defined query property or a `nonportable_extensions` entry. That answer is not portable behavior defined by this specification, and conformance to Sections 3, 4, 5, and 8 does not depend on it. Otherwise, the engine MUST raise the error that Section 8 specifies.
+
+An engine need not answer every query that this version answers. It MAY **decline** such a query with [`E_UNSUPPORTED_QUERY`](#8-errors) and remain conformant, but it MUST NOT answer the query differently. A conforming engine thus implements a subset of this specification, never a variant of it. The compliance suite covers the full behavior of this version, so the cases that an engine passes show how much of that behavior it supports.
 
 ---
 

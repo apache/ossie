@@ -28,7 +28,7 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a23_duplicate_output_names.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a24_duplicate_output_names.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -71,4 +71,4 @@ GROUP BY
 | C3          | C3          |         300 |
 +-------------+-------------+-------------+
 
-# End a23_duplicate_output_names.ost
+# End a24_duplicate_output_names.ost

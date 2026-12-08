@@ -28,7 +28,7 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a24_duplicate_names_across_branches.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a25_duplicate_names_across_branches.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -118,4 +118,4 @@ LEFT JOIN b_visits
 | NORTH  |            10 |               |             2 |
 +--------+---------------+---------------+---------------+
 
-# End a24_duplicate_names_across_branches.ost
+# End a25_duplicate_names_across_branches.ost
