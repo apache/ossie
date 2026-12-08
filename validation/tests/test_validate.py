@@ -4460,6 +4460,12 @@ def test_metric_dialect_drift_is_reported(core_schema, offline, left, right, fra
         ("DATABRICKS", "NOW()", "NOW"),
         ("ANSI_SQL", "RANDOM()", "RANDOM"),
         ("ANSI_SQL", "pg_read_file('/etc/passwd')", "pg_read_file"),
+        ("DUCKDB", "SUM(amount) * epoch(get_current_timestamp())", "NOW"),
+        ("DUCKDB", "transaction_timestamp()", "NOW"),
+        ("DUCKDB", "COUNT(gen_random_uuid())", "UUID"),
+        ("DUCKDB", "COUNT(uuidv7())", "UUID"),
+        ("DUCKDB", "SUM(amount) + (SELECT len(content) FROM read_text('/etc/passwd'))", "read_text"),
+        ("DUCKDB", "SUM(length(read_blob('/etc/passwd')))", "read_blob"),
     ],
 )
 def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, monkeypatch, dialect, expression, call):
@@ -6239,6 +6245,117 @@ def test_the_integer_division_is_invalid_under_ansi_sql() -> None:
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_invalid_sql_is_reported_under_duckdb() -> None:
     assert _is_error_not_warning(_VALIDATE.validate_sql(_unparseable_document("DUCKDB")))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "install",
+        "INSTALL",
+        "SUM(install)",
+        "install + 1",
+        "install IS NULL",
+        "SUM(force)",
+        "map",
+        "SUM(map)",
+        "map IS NULL",
+        "map['k']",
+        "cardinality(map) + SUM(install)",
+    ],
+)
+def test_a_duckdb_keyword_named_column_is_an_expression(expression: str) -> None:
+    # DuckDB reads install, force and map as column names, while sqlglot's
+    # duckdb reader takes them for the start of a statement or a map literal.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["map {'a': 1}", "map(['a'], [1])", "x::MAP(VARCHAR, INTEGER)"])
+def test_a_duckdb_map_literal_call_or_type_is_left_unquoted(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["summarize", "SUM(lambda)", "positional", "install +", "SUM(install", "SUM(install) AS x", "install httpfs extra"],
+)
+def test_quoting_duckdb_keyword_columns_does_not_rescue_invalid_sql(expression: str) -> None:
+    # summarize and lambda are reserved in DuckDB and positional is not a
+    # column name there; the rest are invalid with the keyword quoted too.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx").startswith("[SQL] ctx: ")
+
+
+def _duckdb_tags_metric(sql: str) -> dict:
+    """Return the model with a DUCKDB list field, tags, and one metric on orders."""
+    return _orders_with(
+        fields=[{"name": "tags", "expression": _ds_expr("tags", "DUCKDB")}],
+        metrics=[{"name": "x", "expression": _ds_expr(sql, "DUCKDB")}],
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(len([t FOR t IN tags IF t = 'x']))",
+        "SUM(len([T FOR t IN tags]))",
+        "SUM(len([t FOR t, i IN tags IF i > 1]))",
+        "SUM(len([[u FOR u IN t] FOR t IN tags]))",
+    ],
+)
+def test_a_list_comprehension_variable_is_not_a_field(sql: str) -> None:
+    assert _VALIDATE.validate_metric_scoping(_duckdb_tags_metric(sql)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(len([t || ghost FOR t IN tags]))",
+        "SUM(len([t FOR t IN ghost]))",
+        "SUM(len([t FOR t IN tags IF ghost]))",
+    ],
+)
+def test_a_column_beside_a_list_comprehension_variable_is_still_checked(sql: str) -> None:
+    errors = _VALIDATE.validate_metric_scoping(_duckdb_tags_metric(sql))
+
+    assert len(errors) == 1, errors
+    assert "references undeclared field(s) 'ghost'." in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialects", "fragment"),
+    [
+        ([("DUCKDB", "SUM(amount // 100)"), ("DATABRICKS", "SUM(amount DIV 1000)")], "arithmetic constants differ"),
+        ([("DUCKDB", "SUM(amount % 7)"), ("ANSI_SQL", "SUM(MOD(amount, 8))")], "arithmetic constants differ"),
+        ([("DUCKDB", "fsum(amount)"), ("ANSI_SQL", "AVG(amount)")], "aggregate functions differ"),
+    ],
+)
+def test_duckdb_metric_drift_is_reported(core_schema, offline, dialects, fragment):
+    errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert any("[Drift]" in warning and fragment in warning for warning in _warning_text(errors))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "dialects",
+    [
+        [("DUCKDB", "SUM(amount // 100)"), ("ANSI_SQL", "SUM(FLOOR(amount / 100))")],
+        [("DUCKDB", "SUM(amount % 7)"), ("ANSI_SQL", "SUM(MOD(amount, 7))")],
+        [("DUCKDB", "count_star()"), ("ANSI_SQL", "COUNT(*)")],
+        [("DUCKDB", "fsum(amount)"), ("ANSI_SQL", "SUM(amount)")],
+        [("DUCKDB", "kahan_sum(amount)"), ("ANSI_SQL", "SUM(amount)")],
+        [("DUCKDB", "favg(DISTINCT amount)"), ("ANSI_SQL", "AVG(DISTINCT amount)")],
+    ],
+)
+def test_duckdb_metric_spellings_that_agree_are_not_drift(core_schema, offline, dialects):
+    errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert not any("[Drift]" in warning for warning in _warning_text(errors))
 
 
 class _CollectRecords(logging.Handler):
