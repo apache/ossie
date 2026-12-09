@@ -41,6 +41,7 @@ from ossie.models import (
     OssieExpression,
     OssieField,
     OssieFieldExtendedMetadata,
+    OssieGlossaryPredicate,
     OssieGlossaryReference,
     OssieLinkMapping,
     OssieMeasurement,
@@ -59,6 +60,7 @@ from ossie.models import (
     OssieSemanticModel,
     OssieSemanticType,
     OssieSemanticTypeToken,
+    OssieSkosPredicate,
     OssieSortBy,
     OssieSortDirection,
     OssieTimeGranularity,
@@ -112,4 +114,6 @@ __all__ = [
     "OssieSortDirection",
     "OssieUnitReference",
     "OssieUnitSystem",
+    "OssieGlossaryPredicate",
+    "OssieSkosPredicate",
 ]

@@ -6841,3 +6841,54 @@ def test_monetary_with_another_quantity_kind_is_a_warning(quantity_kind: str, wa
         assert "semantic_type 'monetary' is paired with measurement.quantity_kind 'length'" in errors[0]
     else:
         assert errors == []
+
+
+def test_a_per_row_unit_may_not_name_its_own_field() -> None:
+    field = _with_metadata(_field("amount"), measurement={"unit": {"field": "AMOUNT"}})
+
+    errors = validate_extended_metadata(_document([_sales(field)], []))
+
+    assert errors == [
+        "[Reference] Field 'sales.amount' in model 'm': extended_metadata.measurement.unit.field names the field itself"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("unit", "display_format", "warns"),
+    [
+        ("%", "0.0%", True),
+        ("%", '0.0"%"', False),
+        ("%", "0.0\\%", False),
+        ("1", "0.0%", False),
+        ("%", "#,##0.0", False),
+    ],
+    ids=["double-scale", "quoted", "escaped", "fraction", "no-percent"],
+)
+def test_a_percent_unit_with_a_scaling_format_is_a_warning(unit: str, display_format: str, warns: bool) -> None:
+    metadata = {"measurement": {"quantity_kind": "percentage", "unit": unit}, "display_format": display_format}
+    document = _document([_sales(_with_metadata(_field("churn"), **metadata))], [])
+
+    errors = validate_extended_metadata(document)
+
+    if warns:
+        assert len(errors) == 1 and isinstance(errors[0], _VALIDATE.ValidationWarning)
+        assert "measurement.unit '%' stores hundredths" in errors[0]
+    else:
+        assert errors == []
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"semantic_type": "https://schema.org/My Type"},
+        {"glossary_references": [{"target": "nonsense"}]},
+        {"glossary_references": [{"target": "https://schema.org/Rate", "predicate": "DISTINCT_FROM"}]},
+    ],
+    ids=["semantic-type-whitespace", "target-without-scheme", "bare-predicate"],
+)
+def test_extended_metadata_uris_must_be_absolute(core_schema: dict, metadata: dict) -> None:
+    document = _document([_sales(_with_metadata(_field("amount"), **metadata))], [])
+
+    errors = _VALIDATE.validate_schema(document, core_schema)
+
+    assert len(errors) == 1 and "[Schema]" in errors[0]

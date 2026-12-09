@@ -3177,14 +3177,51 @@ def _monetary_warning(label: str, metadata: dict) -> ValidationWarning | None:
     return None
 
 
+def _scales_by_percent(pattern: object) -> bool:
+    """Return whether a display_format multiplies by 100: a % outside quotes and escapes."""
+    if not isinstance(pattern, str):
+        return False
+    quoted = escaped = False
+    for character in pattern:
+        if escaped:
+            escaped = False
+        elif character == "\\" and not quoted:
+            escaped = True
+        elif character == '"':
+            quoted = not quoted
+        elif character == "%" and not quoted:
+            return True
+    return False
+
+
+def _metadata_warnings(label: str, metadata: dict) -> list[ValidationWarning]:
+    """Return the warnings for one extended_metadata object."""
+    warnings = []
+    monetary = _monetary_warning(label, metadata)
+    if monetary:
+        warnings.append(monetary)
+    measurement = metadata.get("measurement")
+    unit = measurement.get("unit") if isinstance(measurement, dict) else None
+    display_format = metadata.get("display_format")
+    if unit == "%" and _scales_by_percent(display_format):
+        warnings.append(
+            ValidationWarning(
+                f"[Reference] Warning: {label}: measurement.unit '%' stores hundredths, and display_format "
+                f"'{display_format}' multiplies by 100 again; use unit '1', or quote the percent sign"
+            )
+        )
+    return warnings
+
+
 def validate_extended_metadata(data: dict) -> list[str]:
     """Check the references in extended_metadata that the schema cannot.
 
     A field's sort_by, when it is a name, must name another field of the same
     dataset, and sort_by references must not form a cycle. A per-row
     measurement unit must name a field: of the same dataset for a field or a
-    dataset-scoped metric, and dataset.field for a model-scoped metric. A
-    monetary value with another quantity_kind is a warning. Names compare
+    dataset-scoped metric, and dataset.field for a model-scoped metric, and
+    not the field itself. A monetary value with another quantity_kind, and a
+    '%' unit with a display_format that multiplies by 100, are warnings. Names compare
     case-insensitively, as field names do elsewhere.
     """
     if not isinstance(data, dict) or "datasets" not in data:
@@ -3227,14 +3264,14 @@ def validate_extended_metadata(data: dict) -> list[str]:
                         f"which is not a field of dataset '{dataset_name}'"
                     )
             unit_field = _unit_field(metadata)
-            if unit_field is not None and unit_field.casefold() not in names:
+            if unit_field is not None and unit_field.casefold() == owner.casefold():
+                errors.append(f"[Reference] {label}: extended_metadata.measurement.unit.field names the field itself")
+            elif unit_field is not None and unit_field.casefold() not in names:
                 errors.append(
                     f"[Reference] {label}: extended_metadata.measurement.unit.field names '{unit_field}', "
                     f"which is not a field of dataset '{dataset_name}'"
                 )
-            warning = _monetary_warning(label, metadata)
-            if warning:
-                errors.append(warning)
+            errors.extend(_metadata_warnings(label, metadata))
 
         reported: set[frozenset[str]] = set()
         for start in sorts:
@@ -3261,9 +3298,7 @@ def validate_extended_metadata(data: dict) -> list[str]:
                     f"[Reference] {label}: extended_metadata.measurement.unit.field names '{unit_field}', "
                     f"which is not a field of dataset '{dataset_name}'"
                 )
-            warning = _monetary_warning(label, metadata)
-            if warning:
-                errors.append(warning)
+            errors.extend(_metadata_warnings(label, metadata))
 
     for metric in data.get("metrics") or []:
         if not isinstance(metric, dict):
@@ -3279,9 +3314,7 @@ def validate_extended_metadata(data: dict) -> list[str]:
                     f"[Reference] {label}: extended_metadata.measurement.unit.field names '{unit_field}'; "
                     f"a model-scoped metric names a field as dataset.field"
                 )
-        warning = _monetary_warning(label, metadata)
-        if warning:
-            errors.append(warning)
+        errors.extend(_metadata_warnings(label, metadata))
 
     return errors
 

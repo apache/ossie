@@ -744,7 +744,7 @@ A classification of the value: a well-known token, or an absolute URI into an ex
 | `geographic` | Locations, such as a country or a latitude |
 | `identifier` | Identifiers and codes |
 
-A URI MUST include a scheme (`https:`, `urn:`), so a misspelled token, such as `monetory`, is a schema error rather than a URI. Use a URI where the token is too broad: `geographic` does not say whether `CA` is a country or a subdivision.
+A URI MUST include a scheme (`https:`, `urn:`) and no whitespace, so a misspelled token, such as `monetory`, is a schema error rather than a URI. It may name a type or a property in an external vocabulary, such as `https://schema.org/Country` or `https://schema.org/latitude`. Use a URI where the token is too broad: `geographic` does not say whether `CA` is a country or a subdivision.
 
 ```yaml
 semantic_type: https://schema.org/Country
@@ -764,7 +764,7 @@ What a numeric value represents. At least one property is required.
 | `unit` | string or object | Unit of the value. A fixed unit: for currency, an [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html) code (`USD`); otherwise a [UCUM](https://ucum.org/) code (`m`, `kg`, `h`, `%`, `1`). Or `{field: name}`, a field holding each row's unit |
 | `unit_system` | string (enum) | `si`, `imperial`, `custom` |
 
-**Scale.** The scale of a value comes from `unit` alone; `quantity_kind` does not imply one. `unit: "1"` is a plain number, so a rate stored as a fraction (`1.07` for 107%) uses `"1"`. `unit: "%"` means the value is in hundredths (`107`). With no `unit`, the scale is unspecified. The `display_format` `0.0%` multiplies by 100, so it pairs with `unit: "1"`.
+**Scale.** The scale of a value comes from `unit` alone; `quantity_kind` does not imply one. `unit: "1"` is a plain number, so a rate stored as a fraction (`1.07` for 107%) uses `"1"`. `unit: "%"` means the value is in hundredths (`107`). With no `unit`, the scale is unspecified. The `display_format` `0.0%` multiplies by 100, so it pairs with `unit: "1"`. A value with `unit: "%"` takes a quoted percent sign, such as `0.0"%"`; validation warns otherwise.
 
 **Recommended `quantity_kind` values.** `quantity_kind` is free text; producers SHOULD use these values where they apply.
 
@@ -784,7 +784,7 @@ What a numeric value represents. At least one property is required.
 - Consumers SHOULD derive the currency symbol and its placement from `unit` and the viewer's locale ([Unicode CLDR](https://unicode.org/reports/tr35/tr35-numbers.html#Currencies)).
 - With no `unit`, the currency is unspecified. A consumer MUST NOT infer it from a symbol in `display_format` or from the viewer's locale.
 
-**Per-row unit.** `unit: {field: name}` reads each row's unit from a field, for a column holding amounts in several currencies. On a field or a dataset-scoped metric, `name` is a field of the same dataset; on a model-scoped metric, it is `dataset.field`. The field MUST exist. An aggregate over values with a per-row unit has a single unit only where the unit field is constant: the query groups by it or filters to one value. Otherwise the unit of the result is unspecified, and a consumer MUST NOT present it as one unit. Ossie does not convert units.
+**Per-row unit.** `unit: {field: name}` reads each row's unit from a field, for a column holding amounts in several currencies. On a field or a dataset-scoped metric, `name` is a field of the same dataset; on a model-scoped metric, it is `dataset.field`. The field MUST exist and MUST NOT be the field itself. An aggregate over values with a per-row unit has a single unit only where the unit field is constant: the query groups by it or filters to one value. Otherwise the unit of the result is unspecified, and a consumer MUST NOT present it as one unit. Ossie does not convert units.
 
 ```yaml
 - name: amount
@@ -837,11 +837,13 @@ Links to concepts in external glossaries, ontologies or standards.
 
 | Property | Type | Required | Description |
 |----------|------|----------|-------------|
-| `target` | string (URI) | Yes | URI of the concept |
-| `predicate` | string | No | Relationship to the concept. Defaults to `exactMatch` |
+| `target` | string (URI) | Yes | URI of the concept, in any scheme, such as `https:` or `urn:`. Consumers need not be able to dereference it |
+| `predicate` | string | No | A SKOS mapping property, or an absolute IRI. Defaults to `exactMatch` |
 | `provenance` | string | No | Origin of the reference, such as `manual` or a tool name |
 
-The baseline predicates are the [SKOS](https://www.w3.org/TR/skos-reference/#mapping) mapping properties: `exactMatch`, `closeMatch`, `broadMatch`, `narrowMatch` and `relatedMatch`. The vocabulary is open; other predicates, such as `DISTINCT_FROM`, are valid.
+The baseline predicates are the [SKOS](https://www.w3.org/TR/skos-reference/#mapping) mapping properties: `exactMatch`, `closeMatch`, `broadMatch`, `narrowMatch` and `relatedMatch`. Any other predicate MUST be an absolute IRI, so that two tools cannot give one name different meanings.
+
+`glossary_references` links to vocabularies outside Ossie. A link from a field or metric to an Ossie ontology concept belongs in a [mapping document](../ontology/ontology.md#mapping-documents); where both are present, the mapping document takes precedence.
 
 ```yaml
 glossary_references:

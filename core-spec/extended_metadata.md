@@ -104,11 +104,13 @@ Proposed as one `default_sort` object with a `by_field` key. Review separated th
 
 ### `glossary_references`
 
-Links to concepts in external glossaries and ontologies, with the SKOS mapping properties as the baseline predicates. The predicate vocabulary is open, so assertions such as `DISTINCT_FROM` remain valid.
+Links to concepts in glossaries and ontologies outside Ossie. The baseline predicates are the SKOS mapping properties; any other predicate is an absolute IRI, so two tools cannot give one name different meanings ([review](https://github.com/apache/ossie/pull/880#issuecomment-7493101032)). A target may use any URI scheme, because many glossaries identify terms by internal IDs. A link to an Ossie ontology concept belongs in a mapping document, which takes precedence.
+
+Review also asked how `glossary_references` relates to `knowledge_refs` in [#748](https://github.com/apache/ossie/pull/748): one links to a concept, the other to a document. Whichever of the two merges second states the distinction in the specification.
 
 ### Validation
 
-The specification's reference rules are checked by `validation/validate.py` ([thread](https://github.com/apache/ossie/pull/287#issuecomment-6428926549)): a `sort_by` field must exist in the same dataset, must not name its owner and must not form a cycle; a per-row unit field must exist; `monetary` with another `quantity_kind` is a warning. Duplicate values in a `sort_by` list are a schema error. Whether each value of a field has one sort key value depends on the data and is not checked.
+The specification's reference rules are checked by `validation/validate.py` ([thread](https://github.com/apache/ossie/pull/287#issuecomment-6428926549)): a `sort_by` field must exist in the same dataset, must not name its owner and must not form a cycle; a per-row unit field must exist and must not be the field itself. Two combinations are warnings: `monetary` with another `quantity_kind`, and a `%` unit with a format that multiplies by 100 ([review](https://github.com/apache/ossie/pull/880#pullrequestreview-6200841464)). URIs in `semantic_type` and `glossary_references` are checked by the schema: a scheme, then no whitespace. Duplicate values in a `sort_by` list are a schema error. Whether each value of a field has one sort key value depends on the data and is not checked.
 
 ## Review decisions
 
@@ -128,4 +130,7 @@ The specification's reference rules are checked by `validation/validate.py` ([th
 | Sort preference vs. sort key | `default_sort` keeps `direction` and `nulls`; `sort_by` takes a field name or a value list, on fields only | [djwaldo](https://github.com/apache/ossie/pull/287#issuecomment-6966310073), [christianeu-db](https://github.com/apache/ossie/pull/287#discussion_r4390677379) |
 | Sort by an expression | Deferred | [christianeu-db](https://github.com/apache/ossie/pull/287#discussion_r4390738771) |
 | Validate references | Checked in `validate.py`, with negative tests | [eisber](https://github.com/apache/ossie/pull/287#issuecomment-6428926549) |
+| URI syntax | Scheme and no whitespace, in the schema; `semantic_type` may name a type or a property | [ayushtkn](https://github.com/apache/ossie/pull/880#pullrequestreview-6200841464) |
+| Glossary predicates and targets | SKOS name or absolute IRI; any target scheme; mapping documents take precedence | [purvaja10-source](https://github.com/apache/ossie/pull/880#issuecomment-7493101032) |
+| `glossary_references` vs. `knowledge_refs` | Stated by whichever of #880 and #748 merges second | [purvaja10-source](https://github.com/apache/ossie/pull/880#issuecomment-7493101032) |
 | Rationale in the repository | This document | [djwaldo](https://github.com/apache/ossie/pull/287#issuecomment-6966310073) |

@@ -182,8 +182,8 @@
         },
         {
           "type": "string",
-          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
-          "description": "Absolute URI with a scheme, e.g. https://schema.org/Country"
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:\\S*$",
+          "description": "Absolute URI with a scheme and no whitespace, naming a type or a property in an external vocabulary, e.g. https://schema.org/Country"
         }
       ]
     },
@@ -291,14 +291,24 @@
       "properties": {
         "target": {
           "type": "string",
-          "format": "uri",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:\\S*$",
           "minLength": 1,
-          "description": "URI of the concept"
+          "description": "URI of the concept, in any scheme (https:, urn:, ...). It need not be dereferenceable."
         },
         "predicate": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Relationship to the concept. Baseline: the SKOS mapping properties exactMatch (the default), closeMatch, broadMatch, narrowMatch, relatedMatch. Open vocabulary."
+          "description": "Relationship to the concept: a SKOS mapping property, or an absolute IRI. Defaults to exactMatch.",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": ["exactMatch", "closeMatch", "broadMatch", "narrowMatch", "relatedMatch"],
+              "description": "SKOS mapping property"
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:\\S*$",
+              "description": "Absolute IRI of another predicate"
+            }
+          ]
         },
         "provenance": {
           "type": "string",

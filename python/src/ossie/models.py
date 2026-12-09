@@ -387,7 +387,10 @@ class OssieSemanticTypeToken(str, Enum):  # noqa: UP042
 
 # The URI form requires a scheme, which keeps it disjoint from the token form:
 # a misspelled token such as "monetory" matches neither and is rejected.
-OssieSemanticType = OssieSemanticTypeToken | Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9+.-]*:")]
+# An absolute URI: a scheme, then no whitespace. Shared by semantic_type and glossary references.
+_ABSOLUTE_IRI = r"^[A-Za-z][A-Za-z0-9+.-]*:\S*$"
+
+OssieSemanticType = OssieSemanticTypeToken | Annotated[str, Field(pattern=_ABSOLUTE_IRI)]
 
 
 class OssieUnitSystem(str, Enum):  # noqa: UP042
@@ -470,14 +473,28 @@ OssieSortBy = (
 )
 
 
+class OssieSkosPredicate(str, Enum):  # noqa: UP042
+    """SKOS mapping properties, the baseline glossary predicates."""
+
+    EXACT_MATCH = "exactMatch"
+    CLOSE_MATCH = "closeMatch"
+    BROAD_MATCH = "broadMatch"
+    NARROW_MATCH = "narrowMatch"
+    RELATED_MATCH = "relatedMatch"
+
+
+# Any other predicate is an absolute IRI, so two tools cannot give one name different meanings.
+OssieGlossaryPredicate = OssieSkosPredicate | Annotated[str, Field(pattern=_ABSOLUTE_IRI)]
+
+
 class OssieGlossaryReference(BaseModel):
     """Link to a concept in an external glossary, ontology or standard."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    target: str = Field(min_length=1)
-    # Open vocabulary; the SKOS mapping properties are the baseline.
-    predicate: str | None = Field(default=None, min_length=1)
+    # Any URI scheme; it need not be dereferenceable.
+    target: str = Field(min_length=1, pattern=_ABSOLUTE_IRI)
+    predicate: OssieGlossaryPredicate | None = None
     provenance: str | None = Field(default=None, min_length=1)
 
 

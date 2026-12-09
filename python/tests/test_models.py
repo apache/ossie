@@ -48,6 +48,7 @@ from ossie import (
     OssieRelationship,
     OssieSemanticModel,
     OssieSemanticTypeToken,
+    OssieSkosPredicate,
     OssieSortDirection,
     OssieTimeGranularity,
     OssieUnitReference,
@@ -998,7 +999,7 @@ def test_semantic_type_accepts_a_token_or_a_uri(value: str) -> None:
     assert metadata.semantic_type == value
 
 
-@pytest.mark.parametrize("value", ["monetory", "Monetary", "schema.org/Country"])
+@pytest.mark.parametrize("value", ["monetory", "Monetary", "schema.org/Country", "https://schema.org/My Type"])
 def test_semantic_type_rejects_a_misspelled_token(value: str) -> None:
     with pytest.raises(ValidationError):
         OssieFieldExtendedMetadata.model_validate({"semantic_type": value})
@@ -1054,10 +1055,36 @@ def test_sort_by_is_not_accepted_on_a_metric() -> None:
 
 
 def test_glossary_reference_requires_a_target() -> None:
-    reference = OssieGlossaryReference.model_validate(
-        {"target": "https://schema.org/MonetaryAmount", "predicate": "DISTINCT_FROM"}
-    )
-
-    assert reference.predicate == "DISTINCT_FROM"
     with pytest.raises(ValidationError):
         OssieGlossaryReference.model_validate({"predicate": "exactMatch"})
+
+
+@pytest.mark.parametrize("target", ["https://schema.org/MonetaryAmount", "urn:glossary:term:4711"])
+@pytest.mark.parametrize("predicate", ["exactMatch", "https://example.org/governance#distinctFrom"])
+def test_glossary_reference_accepts_any_uri_scheme_and_a_skos_or_iri_predicate(target: str, predicate: str) -> None:
+    reference = OssieGlossaryReference.model_validate({"target": target, "predicate": predicate})
+
+    assert reference.target == target
+    assert reference.predicate == predicate
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"target": "nonsense"},
+        {"target": "https://schema.org/My Type"},
+        {"target": "https://schema.org/MonetaryAmount", "predicate": "DISTINCT_FROM"},
+        {"target": "https://schema.org/MonetaryAmount", "predicate": "exactmatch"},
+    ],
+    ids=["no-scheme", "whitespace", "bare-predicate", "misspelled-skos"],
+)
+def test_glossary_reference_rejects_what_the_schema_rejects(data: dict) -> None:
+    with pytest.raises(ValidationError):
+        OssieGlossaryReference.model_validate(data)
+
+
+def test_skos_predicates_match_core_schema() -> None:
+    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
+    predicate = json.loads(schema_path.read_text())["$defs"]["GlossaryReference"]["properties"]["predicate"]
+
+    assert [member.value for member in OssieSkosPredicate] == predicate["anyOf"][0]["enum"]

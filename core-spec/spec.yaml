@@ -329,8 +329,8 @@ fields:
 
       # Optional: Links to concepts in external glossaries or ontologies
       glossary_references:
-        - target: string      # URI
-          predicate: string   # exactMatch (default), closeMatch, broadMatch, narrowMatch, relatedMatch
+        - target: string      # URI, any scheme (https:, urn:)
+          predicate: string   # SKOS mapping property (default exactMatch) or an absolute IRI
           provenance: string
 
     # Optional: Vendor-specific attributes for extensibility
