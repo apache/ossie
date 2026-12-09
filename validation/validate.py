@@ -1802,7 +1802,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     compliance/expressions/invalid.txt is the must-reject list for a parser of
     OSSIE_SQL_2026. sqlglot still accepts INTERVAL (Postgres / BigQuery date
     arithmetic; portable date add is DATEADD), an empty IN list, juxtaposition
-    parsed as an alias (`a b`, `a IS`), and DISTINCT with no argument. SELECT
+    parsed as an alias (`a b`, `a IS`), DISTINCT with no argument, and an
+    AT TIME ZONE whose zone is not a string literal. SELECT
     stays deferred. Vendor dialects are not checked here, so a Postgres
     INTERVAL or BigQuery DATE_ADD(..., INTERVAL ...) dialect entry still
     passes. getattr skips names a given sqlglot version does not ship.
@@ -1853,6 +1854,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     interval_cls = getattr(exp, "Interval", None)
     if interval_cls is not None and next(tree.find_all(interval_cls), None) is not None:
         return f"[SQL] {context}: INTERVAL is not part of OSSIE_SQL_2026"
+
+    at_time_zone_cls = getattr(exp, "AtTimeZone", None)
+    if at_time_zone_cls is not None:
+        for node in tree.find_all(at_time_zone_cls):
+            # expression_language.md, "Time Zone Names": the zone is a string
+            # literal. Whether it names an IANA zone needs a time zone database
+            # and is left to the engine.
+            zone = node.args.get("zone")
+            if not (isinstance(zone, exp.Literal) and zone.is_string):
+                return f"[SQL] {context}: the zone of AT TIME ZONE must be a string literal"
 
     in_cls = getattr(exp, "In", None)
     if in_cls is not None:
@@ -1910,7 +1921,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     Alias root (juxtaposition or a trailing `AS`) are rejected in every
     dialect. Top-level SELECT is not rejected here. OSSIE_SQL_2026 is also
     checked against the portable language (see `_portable_sql_construct_error`):
-    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
+    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, an
+    AT TIME ZONE zone that is not a string literal, a
     window function without an OVER clause, a call to the reserved METRIC
     function, and vendor syntax the grammar has no rule for are errors.
     """
