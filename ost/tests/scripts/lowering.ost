@@ -85,6 +85,9 @@ datasets:
       - name: return_count
         expression:
           sql: COUNT(*)
+      - name: adjusted
+        expression:
+          sql: 2 * COALESCE(SUM(amount), COUNT(*) + 1)
       - name: approx_returns
         expression:
           sql: APPROX_COUNT_DISTINCT(return_id)
@@ -289,9 +292,10 @@ LEFT JOIN b_returns
 
 # A missing branch row takes each component's empty-input value: 0 for
 # COUNT, and for COALESCE(SUM(amount), 0), its value over no rows.
+# WEST has no returns, so adjusted is 2 * (0 + 1), not 2 * 0 + 1.
 executeLower("shop_model", {
   "dimensions": ["customers.region"],
-  "metrics": ["orders.revenue_or_zero", "orders_per_return"]
+  "metrics": ["orders.revenue_or_zero", "orders_per_return", "returns.adjusted"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
 -- orders.c1 is COUNT(order_id)
@@ -311,7 +315,8 @@ WITH b_orders AS (
   SELECT
     customers.region,
     1 AS present,
-    AGG(returns.c2) AS c2
+    AGG(returns.c2) AS c2,
+    AGG(returns.adjusted) AS adjusted
   FROM shop_model.returns
   LEFT JOIN shop_model.customers
     ON returns.customer_id = customers.customer_id
@@ -329,20 +334,25 @@ WITH b_orders AS (
 SELECT
   keys.region,
   CASE WHEN b_orders.present IS NULL THEN 0 ELSE b_orders.revenue_or_zero END AS revenue_or_zero,
-  CAST(CASE WHEN b_orders.present IS NULL THEN 0 ELSE b_orders.c1 END AS DOUBLE) / NULLIF(CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.c2 END, 0) AS orders_per_return
+  CAST(CASE WHEN b_orders.present IS NULL THEN 0 ELSE b_orders.c1 END AS DOUBLE) / NULLIF(CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.c2 END, 0) AS orders_per_return,
+  CASE
+    WHEN b_returns.present IS NULL
+    THEN 2 * COALESCE(NULL, 0 + 1)
+    ELSE b_returns.adjusted
+  END AS adjusted
 FROM keys
 LEFT JOIN b_orders
   ON b_orders.region IS NOT DISTINCT FROM keys.region
 LEFT JOIN b_returns
   ON b_returns.region IS NOT DISTINCT FROM keys.region
 |} : string
-+--------+-----------------+-------------------+
-| region | revenue_or_zero | orders_per_return |
-+--------+-----------------+-------------------+
-| EAST   |             150 |               2.0 |
-| WEST   |              30 |                   |
-| NORTH  |               0 |               0.0 |
-+--------+-----------------+-------------------+
++--------+-----------------+-------------------+----------+
+| region | revenue_or_zero | orders_per_return | adjusted |
++--------+-----------------+-------------------+----------+
+| NORTH  |               0 |               0.0 |       10 |
+| EAST   |             150 |               2.0 |       20 |
+| WEST   |              30 |                   |        2 |
++--------+-----------------+-------------------+----------+
 
 # Errors that the binding of Section 3.7 defines.
 lower("shop_model", [1]);

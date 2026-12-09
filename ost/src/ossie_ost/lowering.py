@@ -629,7 +629,9 @@ class _Lowerer:
                 args = [a for a in [node.this, *node.expressions] if not isinstance(a, exp.Null)]
                 if not args:
                     return exp.null()
-                if len(args) == 1:
+                # Keep the call around compound expressions: in 2 * COALESCE(NULL, 0 + 1)
+                # substituting the addition directly would produce 2 * 0 + 1.
+                if len(args) == 1 and isinstance(args[0], exp.Literal):
                     return args[0]
             return node
 
