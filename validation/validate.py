@@ -3152,6 +3152,173 @@ def embedded_semantic_models(document: dict) -> Iterator[tuple[str, dict]]:
             yield f"ontology_mappings -> {index} -> semantic_model", model
 
 
+def _extended_metadata(member: object) -> dict:
+    """Return the extended_metadata object of a field or metric, or {} when absent or malformed."""
+    metadata = member.get("extended_metadata") if isinstance(member, dict) else None
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _unit_field(metadata: dict) -> str | None:
+    """Return the field named by a per-row measurement unit, if there is one."""
+    measurement = metadata.get("measurement")
+    unit = measurement.get("unit") if isinstance(measurement, dict) else None
+    field = unit.get("field") if isinstance(unit, dict) else None
+    return field if isinstance(field, str) and field else None
+
+
+def _monetary_warning(label: str, metadata: dict) -> ValidationWarning | None:
+    measurement = metadata.get("measurement")
+    kind = measurement.get("quantity_kind") if isinstance(measurement, dict) else None
+    if metadata.get("semantic_type") == "monetary" and isinstance(kind, str) and kind.casefold() != "currency":
+        return ValidationWarning(
+            f"[Reference] Warning: {label}: semantic_type 'monetary' is paired with measurement.quantity_kind "
+            f"'{kind}'; a monetary value has quantity_kind 'currency'"
+        )
+    return None
+
+
+def _scales_by_percent(pattern: object) -> bool:
+    """Return whether a display_format multiplies by 100: a % outside quotes and escapes."""
+    if not isinstance(pattern, str):
+        return False
+    quoted = escaped = False
+    for character in pattern:
+        if escaped:
+            escaped = False
+        elif character == "\\" and not quoted:
+            escaped = True
+        elif character == '"':
+            quoted = not quoted
+        elif character == "%" and not quoted:
+            return True
+    return False
+
+
+def _metadata_warnings(label: str, metadata: dict) -> list[ValidationWarning]:
+    """Return the warnings for one extended_metadata object."""
+    warnings = []
+    monetary = _monetary_warning(label, metadata)
+    if monetary:
+        warnings.append(monetary)
+    measurement = metadata.get("measurement")
+    unit = measurement.get("unit") if isinstance(measurement, dict) else None
+    display_format = metadata.get("display_format")
+    if unit == "%" and _scales_by_percent(display_format):
+        warnings.append(
+            ValidationWarning(
+                f"[Reference] Warning: {label}: measurement.unit '%' stores hundredths, and display_format "
+                f"'{display_format}' multiplies by 100 again; use unit '1', or quote the percent sign"
+            )
+        )
+    return warnings
+
+
+def validate_extended_metadata(data: dict) -> list[str]:
+    """Check the references in extended_metadata that the schema cannot.
+
+    A field's sort_by, when it is a name, must name another field of the same
+    dataset, and sort_by references must not form a cycle. A per-row
+    measurement unit must name a field: of the same dataset for a field or a
+    dataset-scoped metric, and dataset.field for a model-scoped metric, and
+    not the field itself. A monetary value with another quantity_kind, and a
+    '%' unit with a display_format that multiplies by 100, are warnings. Names compare
+    case-insensitively, as field names do elsewhere.
+    """
+    if not isinstance(data, dict) or "datasets" not in data:
+        return []
+    model_name = data.get("name", "<unnamed>")
+    errors: list[str] = []
+    fields_by_dataset: dict[str, dict[str, str]] = {}
+
+    for dataset in data.get("datasets") or []:
+        if not isinstance(dataset, dict):
+            continue
+        dataset_name = dataset.get("name", "<unnamed>")
+        fields = [f for f in dataset.get("fields") or [] if isinstance(f, dict) and isinstance(f.get("name"), str)]
+        names = {f["name"].casefold(): f["name"] for f in fields}
+        fields_by_dataset[str(dataset_name).casefold()] = names
+        metric_names = {
+            m["name"].casefold() for m in dataset.get("metrics") or [] if isinstance(m, dict) and isinstance(m.get("name"), str)
+        }
+        sorts: dict[str, str] = {}
+
+        for field in fields:
+            owner = field["name"]
+            label = f"Field '{dataset_name}.{owner}' in model '{model_name}'"
+            metadata = _extended_metadata(field)
+            sort_by = metadata.get("sort_by")
+            if isinstance(sort_by, str) and sort_by:
+                target = sort_by.casefold()
+                if target == owner.casefold():
+                    errors.append(f"[Reference] {label}: extended_metadata.sort_by names the field itself")
+                elif target in names:
+                    sorts[owner.casefold()] = target
+                elif target in metric_names:
+                    errors.append(
+                        f"[Reference] {label}: extended_metadata.sort_by names metric '{sort_by}'; "
+                        f"it must name a field of dataset '{dataset_name}'"
+                    )
+                else:
+                    errors.append(
+                        f"[Reference] {label}: extended_metadata.sort_by names '{sort_by}', "
+                        f"which is not a field of dataset '{dataset_name}'"
+                    )
+            unit_field = _unit_field(metadata)
+            if unit_field is not None and unit_field.casefold() == owner.casefold():
+                errors.append(f"[Reference] {label}: extended_metadata.measurement.unit.field names the field itself")
+            elif unit_field is not None and unit_field.casefold() not in names:
+                errors.append(
+                    f"[Reference] {label}: extended_metadata.measurement.unit.field names '{unit_field}', "
+                    f"which is not a field of dataset '{dataset_name}'"
+                )
+            errors.extend(_metadata_warnings(label, metadata))
+
+        reported: set[frozenset[str]] = set()
+        for start in sorts:
+            path = [start]
+            while path[-1] in sorts and sorts[path[-1]] not in path:
+                path.append(sorts[path[-1]])
+            if path[-1] in sorts and sorts[path[-1]] in path:
+                loop = path[path.index(sorts[path[-1]]) :]
+                if frozenset(loop) not in reported:
+                    reported.add(frozenset(loop))
+                    chain = " -> ".join(names[n] for n in loop + [loop[0]])
+                    errors.append(
+                        f"[Reference] Fields of dataset '{dataset_name}' in model '{model_name}' form a sort_by cycle: {chain}"
+                    )
+
+        for metric in dataset.get("metrics") or []:
+            if not isinstance(metric, dict):
+                continue
+            label = f"Metric '{dataset_name}.{metric.get('name', '<unnamed>')}' in model '{model_name}'"
+            metadata = _extended_metadata(metric)
+            unit_field = _unit_field(metadata)
+            if unit_field is not None and unit_field.casefold() not in names:
+                errors.append(
+                    f"[Reference] {label}: extended_metadata.measurement.unit.field names '{unit_field}', "
+                    f"which is not a field of dataset '{dataset_name}'"
+                )
+            errors.extend(_metadata_warnings(label, metadata))
+
+    for metric in data.get("metrics") or []:
+        if not isinstance(metric, dict):
+            continue
+        label = f"Metric '{metric.get('name', '<unnamed>')}' in model '{model_name}'"
+        metadata = _extended_metadata(metric)
+        unit_field = _unit_field(metadata)
+        if unit_field is not None:
+            dataset_part, _, field_part = unit_field.partition(".")
+            names = fields_by_dataset.get(dataset_part.casefold())
+            if not field_part or names is None or field_part.casefold() not in names:
+                errors.append(
+                    f"[Reference] {label}: extended_metadata.measurement.unit.field names '{unit_field}'; "
+                    f"a model-scoped metric names a field as dataset.field"
+                )
+        errors.extend(_metadata_warnings(label, metadata))
+
+    return errors
+
+
 def validate_semantic_model(data: dict) -> list[str]:
     """Run the core checks that apply to one semantic model document."""
     if not isinstance(data, dict) or "datasets" not in data:
@@ -3169,6 +3336,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_field_aggregates(data))
     errors.extend(validate_sql(data))
     errors.extend(validate_metric_agreement(data))
+    errors.extend(validate_extended_metadata(data))
     return errors
 
 

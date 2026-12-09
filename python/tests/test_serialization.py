@@ -315,6 +315,9 @@ def _fully_populated_document() -> dict:
         "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}],
     }
     ai_context = {"instructions": "i", "synonyms": ["s"], "examples": ["e"]}
+    measurement = {"quantity_kind": "currency", "unit": "USD", "unit_system": "custom"}
+    default_sort = {"direction": "desc", "nulls": "last"}
+    glossary_reference = {"target": "https://schema.org/MonetaryAmount", "predicate": "exactMatch", "provenance": "manual"}
     extensions = [{"vendor_name": "DB_VENDOR", "data": "{}"}]
     return {
         "version": "0.3.0.dev0",
@@ -346,6 +349,12 @@ def _fully_populated_document() -> dict:
                             "default_time_granularity": "month",
                             "hidden": False,
                             "group_labels": ["g"],
+                            "display_format": "#,##0.00",
+                            "semantic_type": "monetary",
+                            "measurement": dict(measurement),
+                            "default_sort": dict(default_sort),
+                            "sort_by": ["a", "b"],
+                            "glossary_references": [dict(glossary_reference)],
                         },
                         "nonportable_extensions": list(extensions),
                     }
@@ -358,7 +367,16 @@ def _fully_populated_document() -> dict:
                         "datatype": "Decimal",
                         "ai_context": dict(ai_context),
                         "display_name": "Total Amount",
-                        "extended_metadata": {"desired_direction": "higher_is_better", "hidden": False, "group_labels": ["g"]},
+                        "extended_metadata": {
+                            "desired_direction": "higher_is_better",
+                            "hidden": False,
+                            "group_labels": ["g"],
+                            "display_format": "#,##0.00",
+                            "semantic_type": "monetary",
+                            "measurement": dict(measurement),
+                            "default_sort": dict(default_sort),
+                            "glossary_references": [dict(glossary_reference)],
+                        },
                         "nonportable_extensions": list(extensions),
                     }
                 ],
@@ -384,7 +402,16 @@ def _fully_populated_document() -> dict:
                 "datatype": "Decimal",
                 "ai_context": dict(ai_context),
                 "display_name": "Revenue",
-                "extended_metadata": {"desired_direction": "higher_is_better", "hidden": False, "group_labels": ["g"]},
+                "extended_metadata": {
+                    "desired_direction": "higher_is_better",
+                    "hidden": False,
+                    "group_labels": ["g"],
+                    "display_format": "#,##0.00",
+                    "semantic_type": "monetary",
+                    "measurement": dict(measurement),
+                    "default_sort": dict(default_sort),
+                    "glossary_references": [dict(glossary_reference)],
+                },
                 "nonportable_extensions": list(extensions),
             }
         ],

@@ -6696,3 +6696,199 @@ def test_a_validation_that_finishes_does_not_unquiet_one_still_running(monkeypat
 
     assert [record.getMessage() for record in records] == []
     assert level_after == logging.WARNING
+
+
+# ---------------------------------------------------------------------------
+# Extended metadata references
+# ---------------------------------------------------------------------------
+
+validate_extended_metadata = _VALIDATE.validate_extended_metadata
+
+
+def _with_metadata(field: dict, **metadata) -> dict:
+    return {**field, "extended_metadata": metadata}
+
+
+def _sales(*fields: dict, metrics: list[dict] | None = None) -> dict:
+    dataset = {"name": "sales", "source": "db.s.sales", "fields": list(fields)}
+    if metrics is not None:
+        dataset["metrics"] = metrics
+    return dataset
+
+
+def _all_errors(document: dict, core_schema: dict) -> list[str]:
+    return [e for e in _VALIDATE.validate_document(document, core_schema) if not isinstance(e, _VALIDATE.ValidationWarning)]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param(
+            [_with_metadata(_field("month_name"), sort_by="month_number"), _field("month_number")],
+            id="month-name-by-month-number",
+        ),
+        pytest.param([_with_metadata(_field("size"), sort_by=["small", "medium", "large"])], id="value-list"),
+        pytest.param([_with_metadata(_field("size"), sort_by=["large"])], id="incomplete-value-list"),
+        pytest.param(
+            [_with_metadata(_field("month_name"), sort_by="MONTH_NUMBER"), _field("month_number")], id="case-insensitive"
+        ),
+        pytest.param(
+            [
+                _with_metadata(_field("amount"), measurement={"quantity_kind": "currency", "unit": {"field": "currency_code"}}),
+                _field("currency_code"),
+            ],
+            id="per-row-currency",
+        ),
+    ],
+)
+def test_extended_metadata_accepts_valid_references(core_schema: dict, fields: list[dict]) -> None:
+    document = _document([_sales(*fields)], [])
+
+    assert validate_extended_metadata(document) == []
+    assert _all_errors(document, core_schema) == []
+
+
+@pytest.mark.parametrize(
+    ("sort_by", "expected"),
+    [
+        ("month_numbr", "names 'month_numbr', which is not a field of dataset 'sales'"),
+        ("customer_id", "names 'customer_id', which is not a field of dataset 'sales'"),
+        ("month_name", "names the field itself"),
+        ("total_sales", "names metric 'total_sales'; it must name a field of dataset 'sales'"),
+    ],
+    ids=["unknown-field", "field-of-another-dataset", "self-reference", "metric"],
+)
+def test_sort_by_must_name_another_field_of_the_same_dataset(sort_by: str, expected: str) -> None:
+    metric = {"name": "total_sales", "expression": {"sql": "COUNT(month_number)"}}
+    dataset = _sales(_with_metadata(_field("month_name"), sort_by=sort_by), _field("month_number"), metrics=[metric])
+
+    errors = validate_extended_metadata(_document([dataset, _ORDERS], []))
+
+    assert errors == [f"[Reference] Field 'sales.month_name' in model 'm': extended_metadata.sort_by {expected}"]
+
+
+def test_a_sort_by_cycle_is_reported_once() -> None:
+    dataset = _sales(
+        _with_metadata(_field("a"), sort_by="b"),
+        _with_metadata(_field("b"), sort_by="c"),
+        _with_metadata(_field("c"), sort_by="a"),
+        _with_metadata(_field("d"), sort_by="a"),
+    )
+
+    errors = validate_extended_metadata(_document([dataset], []))
+
+    assert errors == ["[Reference] Fields of dataset 'sales' in model 'm' form a sort_by cycle: a -> b -> c -> a"]
+
+
+def test_a_sort_by_value_list_may_not_repeat_a_value(core_schema: dict) -> None:
+    document = _document([_sales(_with_metadata(_field("size"), sort_by=["small", "large", "small"]))], [])
+
+    errors = _VALIDATE.validate_schema(document, core_schema)
+
+    assert len(errors) == 1 and "sort_by" in errors[0] and "[Schema]" in errors[0]
+
+
+def test_sort_by_is_not_accepted_on_a_metric(core_schema: dict) -> None:
+    metric = {"name": "total", "expression": {"sql": "COUNT(size)"}, "extended_metadata": {"sort_by": "size"}}
+    document = _document([_sales(_field("size"), metrics=[metric])], [])
+
+    errors = _VALIDATE.validate_schema(document, core_schema)
+
+    assert len(errors) == 1 and "'sort_by' was unexpected" in errors[0]
+
+
+def test_a_per_row_unit_must_name_a_field() -> None:
+    unit = {"measurement": {"quantity_kind": "currency", "unit": {"field": "currency"}}}
+    dataset = _sales(
+        _with_metadata(_field("amount"), **unit),
+        _field("currency_code"),
+        metrics=[{"name": "total", "expression": {"sql": "SUM(amount)"}, "extended_metadata": unit}],
+    )
+    document = _document([dataset], [])
+    document["metrics"] = [
+        {"name": "revenue", "expression": {"sql": "SUM(sales.amount)"}, "extended_metadata": unit},
+        {
+            "name": "revenue_ok",
+            "expression": {"sql": "SUM(sales.amount)"},
+            "extended_metadata": {"measurement": {"unit": {"field": "sales.currency_code"}}},
+        },
+    ]
+
+    errors = validate_extended_metadata(document)
+
+    assert errors == [
+        "[Reference] Field 'sales.amount' in model 'm': extended_metadata.measurement.unit.field names 'currency', "
+        "which is not a field of dataset 'sales'",
+        "[Reference] Metric 'sales.total' in model 'm': extended_metadata.measurement.unit.field names 'currency', "
+        "which is not a field of dataset 'sales'",
+        "[Reference] Metric 'revenue' in model 'm': extended_metadata.measurement.unit.field names 'currency'; "
+        "a model-scoped metric names a field as dataset.field",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("quantity_kind", "warns"),
+    [("length", True), ("currency", False), ("CURRENCY", False)],
+)
+def test_monetary_with_another_quantity_kind_is_a_warning(quantity_kind: str, warns: bool) -> None:
+    metadata = {"semantic_type": "monetary", "measurement": {"quantity_kind": quantity_kind}}
+    document = _document([_sales(_with_metadata(_field("amount"), **metadata))], [])
+
+    errors = validate_extended_metadata(document)
+
+    if warns:
+        assert len(errors) == 1 and isinstance(errors[0], _VALIDATE.ValidationWarning)
+        assert "semantic_type 'monetary' is paired with measurement.quantity_kind 'length'" in errors[0]
+    else:
+        assert errors == []
+
+
+def test_a_per_row_unit_may_not_name_its_own_field() -> None:
+    field = _with_metadata(_field("amount"), measurement={"unit": {"field": "AMOUNT"}})
+
+    errors = validate_extended_metadata(_document([_sales(field)], []))
+
+    assert errors == [
+        "[Reference] Field 'sales.amount' in model 'm': extended_metadata.measurement.unit.field names the field itself"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("unit", "display_format", "warns"),
+    [
+        ("%", "0.0%", True),
+        ("%", '0.0"%"', False),
+        ("%", "0.0\\%", False),
+        ("1", "0.0%", False),
+        ("%", "#,##0.0", False),
+    ],
+    ids=["double-scale", "quoted", "escaped", "fraction", "no-percent"],
+)
+def test_a_percent_unit_with_a_scaling_format_is_a_warning(unit: str, display_format: str, warns: bool) -> None:
+    metadata = {"measurement": {"quantity_kind": "percentage", "unit": unit}, "display_format": display_format}
+    document = _document([_sales(_with_metadata(_field("churn"), **metadata))], [])
+
+    errors = validate_extended_metadata(document)
+
+    if warns:
+        assert len(errors) == 1 and isinstance(errors[0], _VALIDATE.ValidationWarning)
+        assert "measurement.unit '%' stores hundredths" in errors[0]
+    else:
+        assert errors == []
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"semantic_type": "https://schema.org/My Type"},
+        {"glossary_references": [{"target": "nonsense"}]},
+        {"glossary_references": [{"target": "https://schema.org/Rate", "predicate": "DISTINCT_FROM"}]},
+    ],
+    ids=["semantic-type-whitespace", "target-without-scheme", "bare-predicate"],
+)
+def test_extended_metadata_uris_must_be_absolute(core_schema: dict, metadata: dict) -> None:
+    document = _document([_sales(_with_metadata(_field("amount"), **metadata))], [])
+
+    errors = _VALIDATE.validate_schema(document, core_schema)
+
+    assert len(errors) == 1 and "[Schema]" in errors[0]

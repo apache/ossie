@@ -303,6 +303,36 @@ fields:
       group_labels:
         - string  # e.g., "Revenue", "Financial Metrics"
 
+      # Optional: Format pattern (SpreadsheetML grammar, locale-invariant), e.g. "#,##0.00", "0.0%"
+      display_format: string
+
+      # Optional: Well-known token or a URI with a scheme
+      # Tokens: categorical, quantitative, monetary, temporal, geographic, ordinal, identifier
+      semantic_type: string
+
+      # Optional: What a numeric value represents; at least one property
+      measurement:
+        quantity_kind: string  # e.g., currency, duration, percentage, ratio, count
+        unit: string           # ISO 4217 or UCUM; sets the scale ("1" plain number, "%" hundredths)
+        # unit:
+        #   field: string      # or: a field holding each row's unit
+        unit_system: string    # si, imperial, custom
+
+      # Optional: Ordering when results are sorted by this field
+      default_sort:
+        direction: string  # asc, desc
+        nulls: string      # first, last
+
+      # Optional: Order of the values when not their natural order
+      # A field name of the same dataset (e.g., month_number), or the values in order
+      sort_by: string  # or: [small, medium, large]
+
+      # Optional: Links to concepts in external glossaries or ontologies
+      glossary_references:
+        - target: string      # URI, any scheme (https:, urn:)
+          predicate: string   # SKOS mapping property (default exactMatch) or an absolute IRI
+          provenance: string
+
     # Optional: Vendor-specific attributes for extensibility
     nonportable_extensions:
       - vendor_name: string  # Free-form string identifying the vendor
@@ -369,6 +399,32 @@ metrics:
       # Optional: UI groups, such as folders; not a hierarchy
       group_labels:
         - string  # e.g., "Revenue", "Financial Metrics"
+
+      # Optional: Format pattern (SpreadsheetML grammar, locale-invariant), e.g. "#,##0.00", "0.0%"
+      display_format: string
+
+      # Optional: Well-known token or a URI with a scheme
+      # Tokens: categorical, quantitative, monetary, temporal, geographic, ordinal, identifier
+      semantic_type: string
+
+      # Optional: What a numeric value represents; at least one property
+      measurement:
+        quantity_kind: string  # e.g., currency, duration, percentage, ratio, count
+        unit: string           # ISO 4217 or UCUM; sets the scale ("1" plain number, "%" hundredths)
+        # unit:
+        #   field: string      # or: a field holding each row's unit
+        unit_system: string    # si, imperial, custom
+
+      # Optional: Ordering when results are sorted by this metric
+      default_sort:
+        direction: string  # asc, desc
+        nulls: string      # first, last
+
+      # Optional: Links to concepts in external glossaries or ontologies
+      glossary_references:
+        - target: string
+          predicate: string
+          provenance: string
 
     # Optional: Vendor-specific attributes for extensibility
     nonportable_extensions:
