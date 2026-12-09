@@ -64,17 +64,18 @@ PLACEHOLDER, ADDED, RELABELED, DROPPED_DIAGNOSED, DROPPED_SILENT, REJECTED.
   `AGG(sales.total_amount)` needs review too.
 - **Textual by default, semantic where it can be.** PORTABLE means the converter
   returned the same expression it was given (modulo cosmetic whitespace). When
-  the input has an `OSSIE_SQL_2026` form (`sql`, or the dialect entry when there
-  is no `sql`), that text must survive (under `OSSIE_SQL_2026` or an identical
-  portable sibling); a differing ANSI_SQL sibling alone is not PORTABLE. A
-  returned `OSSIE_SQL_2026` form whose text differs from the authored one is
+  the input has a top-level `sql`, that text must survive (as `sql` or an
+  identical ANSI_SQL sibling); a differing ANSI_SQL sibling alone is not
+  PORTABLE. A returned `sql` whose text differs from the authored one is
   REWRITTEN even when the input had only an ANSI_SQL entry and that entry came
-  back unchanged. True semantic equivalence of SQL is undecidable in general, so
+  back unchanged. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is not the
+  `sql` form: like any other entry it is opaque, so returning `sql` as such an
+  entry is RELABELED. True semantic equivalence of SQL is undecidable in general, so
   the grader auto-clears only the changes a normalized tree proves equal and
   leaves the rest for a human.
 - **NULL placement in a window `ORDER BY` follows the authored tag.** sqlglot's
   base dialect sorts NULL as the smallest value, the opposite of the
-  `OSSIE_SQL_2026` default (#587). An `OSSIE_SQL_2026` expression is compared
+  `OSSIE_SQL_2026` default (#587). A top-level `sql` is compared
   with NULL as the largest value, so making the default explicit (`DESC NULLS
   FIRST`) is cosmetic and flipping it (`DESC NULLS LAST`) needs review. An
   `ANSI_SQL` expression leaves the default to the engine, so an omitted and an
