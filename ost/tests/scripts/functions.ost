@@ -1191,6 +1191,21 @@ select agg(max_source_loc) as m from (select * from fy.dept);
 +----------+
 | NEW YORK |
 +----------+
+# Parentheses around a query, and a subquery in IN, do not pass
+# columns to another SELECT, so their * excludes "$source.column" too.
+(select * from fy.dept where deptno = 10) union all (select * from fy.dept where deptno = 20);
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | NEW YORK |
+|     20 | RESEARCH   | DALLAS   |
++--------+------------+----------+
+select ename from scott.emp where deptno in (select * exclude (dname, loc) from fy.dept where deptno = 10) order by ename limit 1;
++-------+
+| ename |
++-------+
+| CLARK |
++-------+
 # A dataset whose fields are all their names still reads its source directly.
 expand(select agg(sum_sal) from m.staff);
 > {_|
