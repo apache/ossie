@@ -46,9 +46,9 @@ from sqlglot.optimizer.scope import Scope, build_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
 
-# The dialects whose expressions the expander can read, in order of
-# preference.
-DIALECTS = (OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL)
+# The dialects of nonportable_dialects entries the expander can read when an
+# expression has no sql, in order of preference.
+DIALECTS = (OssieDialect.ANSI_SQL,)
 
 
 def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
@@ -898,4 +898,4 @@ def expression_text(expression: OssieExpression) -> str:
     for dialect in DIALECTS:
         if dialect in by_dialect:
             return by_dialect[dialect]
-    raise ValueError("no expression in dialect " + " or ".join(d.value for d in DIALECTS))
+    raise ValueError("no sql and no expression in dialect " + " or ".join(d.value for d in DIALECTS))

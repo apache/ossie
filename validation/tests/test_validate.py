@@ -128,10 +128,16 @@ def _document(datasets: list[dict], relationships: list[dict]) -> dict:
     }
 
 
+def _expression_in(text: str, dialect: str) -> dict:
+    """Build an expression object: OSSIE_SQL_2026 is the top-level `sql`, any other dialect an entry."""
+    if dialect == "OSSIE_SQL_2026":
+        return {"sql": text}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": text}]}
+
+
 def _field(name: str, expression: str | None = None, dialect: str = "ANSI_SQL") -> dict:
     """Build a field defined by one expression; by default the same-named source column."""
-    sql = name if expression is None else expression
-    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}}
+    return {"name": name, "expression": _expression_in(name if expression is None else expression, dialect)}
 
 
 _CUSTOMERS = {
@@ -908,8 +914,8 @@ def test_pyiceberg_is_skipped_rather_than_parsed_as_sql() -> None:
 
 
 def _registered_dialects() -> set[str]:
-    """Return the tokens in the table of extensions/dialects.md."""
-    registry = Path(__file__).parents[2] / "extensions" / "dialects.md"
+    """Return the tokens in the table of extensions/nonportable_dialects.md."""
+    registry = Path(__file__).parents[2] / "extensions" / "nonportable_dialects.md"
     return {
         match.group(1)
         for line in registry.read_text(encoding="utf-8").splitlines()
@@ -929,9 +935,9 @@ def _registry_mismatch(kind: str, code: str, in_code: set[str], in_registry: set
 
 
 def test_registry_mismatch_names_each_side() -> None:
-    assert _registry_mismatch("dialects", "code", {"A", "B"}, {"B", "C"}) == (
-        "code and extensions/dialects.md do not list the same dialects: "
-        "in extensions/dialects.md but not in code: C; in code but not in extensions/dialects.md: A"
+    assert _registry_mismatch("nonportable_dialects", "code", {"A", "B"}, {"B", "C"}) == (
+        "code and extensions/nonportable_dialects.md do not list the same nonportable_dialects: "
+        "in extensions/nonportable_dialects.md but not in code: C; in code but not in extensions/nonportable_dialects.md: A"
     )
     assert _registry_mismatch("vendors", "code", {"a"}, {"a", "b"}) == (
         "code and extensions/vendors.md do not list the same vendors: in extensions/vendors.md but not in code: b"
@@ -939,11 +945,12 @@ def test_registry_mismatch_names_each_side() -> None:
 
 
 def test_the_dialect_tables_match_the_registry() -> None:
-    # A dialect registered in extensions/dialects.md has to be listed here as
+    # A dialect registered in extensions/nonportable_dialects.md has to be listed here as
     # well, as the sqlglot reader that parses it or as one sqlglot cannot read,
     # or the validator warns about a token the registry says is fine. A dialect
     # listed here but not in the registry is a registration someone skipped.
-    known = set(_VALIDATE.SQLGLOT_DIALECTS) | _VALIDATE.NON_SQL_DIALECTS
+    # PORTABLE_DIALECT is the top-level `sql`, not a registered token.
+    known = (set(_VALIDATE.SQLGLOT_DIALECTS) - {_VALIDATE.PORTABLE_DIALECT}) | _VALIDATE.NON_SQL_DIALECTS
     registered = _registered_dialects()
 
     assert known == registered, _registry_mismatch(
@@ -3422,7 +3429,7 @@ def test_validate_document_runs_semantic_checks_on_a_valid_shape(core_schema, of
 
 
 def _ds_expr(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
-    return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
+    return _expression_in(sql, dialect)
 
 
 def _ds_portable(sql: str) -> dict:
@@ -3796,39 +3803,50 @@ def _metric_with_sql_and_ossie_dialect(sql: str, dialect_sql: str) -> dict:
     )
 
 
-def test_invalid_superseded_ossie_sql_2026_dialect_entry_warns_not_fails() -> None:
-    # The top-level `sql` is authoritative, so an invalid OSSIE_SQL_2026 dialect
-    # entry beside it is reported as a nonfatal warning, not a hard error.
-    errors = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM("))
+_OSSIE_SQL_ENTRY_UNCHECKED = "dialect 'OSSIE_SQL_2026' is not supported by this validator; 1 expression not syntax-checked"
 
-    assert errors == [
-        "[SQL] Warning: Metric 'orders.total' in model 'm' (OSSIE_SQL_2026): dialect entry "
-        "is not valid SQL and is ignored; the top-level 'sql' is authoritative"
+
+def test_ossie_sql_2026_dialect_entry_is_not_syntax_checked() -> None:
+    # A nonportable_dialects entry is opaque, and OSSIE_SQL_2026 is not in the
+    # registry: an entry that is not valid SQL does not fail, and it gets the
+    # warning any other unlisted dialect gets.
+    issues = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM("))
+    assert [str(issue) for issue in issues] == [f"[SQL] Warning: {_OSSIE_SQL_ENTRY_UNCHECKED}"]
+    assert all(isinstance(issue, _VALIDATE.ValidationWarning) for issue in issues)
+
+
+def test_ossie_sql_2026_dialect_entry_is_not_compared_with_sql() -> None:
+    # The entry is not the portable form, so it may differ from the `sql`:
+    # the only issue is the unlisted-dialect warning.
+    issues = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "AVG(amount)"))
+    assert [str(issue) for issue in issues] == [f"[SQL] Warning: {_OSSIE_SQL_ENTRY_UNCHECKED}"]
+
+
+def test_ossie_sql_2026_dialect_entry_without_sql_is_not_read() -> None:
+    # Without a top-level `sql` the entry still does not stand in for it: an
+    # invalid one is carried, and an unknown name in it is not reported. Both
+    # entries are counted in one unlisted-dialect warning.
+    doc = _orders_with(
+        fields=[{"name": "amount", "expression": _ds_expr("amount")}],
+        metrics=[
+            {"name": "broken", "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM("}]}},
+            {
+                "name": "elsewhere",
+                "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(customers.id)"}]},
+            },
+        ],
+    )
+
+    assert [str(issue) for issue in _VALIDATE.validate_sql(doc)] == [
+        "[SQL] Warning: dialect 'OSSIE_SQL_2026' is not supported by this validator; 2 expressions not syntax-checked"
     ]
-    assert all(isinstance(e, _VALIDATE.ValidationWarning) for e in errors)
+    assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
-def test_differing_superseded_ossie_sql_2026_dialect_entry_warns() -> None:
-    # A valid OSSIE_SQL_2026 dialect entry that differs from the authoritative
-    # top-level `sql` is dead text; warn so the drift is caught.
-    errors = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "AVG(amount)"))
-
-    assert errors == [
-        "[SQL] Warning: Metric 'orders.total' in model 'm' (OSSIE_SQL_2026): dialect entry "
-        "differs from the top-level 'sql' and is ignored; the top-level 'sql' is authoritative"
-    ]
-
-
-def test_identical_superseded_ossie_sql_2026_dialect_entry_is_silent() -> None:
-    # An OSSIE_SQL_2026 dialect entry identical to the top-level `sql` is harmless
-    # redundancy, not drift, so it is not warned.
-    assert _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM(amount)")) == []
-
-
-def test_superseded_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
-    # The authoritative top-level `sql` is scope-checked; a superseded
-    # OSSIE_SQL_2026 dialect entry beside it is not, so its cross-dataset
-    # reference does not fail the document.
+def test_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
+    # The top-level `sql` is scope-checked; an OSSIE_SQL_2026 dialect entry
+    # beside it is opaque, so its cross-dataset reference does not fail the
+    # document.
     expression = {
         "sql": "SUM(amount)",
         "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(customers.id)"}],
@@ -4220,9 +4238,9 @@ def test_a_field_expression_that_does_not_parse_is_left_to_the_sql_check() -> No
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-def test_a_superseded_dialect_entry_is_not_field_scope_checked() -> None:
-    # As for a metric: the authoritative top-level `sql` is checked, and the
-    # OSSIE_SQL_2026 dialect entry it supersedes is not.
+def test_ossie_sql_2026_dialect_entry_is_not_field_scope_checked() -> None:
+    # As for a metric: the top-level `sql` is checked, and the opaque
+    # OSSIE_SQL_2026 dialect entry beside it is not.
     expression = {
         "sql": "amount",
         "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "customers.id"}],
@@ -4258,7 +4276,7 @@ def test_iter_expressions_yields_top_level_sql_as_ossie_sql_2026() -> None:
     [expr] = _iter(_one_field({"sql": "amount"}))
 
     assert (expr.kind, expr.dataset_name, expr.name) == ("field", "orders", "amount")
-    assert (expr.dialect, expr.text, expr.superseded_by) == ("OSSIE_SQL_2026", "amount", None)
+    assert (expr.dialect, expr.text, expr.opaque) == ("OSSIE_SQL_2026", "amount", False)
     assert expr.field_names == frozenset({"AMOUNT"})
 
 
@@ -4278,10 +4296,10 @@ def test_iter_expressions_yields_each_dialect_entry() -> None:
         ("SNOWFLAKE", "amount::number"),
         ("DATABRICKS", "CAST(amount AS DECIMAL)"),
     ]
-    assert all(e.superseded_by is None for e in exprs)
+    assert not any(e.opaque for e in exprs)
 
 
-def test_iter_expressions_yields_sql_before_dialects_and_marks_superseded_entry() -> None:
+def test_iter_expressions_yields_sql_before_dialects_and_marks_an_ossie_sql_2026_entry_opaque() -> None:
     exprs = _iter(
         _one_field(
             {
@@ -4294,10 +4312,10 @@ def test_iter_expressions_yields_sql_before_dialects_and_marks_superseded_entry(
         )
     )
 
-    assert [(e.dialect, e.text, e.superseded_by) for e in exprs] == [
-        ("OSSIE_SQL_2026", "amount", None),
-        ("SNOWFLAKE", "amount::number", None),
-        ("OSSIE_SQL_2026", "amount + 0", "amount"),
+    assert [(e.dialect, e.text, e.opaque) for e in exprs] == [
+        ("OSSIE_SQL_2026", "amount", False),
+        ("SNOWFLAKE", "amount::number", False),
+        ("OSSIE_SQL_2026", "amount + 0", True),
     ]
 
 
@@ -5527,20 +5545,17 @@ def test_field_aggregates_skips_other_dialects() -> None:
     assert _VALIDATE.validate_field_aggregates(document) == []
 
 
-def test_field_aggregates_reads_an_ossie_sql_dialect_entry() -> None:
-    document = _orders_with_field({"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]})
+def test_field_aggregates_skips_an_ossie_sql_dialect_entry() -> None:
+    # A nonportable_dialects entry is opaque whatever its dialect; only the
+    # top-level `sql` is checked.
+    entry = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
 
-    assert len(_VALIDATE.validate_field_aggregates(document)) == 1
+    assert _VALIDATE.validate_field_aggregates(_orders_with_field(entry)) == []
 
-
-def test_field_aggregates_skips_a_superseded_dialect_entry() -> None:
-    # The top-level `sql` is authoritative, so it is the one that is checked.
-    superseded = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
-
-    scalar = _orders_with_field({"sql": "total_cents", **superseded})
+    scalar = _orders_with_field({"sql": "total_cents", **entry})
     assert _VALIDATE.validate_field_aggregates(scalar) == []
 
-    aggregate = _orders_with_field({"sql": "MAX(total_cents)", **superseded})
+    aggregate = _orders_with_field({"sql": "MAX(total_cents)", **entry})
     errors = _VALIDATE.validate_field_aggregates(aggregate)
     assert len(errors) == 1, errors
     assert "calls MAX without an OVER clause" in errors[0]
@@ -6116,9 +6131,9 @@ def test_metric_check_reads_the_portable_sql_form() -> None:
     ]
 
 
-def test_metric_check_skips_a_dialect_entry_the_portable_sql_supersedes() -> None:
-    # The top-level `sql` is what a client reads, so the OSSIE_SQL_2026 dialect
-    # entry beside it is not checked twice under a second name.
+def test_metric_check_skips_an_ossie_sql_2026_dialect_entry() -> None:
+    # A nonportable_dialects entry is opaque whatever its dialect, so only the
+    # top-level `sql` is checked, not an OSSIE_SQL_2026 entry beside it.
     document = _renamed_model(
         metrics=[
             {

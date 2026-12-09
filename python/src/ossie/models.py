@@ -172,7 +172,7 @@ def _invalid_properties(node: Any) -> list[tuple[str, str]]:
 class OssieDialect(str, Enum):  # noqa: UP042
     """Well-known dialect values.
 
-    The field accepts any string; see `extensions/dialects.md`.
+    The field accepts any string; see `extensions/nonportable_dialects.md`.
     """
 
     ANSI_SQL = "ANSI_SQL"
@@ -186,7 +186,6 @@ class OssieDialect(str, Enum):  # noqa: UP042
     THOUGHTSPOT = "THOUGHTSPOT"
     DAX = "DAX"
     HOLISTICS_AQL = "HOLISTICS_AQL"
-    OSSIE_SQL_2026 = "OSSIE_SQL_2026"
     SPARQL = "SPARQL"
     TRINO = "TRINO"
     CLICKHOUSE = "CLICKHOUSE"

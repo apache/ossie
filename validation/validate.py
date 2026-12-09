@@ -72,9 +72,8 @@ document it references. Entries of other vendors are not handed to anyone, and
 naming a vendor whose validator is not installed is an error.
 
 With --report a semantic model that passes the schema gets a portability report
-after its result: how many fields and metrics have a top-level sql or an
-OSSIE_SQL_2026 entry, which have an ANSI_SQL entry without either, which are
-written in other dialects alone, and how many nonportable_extensions entries
+after its result: how many fields and metrics have a top-level sql, which
+have an ANSI_SQL entry without it, which are written in other dialects alone, and how many nonportable_extensions entries
 the model holds, where, from which vendors, and their share of the document,
 measured in the length of its keys and values. The report only checks that a
 portable form is present and does not compare it with the dialect entries
@@ -167,15 +166,17 @@ SQLGLOT_TOO_OLD = SQLGLOT_AVAILABLE and not hasattr(exp, "Agg")
 if SQLGLOT_TOO_OLD:
     SQLGLOT_AVAILABLE = False
 
-# The dialect the portable `sql` form is written in; the only one this
-# specification defines.
+# The language the portable `sql` form is written in; the only one this
+# specification defines. It is not a dialect token: a nonportable_dialects
+# entry that uses it is opaque like any other (see Expression.opaque).
 PORTABLE_DIALECT = "OSSIE_SQL_2026"
-# The standard SQL token of extensions/dialects.md, opaque to the specification
+# The standard SQL token of extensions/nonportable_dialects.md, opaque to the specification
 # like every other dialect. The portability report counts it apart.
 ANSI_SQL_DIALECT = "ANSI_SQL"
 
 # Ossie dialects sqlglot can parse, each mapped to the sqlglot dialect to parse it
-# as. None is sqlglot's default (ANSI) dialect.
+# as. None is sqlglot's default (ANSI) dialect. PORTABLE_DIALECT stands for the
+# top-level `sql`; the other keys are tokens of extensions/nonportable_dialects.md.
 SQLGLOT_DIALECTS = {
     "ANSI_SQL": None,
     PORTABLE_DIALECT: None,
@@ -204,8 +205,8 @@ NON_SQL_DIALECTS = {
     "OMNI",
 }
 
-# Every dialect this validator knows, for close-match suggestions on a typo.
-KNOWN_DIALECTS = (*SQLGLOT_DIALECTS, *NON_SQL_DIALECTS)
+# Every dialect token this validator knows, for close-match suggestions on a typo.
+KNOWN_DIALECTS = (*(d for d in SQLGLOT_DIALECTS if d != PORTABLE_DIALECT), *NON_SQL_DIALECTS)
 
 
 # Counts how deeply the calling thread is inside a sqlglot probe; read by the
@@ -1939,9 +1940,10 @@ class Expression:
     or the dialect's label otherwise. `field_names` contains the enclosing
     dataset's field names as this expression's dialect compares them
     (expression_language.md), or is empty for model-scoped metrics.
-    `superseded_by` is the authoritative top-level `sql` text when this is an
-    OSSIE_SQL_2026 dialect entry that `sql` outranks, else None: such an entry
-    is non-authoritative, since a client reads the `sql` instead.
+    `opaque` is True for a nonportable_dialects entry labelled OSSIE_SQL_2026.
+    The label is the one this validator gives the top-level `sql`, but the
+    entry is not that form: Ossie gives it no meaning, whatever its dialect
+    (spec.md, Dialects), so it is carried and not read.
     """
 
     kind: ExpressionKind
@@ -1950,7 +1952,7 @@ class Expression:
     dialect: str
     text: str
     field_names: frozenset[str]
-    superseded_by: str | None = None
+    opaque: bool = False
 
     def label(self) -> str:
         if self.kind == "field":
@@ -2009,9 +2011,7 @@ def _expressions_in(
             dialect=dialect,
             text=text,
             field_names=names_for(dialect),
-            # A top-level `sql` is the authoritative OSSIE_SQL_2026 form, so an
-            # OSSIE_SQL_2026 dialect entry alongside it is non-authoritative.
-            superseded_by=sql if dialect == PORTABLE_DIALECT and sql is not None else None,
+            opaque=dialect == PORTABLE_DIALECT,
         )
 
 
@@ -2031,20 +2031,21 @@ def iter_expressions(data: dict) -> Iterator[Expression]:
         yield from _expressions_in(metric, "model_metric", "")
 
 
-def read_expressions(member: dict, kind: ExpressionKind, dataset_name: str = "", dialect: str | None = None) -> list[Expression]:
+def read_expressions(
+    member: dict, kind: ExpressionKind, dataset_name: str = "", dialect: str | None = None, include_opaque: bool = False
+) -> list[Expression]:
     """Return the expressions of one field or metric the reference checks read.
 
     These are the top-level `sql`, as OSSIE_SQL_2026, and the dialect entries,
-    less an OSSIE_SQL_2026 entry that a top-level `sql` supersedes. Given a
-    dialect, only the expressions in it. Whether one parses is parse_tree's
-    call.
+    less an opaque one unless include_opaque. Given a dialect, only the
+    expressions in it. Whether one parses is parse_tree's call.
     """
     return [
         expression
         for expression in _expressions_in(member, kind, dataset_name)
         if isinstance(expression.text, str)
         and expression.text
-        and expression.superseded_by is None
+        and (include_opaque or not expression.opaque)
         and (dialect is None or expression.dialect == dialect)
     ]
 
@@ -2066,7 +2067,7 @@ def validate_sql(data: dict) -> list[str]:
     model_name = data.get("name", "<unnamed>")
     errors = []
     # A dialect outside both sets is one this validator does not know. The two
-    # sets are pinned to extensions/dialects.md, so this is a token the registry
+    # sets are pinned to extensions/nonportable_dialects.md, so this is a token the registry
     # does not have either; it is still legitimate (dialect is free-form), so
     # warn once that its expressions went unchecked rather than treat it as an
     # error.
@@ -2076,28 +2077,13 @@ def validate_sql(data: dict) -> list[str]:
         dialect = expression.dialect
         if dialect in NON_SQL_DIALECTS:
             continue
-        if dialect not in SQLGLOT_DIALECTS:
+        # An opaque OSSIE_SQL_2026 entry is not in the registry either, so it
+        # gets the same warning as any other unlisted name.
+        if expression.opaque or dialect not in SQLGLOT_DIALECTS:
             unsupported_dialects[dialect] += 1
             continue
         error = validate_sql_expression(expression.text, dialect, expression.context(model_name))
-        if expression.superseded_by is not None:
-            # A top-level `sql` is authoritative, so this OSSIE_SQL_2026 dialect
-            # entry does not fail the document. Warn if it is dead text -- invalid,
-            # or differing from the `sql` a client reads instead -- and stay silent
-            # when it merely duplicates the `sql`.
-            if error:
-                reason = "is not valid SQL"
-            elif expression.text != expression.superseded_by:
-                reason = "differs from the top-level 'sql'"
-            else:
-                continue
-            errors.append(
-                ValidationWarning(
-                    f"[SQL] Warning: {expression.context(model_name)}: dialect entry {reason} "
-                    f"and is ignored; the top-level 'sql' is authoritative"
-                )
-            )
-        elif error:
+        if error:
             errors.append(error)
 
     for dialect in sorted(unsupported_dialects):
@@ -2784,9 +2770,7 @@ def validate_metric_scoping(data: dict) -> list[str]:
         return out
 
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is scope-checked in its place.
-        if expression.kind != "dataset_metric" or not expression.text or expression.superseded_by is not None:
+        if expression.kind != "dataset_metric" or not expression.text or expression.opaque:
             continue
         errors.extend(scope_errors(expression))
 
@@ -2854,9 +2838,8 @@ def validate_field_scoping(data: dict) -> list[str]:
 
     errors = []
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is scope-checked in its place.
-        if expression.kind != "field" or not expression.text or expression.superseded_by is not None:
+        # An OSSIE_SQL_2026 dialect entry is opaque and not read (Expression.opaque).
+        if expression.kind != "field" or not expression.text or expression.opaque:
             continue
         context = expression.context(model_name)
         tree, _ = _parse_sql_expression(expression.text, expression.dialect, context)
@@ -2958,13 +2941,11 @@ def validate_agg_placement(data: dict) -> list[str]:
     model_name = data.get("name", "<unnamed>")
     errors = []
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is checked in its place.
         if (
             expression.kind == "model_metric"
             or expression.dialect != PORTABLE_DIALECT
             or not expression.text
-            or expression.superseded_by is not None
+            or expression.opaque
         ):
             continue
         context = expression.context(model_name)
@@ -3041,14 +3022,12 @@ def validate_field_aggregates(data: dict) -> list[str]:
     model_name = data.get("name", "<unnamed>")
     errors = []
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is checked in its place.
         if (
             expression.kind != "field"
             or expression.dialect != PORTABLE_DIALECT
             or not isinstance(expression.text, str)
             or not expression.text
-            or expression.superseded_by is not None
+            or expression.opaque
         ):
             continue
         context = expression.context(model_name)
@@ -4120,11 +4099,11 @@ def read_vendor_finding(finding: object) -> tuple[str, str]:
 class MemberForm:
     """A field or metric and the most portable form its expression has.
 
-    form is OSSIE_SQL_2026 for a top-level `sql` or an OSSIE_SQL_2026 entry,
-    ANSI_SQL for an ANSI_SQL entry without either, and "other" when the
-    expression is written in other dialects alone. dialects names each dialect
-    of the expression once, OSSIE_SQL_2026 first for a top-level `sql` and the
-    entries after it in document order.
+    form is OSSIE_SQL_2026 for a top-level `sql`, ANSI_SQL for an ANSI_SQL
+    entry without it, and "other" when the expression is written in other
+    dialects alone; an OSSIE_SQL_2026 entry is one of those (Expression.opaque).
+    dialects names each dialect of the expression once, OSSIE_SQL_2026 first
+    for a top-level `sql` and the entries after it in document order.
     """
 
     kind: Literal["field", "metric"]
@@ -4201,11 +4180,11 @@ def portability_report(model: dict) -> PortabilityReport:
     members: list[MemberForm] = []
 
     def add(member: dict, kind: ExpressionKind, dataset_name: str = "") -> None:
-        expressions = read_expressions(member, kind, dataset_name)
+        expressions = read_expressions(member, kind, dataset_name, include_opaque=True)
         if not expressions:
             return
         dialects = tuple(dict.fromkeys(expression.dialect for expression in expressions))
-        if PORTABLE_DIALECT in dialects:
+        if any(expression.dialect == PORTABLE_DIALECT and not expression.opaque for expression in expressions):
             form = PORTABLE_DIALECT
         elif ANSI_SQL_DIALECT in dialects:
             form = ANSI_SQL_DIALECT
