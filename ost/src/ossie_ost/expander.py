@@ -624,12 +624,14 @@ def _expand_join(
                 key = items.get(key.name.lower(), key)
             keys.append(key)
     names: list[str] = []
+    taken: set[str] = set()
     for i, key in enumerate(keys):
         item = next((x for x in select.expressions if x.unalias() == key), None)
         name = item.alias_or_name if item is not None else ""
-        if not name or name.lower() in (n.lower() for n in names):
-            name = f"g{i + 1}"
+        if not name or name.lower() in taken:
+            name = find_new_name(taken, f"g{i + 1}")
         names.append(name)
+        taken.add(name.lower())
 
     joined_name = find_new_name(ctes, "joined")
 
@@ -639,7 +641,6 @@ def _expand_join(
     # The name in "joined" of each column, by relation alias and column.
     # A name that a grouping key or another column has taken gets a suffix.
     projected: dict[tuple[str, str], str] = {}
-    taken = {n.lower() for n in names}
 
     def project(alias: str, column: str, name: str | None = None) -> str:
         key = (alias, column.lower())

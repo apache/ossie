@@ -171,6 +171,24 @@ def test_join_using_unevaluated_measures_stays_unsupported(query, catalog):
         expand(query, catalog)
 
 
+@pytest.mark.parametrize(
+    ("alias", "having", "expected"),
+    [
+        ("g2", "", [(10, 1300), (10, 2450), (10, 5000)]),
+        ("G2", " HAVING AGG(e.sum_sal) < 6000", [(10, 1300), (10, 2450), (10, 5000)]),
+        ("g2", " HAVING AGG(e.sum_sal) > 6000", []),
+    ],
+)
+def test_measure_join_keeps_distinct_grouping_keys(alias, having, expected, catalog, connection):
+    query = (
+        f"SELECT e.deptno AS {alias}, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"WHERE e.deptno = 10 GROUP BY e.deptno, e.job{having} ORDER BY total"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
 def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     query = (
         "SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e "
