@@ -1721,6 +1721,11 @@ def test_rejects_a_sql_statement_in_ossie_sql_2026() -> None:
         ("EXPORT DATA OPTIONS(uri='gs://b/p') AS SELECT 1", "BIGQUERY", "EXPORT"),
         ("BEGIN TRANSACTION", "BIGQUERY", "TRANSACTION"),
         ("BEGIN TRANSACTION;", "BIGQUERY", "TRANSACTION"),
+        ("INSTALL httpfs", "DUCKDB", "INSTALL"),
+        ("FORCE INSTALL httpfs", "DUCKDB", "INSTALL"),
+        ("ATTACH 'https://example.com/x.db' AS y", "DUCKDB", "ATTACH"),
+        ("DETACH y", "DUCKDB", "DETACH"),
+        ("SUMMARIZE orders", "DUCKDB", "SUMMARIZE"),
     ],
     ids=[
         "snowflake-show",
@@ -1738,6 +1743,11 @@ def test_rejects_a_sql_statement_in_ossie_sql_2026() -> None:
         "bigquery-export",
         "bigquery-begin-transaction",
         "bigquery-begin-transaction-semicolon",
+        "duckdb-install",
+        "duckdb-force-install",
+        "duckdb-attach",
+        "duckdb-detach",
+        "duckdb-summarize",
     ],
 )
 def test_rejects_a_dialect_sql_statement_used_as_an_expression(expression: str, dialect: str, kind: str) -> None:
@@ -1808,6 +1818,14 @@ def test_still_accepts_queries_and_value_expressions(expression: str) -> None:
     cannot parse (drop * 2) are retried with the first token quoted.
     """
     assert _VALIDATE.validate_sql_expression(expression, "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["attach", "detach", "attach IS NULL", "orders.attach"])
+def test_a_column_named_after_a_duckdb_statement_is_still_an_expression(expression: str) -> None:
+    # ATTACH and DETACH are statements under DUCKDB, but a column may carry
+    # either name, alone or inside a larger expression.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -3043,11 +3061,99 @@ def test_ontology_cli_rejects_invalid_prefix_iri(run_validator, offline) -> None
 def test_ontology_checks_tolerate_malformed_shapes() -> None:
     # Schema validation owns shape errors; the semantic pass must not crash on them.
     document = _ontology(
-        ["not a component", _concept("Order", extends="Any", identify_by="nr", relationships=[None, {}])],
+        [
+            "not a component",
+            _concept(
+                "Order",
+                extends="Any",
+                identify_by="nr",
+                relationships=[None, {}, {"name": "bad_roles", "roles": "String", "multiplicity": "OneToOne"}],
+            ),
+        ],
         prefixes="foaf",
     )
 
     assert validate_ontology(document) == []
+
+
+@pytest.mark.parametrize(
+    ("roles", "multiplicity"),
+    [
+        (None, None),
+        ([], None),
+        ([{"concept": "String"}], None),
+        ([{"concept": "String"}], "ManyToOne"),
+        ([{"concept": "String"}], "OneToOne"),
+        ([{"concept": "String"}, {"concept": "Date"}], None),
+        ([{"concept": "String"}, {"concept": "Date"}], "ManyToOne"),
+    ],
+)
+def test_ontology_relationship_multiplicity_accepts_matching_arity(roles: list[dict] | None, multiplicity: str | None) -> None:
+    relationship: dict = {"name": "rel", "verbalizes": ["{Order} rel"]}
+    if roles is not None:
+        relationship["roles"] = roles
+    if multiplicity is not None:
+        relationship["multiplicity"] = multiplicity
+
+    assert validate_ontology(_ontology([_concept("Order", relationships=[relationship])])) == []
+
+
+@pytest.mark.parametrize(
+    ("roles", "multiplicity", "expected"),
+    [
+        (
+            None,
+            "ManyToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' needs at least one entry in roles",
+        ),
+        (
+            [],
+            "ManyToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'ManyToOne' needs at least one entry in roles",
+        ),
+        (
+            None,
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+        (
+            [],
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 1; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+        (
+            [{"concept": "String"}, {"concept": "Date"}],
+            "OneToOne",
+            "[Arity] Relationship 'Order.rel' has arity 3; multiplicity 'OneToOne' is only valid for binary relationships",
+        ),
+    ],
+)
+def test_ontology_relationship_multiplicity_rejects_mismatched_arity(
+    roles: list[dict] | None, multiplicity: str, expected: str
+) -> None:
+    relationship: dict = {"name": "rel", "multiplicity": multiplicity, "verbalizes": ["{Order} rel"]}
+    if roles is not None:
+        relationship["roles"] = roles
+
+    assert validate_ontology(_ontology([_concept("Order", relationships=[relationship])])) == [expected]
+
+
+def test_ontology_cli_rejects_one_to_one_on_non_binary_relationship(run_validator, offline) -> None:
+    relationship = {
+        "name": "purchased_on",
+        "roles": [{"concept": "String"}, {"concept": "Date"}],
+        "multiplicity": "OneToOne",
+        "verbalizes": ["{Order} purchased {String} on {Date}"],
+    }
+    document = _ontology([_concept("Order", relationships=[relationship])])
+
+    exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert (
+        "[Arity] Relationship 'Order.purchased_on' has arity 3; multiplicity 'OneToOne' is only valid for binary relationships"
+    ) in output
+    assert "Validation FAILED with 1 error(s)" in output
 
 
 def test_ontology_cli_reports_dangling_references(run_validator, offline) -> None:
@@ -4289,7 +4395,7 @@ def _warning_text(errors: list) -> list[str]:
     ("left", "right", "fragments"),
     [
         ("SUM(amount)", "AVG(amount)", ["SUM", "AVG"]),
-        ("COUNT(amount)", "COUNT(DISTINCT amount)", ["COUNT", "COUNT|DISTINCT"]),
+        ("COUNT(amount)", "COUNT(DISTINCT amount)", ["ANSI_SQL=['COUNT']", "SNOWFLAKE=['COUNT|DISTINCT']"]),
         ("SUM(amount)", "SUM(price)", ["amount", "price"]),
         ("SUM(amount) * 1.08", "SUM(amount) * 1.18", ["1.08", "1.18"]),
         ("SUM(amount) * (1.08)", "SUM(amount) * (1.18)", ["1.08", "1.18"]),
@@ -4308,27 +4414,27 @@ def _warning_text(errors: list) -> list[str]:
         (
             "SUM(CASE WHEN status IN (1, 2) THEN amt ELSE 0 END)",
             "SUM(CASE WHEN status NOT IN (1, 2) THEN amt ELSE 0 END)",
-            ["IN(status,[1,2])", "NOT(IN(status,[1,2]))"],
+            ["ANSI_SQL=['IN(status,[1,2])']", "SNOWFLAKE=['NOT(IN(status,[1,2]))']"],
         ),
         (
             "SUM(CASE WHEN col IS NULL THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col IS NOT NULL THEN amt ELSE 0 END)",
-            ["IS(col,null)", "NOT(IS(col,null))"],
+            ["ANSI_SQL=['IS(col,null)']", "SNOWFLAKE=['NOT(IS(col,null))']"],
         ),
         (
             "SUM(CASE WHEN col BETWEEN 1 AND 10 THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT BETWEEN 1 AND 10 THEN amt ELSE 0 END)",
-            ["BETWEEN(col,1,10)", "NOT(BETWEEN(col,1,10))"],
+            ["ANSI_SQL=['BETWEEN(col,1,10)']", "SNOWFLAKE=['NOT(BETWEEN(col,1,10))']"],
         ),
         (
             "SUM(CASE WHEN col LIKE '%foo%' THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT LIKE '%foo%' THEN amt ELSE 0 END)",
-            ["LIKE(col,'%foo%')", "NOT(LIKE(col,'%foo%'))"],
+            ["ANSI_SQL=[\"LIKE(col,'%foo%')\"]", "SNOWFLAKE=[\"NOT(LIKE(col,'%foo%'))\"]"],
         ),
         (
             "SUM(CASE WHEN col ILIKE '%foo%' THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT ILIKE '%foo%' THEN amt ELSE 0 END)",
-            ["ILIKE(col,'%foo%')", "NOT(ILIKE(col,'%foo%'))"],
+            ["ANSI_SQL=[\"ILIKE(col,'%foo%')\"]", "SNOWFLAKE=[\"NOT(ILIKE(col,'%foo%'))\"]"],
         ),
         (
             "SUM(CASE WHEN other IS DISTINCT FROM col THEN amt ELSE 0 END)",
@@ -4407,13 +4513,37 @@ def _warning_text(errors: list) -> list[str]:
         (
             "SUM(DECODE(region, home_region, amount))",
             "SUM(CASE region WHEN home_region THEN amount END)",
-            ["NULLSAFEEQ(home_region,region)", "EQ(home_region,region)"],
+            ["ANSI_SQL=['NULLSAFEEQ(home_region,region)']", "SNOWFLAKE=['EQ(home_region,region)']"],
+        ),
+        # A TRY_CAST may give NULL, so it is not read as the literal it holds.
+        (
+            "SUM(CASE code WHEN TRY_CAST('7' AS INT) THEN amount END)",
+            "SUM(DECODE(code, TRY_CAST('7' AS INT), amount))",
+            ["ANSI_SQL=[\"EQ(code,try_cast('7' as int))\"]", "SNOWFLAKE=[\"NULLSAFEEQ(code,try_cast('7' as int))\"]"],
+        ),
+        # A null-safe comparison against a literal is the plain one only where
+        # both drop a NULL: not under NOT, and not as IS DISTINCT FROM.
+        (
+            "SUM(amount) FILTER (WHERE NOT (region IS NOT DISTINCT FROM 'EU'))",
+            "SUM(amount) FILTER (WHERE NOT region = 'EU')",
+            ["ANSI_SQL=[\"NOT(NULLSAFEEQ(region,'EU'))\"]", "SNOWFLAKE=[\"NOT(EQ(region,'EU'))\"]"],
+        ),
+        (
+            "SUM(amount) FILTER (WHERE region IS DISTINCT FROM 'EU')",
+            "SUM(amount) FILTER (WHERE region <> 'EU')",
+            ["ANSI_SQL=[\"NULLSAFENEQ(region,'EU')\"]", "SNOWFLAKE=[\"NEQ(region,'EU')\"]"],
+        ),
+        # Unquoting a column in a call keeps its qualifier.
+        (
+            "SUM(amount) FILTER (WHERE STARTSWITH(orders.status, 'A'))",
+            'SUM(amount) FILTER (WHERE STARTSWITH("RETURNS"."STATUS", \'A\'))',
+            ["ANSI_SQL=[\"EQ(starts_with(orders.status, 'a'),1)\"]", "SNOWFLAKE=[\"EQ(starts_with(returns.status, 'a'),1)\"]"],
         ),
         # Only DECODE(TRUE, ...) is a searched CASE.
         (
             "SUM(DECODE(TRUE, is_active = 1, amount))",
             "SUM(DECODE(FALSE, is_active = 1, amount))",
-            ["ANSI_SQL=['EQ(is_active,1)']", "NULLSAFEEQ(is_active = 1,0)"],
+            ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['EQ(is_active = 1,0)', 'EQ(is_active,1)']"],
         ),
         (
             "SUM(CASE WHEN orders.region = 'EU' THEN orders.amount ELSE 0 END)",
@@ -4442,6 +4572,12 @@ def test_metric_dialect_drift_is_reported(core_schema, offline, left, right, fra
         ("DATABRICKS", "NOW()", "NOW"),
         ("ANSI_SQL", "RANDOM()", "RANDOM"),
         ("ANSI_SQL", "pg_read_file('/etc/passwd')", "pg_read_file"),
+        ("DUCKDB", "SUM(amount) * epoch(get_current_timestamp())", "NOW"),
+        ("DUCKDB", "transaction_timestamp()", "NOW"),
+        ("DUCKDB", "COUNT(gen_random_uuid())", "UUID"),
+        ("DUCKDB", "COUNT(uuidv7())", "UUID"),
+        ("DUCKDB", "SUM(amount) + (SELECT len(content) FROM read_text('/etc/passwd'))", "read_text"),
+        ("DUCKDB", "SUM(length(read_blob('/etc/passwd')))", "read_blob"),
     ],
 )
 def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, monkeypatch, dialect, expression, call):
@@ -4545,6 +4681,45 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("REDSHIFT", "SUM(DECODE(home_region, region, amt))"),
             ("DATABRICKS", "SUM(CASE WHEN home_region <=> region THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, home_region) THEN amt END)"),
+        ],
+        [
+            # A search value written as a CAST of a literal is that literal.
+            ("ANSI_SQL", "SUM(CASE order_date WHEN DATE '2024-01-01' THEN amt END)"),
+            ("SNOWFLAKE", "SUM(DECODE(order_date, DATE '2024-01-01', amt))"),
+            ("REDSHIFT", "SUM(DECODE(order_date, '2024-01-01'::DATE, amt))"),
+            ("DATABRICKS", "SUM(CASE WHEN order_date <=> DATE '2024-01-01' THEN amt END)"),
+        ],
+        [
+            # A null-safe comparison against a literal other than NULL keeps
+            # the rows the plain one keeps, as a DECODE over that literal does.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region IS NOT DISTINCT FROM 'EU')"),
+            ("DATABRICKS", "SUM(CASE WHEN 'EU' <=> region THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, 'EU') THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(region, 'EU', amt))"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE region = 'EU')"),
+        ],
+        [
+            # Against NULL it is IS NULL ...
+            ("ANSI_SQL", "SUM(CASE WHEN region IS NULL THEN amt END)"),
+            ("DATABRICKS", "SUM(CASE WHEN region <=> NULL THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, NULL) THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(region, CAST(NULL AS VARCHAR), amt))"),
+        ],
+        [
+            # ... and IS NOT NULL when negated, however it is spelled.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region IS NOT NULL)"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE region IS DISTINCT FROM NULL)"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE NOT (region <=> NULL))"),
+        ],
+        [
+            # A column quoted in a call is the column, as it is on its own.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE STARTSWITH(status, 'A'))"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE STARTSWITH(\"STATUS\", 'A'))"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE STARTSWITH(`Status`, 'A'))"),
+        ],
+        [
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE LOWER(status) = 'eu')"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE LOWER(\"STATUS\") = 'eu')"),
         ],
         [
             # DECODE(TRUE, ...) is a searched CASE.
@@ -6221,6 +6396,117 @@ def test_the_integer_division_is_invalid_under_ansi_sql() -> None:
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_invalid_sql_is_reported_under_duckdb() -> None:
     assert _is_error_not_warning(_VALIDATE.validate_sql(_unparseable_document("DUCKDB")))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "install",
+        "INSTALL",
+        "SUM(install)",
+        "install + 1",
+        "install IS NULL",
+        "SUM(force)",
+        "map",
+        "SUM(map)",
+        "map IS NULL",
+        "map['k']",
+        "cardinality(map) + SUM(install)",
+    ],
+)
+def test_a_duckdb_keyword_named_column_is_an_expression(expression: str) -> None:
+    # DuckDB reads install, force and map as column names, while sqlglot's
+    # duckdb reader takes them for the start of a statement or a map literal.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["map {'a': 1}", "map(['a'], [1])", "x::MAP(VARCHAR, INTEGER)"])
+def test_a_duckdb_map_literal_call_or_type_is_left_unquoted(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["summarize", "SUM(lambda)", "positional", "install +", "SUM(install", "SUM(install) AS x", "install httpfs extra"],
+)
+def test_quoting_duckdb_keyword_columns_does_not_rescue_invalid_sql(expression: str) -> None:
+    # summarize and lambda are reserved in DuckDB and positional is not a
+    # column name there; the rest are invalid with the keyword quoted too.
+    assert _VALIDATE.validate_sql_expression(expression, "DUCKDB", "ctx").startswith("[SQL] ctx: ")
+
+
+def _duckdb_tags_metric(sql: str) -> dict:
+    """Return the model with a DUCKDB list field, tags, and one metric on orders."""
+    return _orders_with(
+        fields=[{"name": "tags", "expression": _ds_expr("tags", "DUCKDB")}],
+        metrics=[{"name": "x", "expression": _ds_expr(sql, "DUCKDB")}],
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(len([t FOR t IN tags IF t = 'x']))",
+        "SUM(len([T FOR t IN tags]))",
+        "SUM(len([t FOR t, i IN tags IF i > 1]))",
+        "SUM(len([[u FOR u IN t] FOR t IN tags]))",
+    ],
+)
+def test_a_list_comprehension_variable_is_not_a_field(sql: str) -> None:
+    assert _VALIDATE.validate_metric_scoping(_duckdb_tags_metric(sql)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(len([t || ghost FOR t IN tags]))",
+        "SUM(len([t FOR t IN ghost]))",
+        "SUM(len([t FOR t IN tags IF ghost]))",
+    ],
+)
+def test_a_column_beside_a_list_comprehension_variable_is_still_checked(sql: str) -> None:
+    errors = _VALIDATE.validate_metric_scoping(_duckdb_tags_metric(sql))
+
+    assert len(errors) == 1, errors
+    assert "references undeclared field(s) 'ghost'." in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialects", "fragment"),
+    [
+        ([("DUCKDB", "SUM(amount // 100)"), ("DATABRICKS", "SUM(amount DIV 1000)")], "arithmetic constants differ"),
+        ([("DUCKDB", "SUM(amount % 7)"), ("ANSI_SQL", "SUM(MOD(amount, 8))")], "arithmetic constants differ"),
+        ([("DUCKDB", "fsum(amount)"), ("ANSI_SQL", "AVG(amount)")], "aggregate functions differ"),
+    ],
+)
+def test_duckdb_metric_drift_is_reported(core_schema, offline, dialects, fragment):
+    errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert any("[Drift]" in warning and fragment in warning for warning in _warning_text(errors))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "dialects",
+    [
+        [("DUCKDB", "SUM(amount // 100)"), ("ANSI_SQL", "SUM(FLOOR(amount / 100))")],
+        [("DUCKDB", "SUM(amount % 7)"), ("ANSI_SQL", "SUM(MOD(amount, 7))")],
+        [("DUCKDB", "count_star()"), ("ANSI_SQL", "COUNT(*)")],
+        [("DUCKDB", "fsum(amount)"), ("ANSI_SQL", "SUM(amount)")],
+        [("DUCKDB", "kahan_sum(amount)"), ("ANSI_SQL", "SUM(amount)")],
+        [("DUCKDB", "favg(DISTINCT amount)"), ("ANSI_SQL", "AVG(DISTINCT amount)")],
+    ],
+)
+def test_duckdb_metric_spellings_that_agree_are_not_drift(core_schema, offline, dialects):
+    errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert not any("[Drift]" in warning for warning in _warning_text(errors))
 
 
 class _CollectRecords(logging.Handler):

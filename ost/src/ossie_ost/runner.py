@@ -713,6 +713,12 @@ class Session:
         self.close()
         self._connection = duckdb.connect(":memory:")
         self._connection.execute("set TimeZone = 'UTC'")
+        # An ORDER BY item that omits NULLS FIRST or NULLS LAST sorts NULL as
+        # the largest value: last for ASC and first for DESC (expression
+        # language, Window ORDER BY NULL Placement). DuckDB's default is
+        # NULLS_LAST either way, and a session can change it, so the
+        # placement is set here rather than left to the database.
+        self._connection.execute("set default_null_order = 'nulls_last_on_asc_first_on_desc'")
         # Once external access is disabled, a script cannot enable it or
         # change the allowed directories.
         root = _sql_string(str(self.root))

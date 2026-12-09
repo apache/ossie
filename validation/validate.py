@@ -43,9 +43,10 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 Ontology documents (--schema ontology/ontology.json) are checked for unique
 concept and relationship names, valid namespace-prefix IRIs, and for extends,
 identify_by, roles and QName prefixes that resolve to something declared, and
-for EntityType / ValueType extends rules (ontology.md). Each ontology_mappings
-semantic model gets the same core checks as a standalone model, with the
-mapping path on every diagnostic.
+for EntityType / ValueType extends rules and the arity each relationship
+multiplicity needs (ontology.md). Each ontology_mappings semantic model gets
+the same core checks as a standalone model, with the mapping path on every
+diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
@@ -303,6 +304,9 @@ _SQL_STATEMENT_CLASS_NAMES = (
     "Get",
     "ListStage",
     "Detach",
+    "Attach",
+    "Install",
+    "Summarize",
 )
 _SQL_STATEMENT_TYPES: tuple[type, ...] = (
     tuple(cls for name in _SQL_STATEMENT_CLASS_NAMES if (cls := getattr(exp, name, None)) is not None)
@@ -401,8 +405,17 @@ def _expression_with_first_token_quoted(sql: str, dialect: object) -> object | N
         return None
     quoted = exp.to_identifier(text, quoted=True).sql(dialect=dialect)
     rewritten = sql[: first.start] + quoted + sql[first.end + 1 :]
+    return _reparsed_expression(rewritten, dialect)
+
+
+def _reparsed_expression(sql: str, dialect: object) -> object | None:
+    """Parse an expression rewritten with quoted identifiers, or return None.
+
+    Accept the tree only when it is one statement whose root is not a
+    statement type, an Alias, or a Query.
+    """
     try:
-        statements = [statement for statement in sqlglot.parse(rewritten, dialect=dialect) if statement is not None]
+        statements = [statement for statement in sqlglot.parse(sql, dialect=dialect) if statement is not None]
     except (ParseError, TokenError, RecursionError):
         return None
     if len(statements) != 1:
@@ -413,6 +426,44 @@ def _expression_with_first_token_quoted(sql: str, dialect: object) -> object | N
     if isinstance(tree, (exp.Alias, exp.Query)):
         return None
     return tree
+
+
+# Words a dialect reads as column names where sqlglot's reader for it only
+# reads a keyword. In DuckDB, install and force are unreserved keywords and map
+# a column_name keyword (duckdb_keywords()), but sqlglot reads INSTALL and FORCE
+# as the start of a statement and MAP as a map literal or type, so SUM(install)
+# does not parse. Reserved DuckDB keywords such as summarize and lambda are not
+# column names there either, so they are not listed.
+_KEYWORD_COLUMNS = {"DUCKDB": frozenset({"install", "force", "map"})}
+
+
+def _expression_with_keyword_columns_quoted(sql: str, dialect: str, sqlglot_dialect: object) -> object | None:
+    """Reparse a failed expression with the dialect's keyword-named columns quoted.
+
+    Only a word written unquoted is quoted, and not when `(` or `{` follows it,
+    since map(...) and MAP {...} are a call and a literal. The rewritten text
+    is held to the same shape as _expression_with_first_token_quoted.
+    """
+    words = _KEYWORD_COLUMNS.get(dialect)
+    if not words or not SQLGLOT_AVAILABLE:
+        return None
+    try:
+        tokens = sqlglot.tokenize(sql, dialect=sqlglot_dialect)
+    except (TokenError, RecursionError):
+        return None
+    pieces: list[str] = []
+    end = 0
+    for token, following in zip(tokens, [*tokens[1:], None], strict=True):
+        written = sql[token.start : token.end + 1]
+        if written != token.text or written.lower() not in words:
+            continue
+        if following is not None and following.token_type in (TokenType.L_PAREN, TokenType.L_BRACE):
+            continue
+        pieces += [sql[end : token.start], exp.to_identifier(written, quoted=True).sql(dialect=sqlglot_dialect)]
+        end = token.end + 1
+    if not pieces:
+        return None
+    return _reparsed_expression("".join(pieces) + sql[end:], sqlglot_dialect)
 
 
 # Concepts every ontology includes implicitly (ontology.md, "Built-in concepts")
@@ -1156,6 +1207,28 @@ def is_date_part(column, dialect: str) -> bool:
     return False
 
 
+def _is_comprehension_variable(column) -> bool:
+    """Return whether a column names a variable of an enclosing list comprehension.
+
+    sqlglot reads DuckDB's `[t FOR t IN tags IF t <> '']` with `t` as a column
+    in the body and the condition, while the variable itself (and an index
+    variable, `FOR t, i IN tags`) is an identifier. Only the iterator, `tags`,
+    is read in the scope around the comprehension, so a column inside it is
+    matched against the comprehensions further out.
+    """
+    if column.table:
+        return False
+    name = column.name.casefold()
+    child, parent = column, column.parent
+    while parent is not None:
+        if isinstance(parent, exp.Comprehension) and child is not parent.args.get("iterator"):
+            for variable in (parent.args.get("expression"), parent.args.get("position")):
+                if isinstance(variable, exp.Identifier) and variable.name.casefold() == name:
+                    return True
+        child, parent = parent, parent.parent
+    return False
+
+
 def iter_columns(tree, dialect: str) -> Iterator["exp.Column"]:
     """Yield the column references of a parsed expression.
 
@@ -1168,10 +1241,11 @@ def iter_columns(tree, dialect: str) -> Iterator["exp.Column"]:
     and `unit` is a Var that is not one, the Var is the column, in the
     upper-cased spelling the parser keeps; a literal there is left alone.
     Under a dialect sqlglot parses with its own parser, nothing is read back
-    from `unit`.
+    from `unit`. The loop variable of a list comprehension is not a column
+    either (see _is_comprehension_variable).
     """
     for column in tree.find_all(exp.Column):
-        if isinstance(column.this, exp.Star) or is_date_part(column, dialect):
+        if isinstance(column.this, exp.Star) or is_date_part(column, dialect) or _is_comprehension_variable(column):
             continue
         yield column
     if not uses_default_parser(dialect):
@@ -1642,6 +1716,9 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
 
     wrapped, wrap_error = wrapped_select()
     if wrap_error:
+        rescued = _expression_with_keyword_columns_quoted(expr, dialect, sqlglot_dialect)
+        if rescued is not None:
+            return accept(rescued)
         return None, wrap_error
     if wrapped is not None and _is_bare_projection(wrapped):
         return accept(wrapped)
@@ -2101,6 +2178,19 @@ def _is_literal_operand(node) -> bool:
     return _arithmetic_constant(node) is not None or isinstance(node, (exp.Boolean, exp.Null, exp.Literal))
 
 
+def _literal_value(node):
+    """Return the literal *node* stands for, reading through parentheses and ``CAST``.
+
+    ``DATE '2024-01-01'`` and ``'2024-01-01'::DATE`` parse as a ``CAST`` of a
+    string literal, and ``CAST(NULL AS VARCHAR)`` is NULL. A ``TRY_CAST`` is not
+    read through, since it may give NULL for a value that is not. Anything that
+    is not a literal gives ``None``.
+    """
+    while isinstance(node, exp.Paren) or (isinstance(node, exp.Cast) and not isinstance(node, exp.TryCast)):
+        node = node.this
+    return node if _is_literal_operand(node) else None
+
+
 def _column_key(column) -> str:
     """Return a column reference with its qualifier.
 
@@ -2114,9 +2204,10 @@ def _comparison_operand(node) -> str:
     """One side of a comparison, ignoring dialect spelling of the same value.
 
     Anything but a column or a literal is keyed by its SQL, rendered in lower
-    case. ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')`` then
-    share a key, and a call has two when two dialects parse it differently or
-    when one entry quotes a column in it.
+    case with its identifiers unquoted, as ``_column_key`` reads a bare column.
+    ``STARTSWITH("STATUS", 'A')`` and ``STARTSWITH(status, 'A')`` then share a
+    key, and so do ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')``.
+    A call has two keys when two dialects parse it differently.
     """
     if node is None:
         return ""
@@ -2134,6 +2225,9 @@ def _comparison_operand(node) -> str:
         return "null"
     if isinstance(node, exp.Literal):
         return f"'{node.name}'"
+    node = node.copy()
+    for identifier in node.find_all(exp.Identifier):
+        identifier.set("quoted", False)
     return " ".join(node.sql().lower().split())
 
 
@@ -2176,14 +2270,74 @@ _COMPARISONS = (
 _IMPURE_CALLS = {
     "now": "NOW",
     "current_timestamp": "NOW",
+    "get_current_timestamp": "NOW",
+    "transaction_timestamp": "NOW",
     "random": "RANDOM",
     "rand": "RANDOM",
+    "uuid": "UUID",
+    "gen_random_uuid": "UUID",
+    "uuidv4": "UUID",
+    "uuidv7": "UUID",
     "pg_read_file": "pg_read_file",
+    "read_text": "read_text",
+    "read_blob": "read_blob",
+}
+
+# Aggregates a dialect spells under its own name, which sqlglot parses as an
+# unknown function. The drift check reads each as the aggregate it computes,
+# so DuckDB's count_star() and COUNT(*) agree.
+_AGGREGATE_ALIASES = {
+    "DUCKDB": {
+        "COUNT_STAR": "COUNT",
+        "FSUM": "SUM",
+        "SUMKAHAN": "SUM",
+        "KAHAN_SUM": "SUM",
+        "FAVG": "AVG",
+    },
 }
 
 
 def _predicate_token(node) -> str:
     """Normalise one comparison so operand order and IN-list order do not matter."""
+    negated = _is_negated(node, bool(node.args.get("negate") or node.args.get("is_not")))
+    plain = _null_safe_as_plain(node, negated)
+    if plain is not None:
+        node, negated = plain
+    token = _comparison_token(node)
+    return f"NOT({token})" if negated else token
+
+
+def _null_safe_as_plain(node, negated: bool):
+    """Return the plain comparison a null-safe one filters as, with its negation.
+
+    ``x IS NOT DISTINCT FROM NULL`` is ``x IS NULL``, and ``x IS DISTINCT FROM
+    NULL`` is ``x IS NOT NULL``. Against any other literal, ``x IS NOT DISTINCT
+    FROM 'EU'`` keeps the rows ``x = 'EU'`` keeps, as ``DECODE(x, 'EU', ...)``
+    does (``_decode_comparisons``). Under a ``NOT`` the two differ, since only
+    the null-safe one keeps a row where ``x`` is NULL, so a negated one is left
+    as it is, and so is ``x IS DISTINCT FROM 'EU'``. Return ``None`` for any
+    other comparison.
+    """
+    if not isinstance(node, (exp.NullSafeEQ, exp.NullSafeNEQ, exp.EqualNull)):
+        return None
+    equal = not isinstance(node, exp.NullSafeNEQ)
+    operands = (node.this, node.args.get("expression"))
+    for operand, other in (operands, operands[::-1]):
+        if operand is None or other is None:
+            return None
+        literal = _literal_value(operand)
+        if literal is None:
+            continue
+        if isinstance(literal, exp.Null):
+            return exp.Is(this=other.copy(), expression=exp.Null()), negated != (not equal)
+        if equal and not negated:
+            return exp.EQ(this=other.copy(), expression=operand.copy()), False
+        return None
+    return None
+
+
+def _comparison_token(node) -> str:
+    """Write one comparison, ignoring operand order, IN-list order and any ``NOT``."""
     # Snowflake's EQUAL_NULL(a, b) is a IS NOT DISTINCT FROM b.
     kind = "NULLSAFEEQ" if isinstance(node, exp.EqualNull) else type(node).__name__.upper()
     left = _comparison_operand(node.this)
@@ -2208,10 +2362,6 @@ def _predicate_token(node) -> str:
             if (left_is_lit != right_is_lit and left_is_lit) or (left_is_lit == right_is_lit and left > right):
                 kind, left, right = _FLIPPED_COMPARISON[kind], right, left
         token = f"{kind}({left},{right})"
-
-    is_neg = bool(node.args.get("negate") or node.args.get("is_not"))
-    if _is_negated(node, is_neg):
-        token = f"NOT({token})"
     return token
 
 
@@ -2273,26 +2423,21 @@ def _is_searched_decode(decode) -> bool:
     return isinstance(operand, exp.Boolean) and operand.this is True
 
 
-def _decode_comparisons(tree) -> Iterator["exp.Binary"]:
+def _decode_comparisons(tree) -> Iterator["exp.NullSafeEQ"]:
     """Yield the comparison each search value of a ``DECODE`` makes.
 
     ``DECODE(region, 'EU', amount)`` filters as ``CASE region WHEN 'EU' THEN
-    amount END``. Unlike that ``CASE``, ``DECODE`` matches NULL to NULL, so
-    only a literal other than NULL is ``x = v``. NULL is ``x IS NULL``, and
-    any other search value is ``x IS NOT DISTINCT FROM y``.
+    amount END``, except that ``DECODE`` matches NULL to NULL, so each search
+    value is ``x IS NOT DISTINCT FROM y``. ``_predicate_token`` reads one
+    against a literal as the plain comparison it filters as
+    (``_null_safe_as_plain``): ``x = 'EU'``, or ``x IS NULL`` for NULL.
     """
     for decode in tree.find_all(exp.DecodeCase):
         if _is_searched_decode(decode):
             continue
         operand = decode.expressions[0]
         for search in _decode_search_values(decode):
-            if not _is_literal_operand(search):
-                compare = exp.NullSafeEQ
-            elif isinstance(search.unnest(), exp.Null):
-                compare = exp.Is
-            else:
-                compare = exp.EQ
-            yield compare(this=operand.copy(), expression=search.copy())
+            yield exp.NullSafeEQ(this=operand.copy(), expression=search.copy())
 
 
 # What a boolean condition may nest a test under.
@@ -2378,16 +2523,24 @@ def _expression_signature(tree, dialect: str) -> tuple:
     comparisons are a known blind spot that is invisible here.
     """
     aggregates = []
-    for aggregate in tree.find_all(exp.AggFunc):
-        name = type(aggregate).__name__.upper()
+    aliases = _AGGREGATE_ALIASES.get(dialect, {})
+    for aggregate in tree.find_all(exp.AggFunc, exp.Anonymous):
+        if isinstance(aggregate, exp.Anonymous):
+            name = aliases.get(aggregate.name.upper())
+            if name is None:
+                continue
+            first = aggregate.expressions[0] if aggregate.expressions else None
+        else:
+            name = type(aggregate).__name__.upper()
+            first = aggregate.this
         # DISTINCT on this aggregate only. A nested COUNT(DISTINCT ...) must
         # not mark the outer SUM as distinct.
-        if isinstance(aggregate.this, exp.Distinct):
+        if isinstance(first, exp.Distinct):
             name += "|DISTINCT"
         aggregates.append(name)
     columns = frozenset(_column_key(column) for column in iter_columns(tree, dialect))
     constants = set()
-    for node in tree.find_all(exp.Mul, exp.Div, exp.Add, exp.Sub):
+    for node in tree.find_all(exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Add, exp.Sub):
         for side in (node.this, node.args.get("expression")):
             constant = _arithmetic_constant(side)
             if constant is not None:
@@ -3042,6 +3195,9 @@ def validate_ontology(data: dict) -> list[str]:
     types, and every value type reaches a built-in value type. A value type that
     does not is reported at the top of its hierarchy rather than again for every
     value type below it. A built-in concept keeps its type when it is declared.
+    A multiplicity must fit its relationship's arity (ontology.md,
+    Multiplicities): ManyToOne needs at least one entry in roles, and OneToOne
+    exactly one.
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
@@ -3166,7 +3322,21 @@ def validate_ontology(data: dict) -> list[str]:
             if not isinstance(relationship, dict):
                 continue
             rel_name = f"{concept}.{relationship.get('name', '<unnamed>')}"
-            for role in as_list(relationship.get("roles")):
+            raw_roles = relationship.get("roles")
+            if raw_roles is None or isinstance(raw_roles, list):
+                arity = len(raw_roles or ()) + 1
+                multiplicity = relationship.get("multiplicity")
+                if multiplicity == "ManyToOne" and arity < 2:
+                    errors.append(
+                        f"[Arity] Relationship '{rel_name}' has arity {arity}; "
+                        f"multiplicity 'ManyToOne' needs at least one entry in roles"
+                    )
+                elif multiplicity == "OneToOne" and arity != 2:
+                    errors.append(
+                        f"[Arity] Relationship '{rel_name}' has arity {arity}; "
+                        f"multiplicity 'OneToOne' is only valid for binary relationships"
+                    )
+            for role in as_list(raw_roles):
                 role_concept = role.get("concept") if isinstance(role, dict) else None
                 if role_concept and role_concept not in declared:
                     errors.append(f"[Reference] Relationship '{rel_name}' has a role played by unknown concept '{role_concept}'")
