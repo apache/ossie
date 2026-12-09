@@ -380,6 +380,17 @@ available evidence. It never means semantic equivalence was proved.
 - A consumer MUST reject a binding whose `source` does not name a table or
   view: a query cannot be retargeted in this version.
 - A consumer MUST reject a `columns` or `measures` map with a duplicate key.
+- A consumer that parses queries SHOULD warn when a derived dataset's query
+  reads a relation whose identifier equals the declared `source` of a base
+  dataset that the deployment binds to a different relation, identifier parts
+  compared folded to upper case. The query is not retargeted, so it still
+  reads the original relation — the situation the completeness rule exists to
+  prevent, reached through a query's own text. A one-part reference that
+  names a CTE of its own statement is bound there and is not such a read. A
+  consumer that does not parse queries, or a query it cannot parse, skips
+  this check; the warning never rejects the document, because the [stated
+  limitation](#base-and-derived-datasets) makes the document incomplete, not
+  wrong.
 
 ### Stage 3 Rules
 

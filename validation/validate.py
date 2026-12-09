@@ -3396,6 +3396,60 @@ def required_source_interface(dataset: dict) -> tuple[frozenset[str], frozenset[
     return frozenset(columns), frozenset(measures)
 
 
+def _table_source_parts(source) -> tuple[str, ...] | None:
+    """Return the identifier parts of a table source, exactly as written.
+
+    A string in shorthand form splits on its dots; a structured kind table
+    source lists its identifier entries, each a string or an object whose
+    name is one. Any other shape, including a query string, is None.
+    """
+    if isinstance(source, str):
+        if _SHORTHAND_SOURCE.fullmatch(source):
+            return tuple(source.split("."))
+        return None
+    if isinstance(source, dict) and source.get("kind") == "table":
+        parts = []
+        for part in as_list(source.get("identifier")):
+            name = part.get("name") if isinstance(part, dict) else part
+            if not isinstance(name, str):
+                return None
+            parts.append(name)
+        return tuple(parts) if parts else None
+    return None
+
+
+@_quiet_sqlglot()
+def _query_relations(query: str) -> frozenset[tuple[str, ...]]:
+    """Return the relations a query reads, as upper-folded identifier part tuples.
+
+    A one-part reference that names a CTE of its own statement is bound there,
+    not read from storage. Needs sqlglot; without it, or when the query does
+    not parse, the query reads as no relations, so the check that uses this
+    degrades to silence rather than guessing.
+    """
+    if not SQLGLOT_AVAILABLE:
+        return frozenset()
+    try:
+        statements = sqlglot.parse(query)
+    except Exception:
+        return frozenset()
+    exp = sqlglot.exp
+    relations = set()
+    for tree in statements:
+        if tree is None:
+            continue
+        ctes = {cte.alias.upper() for cte in tree.find_all(exp.CTE) if cte.alias}
+        for table in tree.find_all(exp.Table):
+            idents = [part for part in table.parts if isinstance(part, exp.Identifier)]
+            if not idents or len(idents) != len(table.parts):
+                continue
+            parts = tuple(ident.name.upper() for ident in idents)
+            if len(parts) == 1 and parts[0] in ctes:
+                continue
+            relations.add(parts)
+    return frozenset(relations)
+
+
 def validate_deployment(data: dict, base: Path | None) -> list[str]:
     """Cross-check a deployment document against the model it references.
 
@@ -3408,7 +3462,13 @@ def validate_deployment(data: dict, base: Path | None) -> list[str]:
     error, where the same string on a model's dataset is a warning. Where the
     portable required source interface of a dataset can be derived, a columns
     or measures entry that matches none of its members is a warning, the
-    first sign that the model moved on without its deployment.
+    first sign that the model moved on without its deployment. A derived
+    dataset's query whose text reads a relation this deployment retargets,
+    the declared source of a base dataset bound to a different relation, is
+    a warning too: the query is not retargeted, so it still reads the
+    original relation (deployment/deployment.md, Stage 2 Rules). Identifier
+    parts compare folded to upper case there, and the check needs sqlglot:
+    without it, or when a query does not parse, it stays silent.
     Relative iri are read from base, the deployment document's own directory.
     A reference that cannot be followed, or whose document fails its schema,
     skips the cross-checks, see resolve_document_reference and
@@ -3481,6 +3541,37 @@ def validate_deployment(data: dict, base: Path | None) -> list[str]:
             errors.append(
                 f"[Binding] Base dataset '{name}' has no binding; a deployment binds every base dataset of model '{model_name}'"
             )
+
+    retargeted: dict[tuple[str, ...], tuple[str, str]] = {}
+    for binding in as_list(data.get("sources")):
+        if not isinstance(binding, dict):
+            continue
+        dataset = datasets.get(binding.get("dataset"))
+        if dataset is None or dataset_is_base(dataset) is not True:
+            continue
+        declared = _table_source_parts(dataset.get("source"))
+        target = _table_source_parts(binding.get("source"))
+        if declared is None or target is None:
+            continue
+        folded = tuple(part.upper() for part in declared)
+        if folded != tuple(part.upper() for part in target):
+            retargeted[folded] = (binding["dataset"], ".".join(declared))
+    if retargeted:
+        for name, dataset in datasets.items():
+            if dataset_is_base(dataset) is not False:
+                continue
+            for relation in sorted(_query_relations(dataset.get("source", ""))):
+                hit = retargeted.get(relation)
+                if hit is not None:
+                    base_name, declared_text = hit
+                    errors.append(
+                        ValidationWarning(
+                            f"[Binding] Warning: derived dataset '{name}' reads '{declared_text}', the "
+                            f"declared source of base dataset '{base_name}', which this deployment binds "
+                            f"to a different relation; a query is not retargeted, so it still reads the "
+                            f"original relation"
+                        )
+                    )
     return errors
 
 
