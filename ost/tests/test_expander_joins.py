@@ -139,6 +139,44 @@ def test_correlated_measure_in_subquery_stays_unsupported(subquery, catalog):
 
 
 @pytest.mark.parametrize(
+    ("subquery", "expected"),
+    [
+        (
+            "EXISTS (SELECT 1 FROM scott.dept e WHERE e.deptno = 40)",
+            [(10, 8750), (20, 10875), (30, 9400)],
+        ),
+        (
+            "EXISTS (SELECT 1 FROM scott.dept e WHERE EXISTS (SELECT 1 WHERE e.deptno = 40))",
+            [(10, 8750), (20, 10875), (30, 9400)],
+        ),
+        (
+            "EXISTS (SELECT 1 FROM scott.dept ds WHERE ds.deptno = e.deptno AND ds.deptno = 10)",
+            [(10, 8750)],
+        ),
+    ],
+)
+def test_measure_join_group_key_rewrite_respects_subquery_scope(subquery, expected, catalog, connection):
+    query = (
+        "SELECT e.deptno, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY e.deptno HAVING {subquery} ORDER BY 1"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+def test_measure_join_compound_group_key_rewrite_respects_subquery_scope(catalog, connection):
+    query = (
+        "SELECT e.deptno + 1 AS group_key, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno + 1 "
+        "HAVING EXISTS (SELECT 1 FROM scott.dept e WHERE e.deptno + 1 = 41) ORDER BY 1"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 8750), (21, 10875), (31, 9400)]
+
+
+@pytest.mark.parametrize(
     "query",
     [
         "SELECT e.sum_sal FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
