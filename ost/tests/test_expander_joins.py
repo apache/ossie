@@ -411,3 +411,32 @@ def test_natural_join_still_rejects_logical_measure_keys(query, implicit_join_ca
 def test_natural_join_keeps_explicit_logical_field_keys(key, expected, implicit_join_catalog, connection):
     query = f"SELECT b.k FROM (SELECT k, m FROM m.a) t NATURAL JOIN (SELECT {key} AS k) b"
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize("position", [-1, 0, 3])
+def test_measure_join_rejects_out_of_range_group_by_positions(position, catalog):
+    query = (
+        "SELECT AGG(e.sum_sal) AS total, e.deptno "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {position}"
+    )
+
+    with pytest.raises(ValueError, match="GROUP BY position"):
+        expand(query, catalog)
+
+
+@pytest.mark.parametrize(
+    ("select", "position", "expected"),
+    [
+        ("e.deptno, AGG(e.sum_sal) AS total", 1, [(10, 8750), (20, 10875), (30, 9400)]),
+        ("AGG(e.sum_sal) AS total, e.deptno", 2, [(8750, 10), (10875, 20), (9400, 30)]),
+    ],
+)
+def test_measure_join_keeps_valid_group_by_positions(select, position, expected, catalog, connection):
+    query = (
+        f"SELECT {select} FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {position} ORDER BY {position}"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected

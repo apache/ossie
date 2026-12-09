@@ -611,8 +611,15 @@ def _expand_join(
             raise ValueError("view expander does not support GROUP BY ALL, ROLLUP, CUBE or GROUPING SETS in a join yet")
         items = {i.alias_or_name.lower(): i.unalias() for i in select.expressions}
         for key in group.expressions:
+            position: int | None = None
             if isinstance(key, exp.Literal) and key.is_int:
-                key = select.expressions[int(key.name) - 1].unalias()
+                position = int(key.name)
+            elif isinstance(key, exp.Neg) and isinstance(key.this, exp.Literal) and key.this.is_int:
+                position = -int(key.this.name)
+            if position is not None:
+                if not 1 <= position <= len(select.expressions):
+                    raise ValueError(f"GROUP BY position {position} is outside the SELECT list")
+                key = select.expressions[position - 1].unalias()
             elif isinstance(key, exp.Column) and not key.table:
                 key = items.get(key.name.lower(), key)
             keys.append(key)
