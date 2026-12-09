@@ -678,11 +678,23 @@ def _expand_join(
 
     # Replace each grouping key, outside AGG(), with the key's column in
     # "spine", and each AGG(m) with its subquery.
+    scope = build_scope(select)
+    assert scope is not None
+    scopes = {id(child.expression): child for child in scope.traverse()}
+
+    def is_locally_bound(column: exp.Column) -> bool:
+        child = scopes.get(id(column.find_ancestor(exp.Select)))
+        while child is not None and child is not scope:
+            if _binds_column(child, column):
+                return True
+            child = child.parent
+        return False
+
     def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
         for key, name in zip(keys, names, strict=True):
-            if node == key:
+            if node == key and not any(is_locally_bound(column) for column in node.find_all(exp.Column)):
                 return exp.column(name, "g")
         return node
 
