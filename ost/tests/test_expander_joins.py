@@ -165,6 +165,25 @@ def test_measure_join_group_key_rewrite_respects_subquery_scope(subquery, expect
     assert connection.execute(expand(query, catalog)).fetchall() == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "value", "expected"),
+    [
+        ("scott.dept", 40, [10, 20, 30]),
+        ("(SELECT * FROM scott.dept) t", 10, [10, 20, 30]),
+        ("(SELECT deptno FROM scott.dept) t", 10, [10, 20, 30]),
+        ("scott.salgrade", 10, [10]),
+    ],
+)
+def test_measure_join_leaves_unqualified_group_key_binding_to_database(source, value, expected, catalog, connection):
+    query = (
+        "SELECT deptno AS department, AGG(e.sum_sal) "
+        "FROM scott_model.emp e JOIN scott_model.dept d USING (deptno) "
+        f"GROUP BY deptno HAVING EXISTS (SELECT 1 FROM {source} WHERE deptno = {value}) ORDER BY 1"
+    )
+
+    assert [row[0] for row in connection.execute(expand(query, catalog)).fetchall()] == expected
+
+
 def test_measure_join_compound_group_key_rewrite_respects_subquery_scope(catalog, connection):
     query = (
         "SELECT e.deptno + 1 AS group_key, AGG(e.sum_sal) AS total "
