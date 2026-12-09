@@ -1668,7 +1668,13 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         try:
             wrapped = sqlglot.parse_one(f"SELECT {expr}", dialect=sqlglot_dialect)
         except (ParseError, TokenError) as e:
-            return None, f"[SQL] {context}: {str(e).split(chr(10))[0]}"
+            message = str(e).split(chr(10))[0]
+            # Newer sqlglot reports deeply nested input as a ParseError rather
+            # than letting RecursionError propagate. Normalize it to the stable
+            # diagnostic the RecursionError branch below also emits.
+            if "recursion depth exceeded" in message.lower():
+                return None, f"[SQL] {context}: expression is too deeply nested to parse"
+            return None, f"[SQL] {context}: {message}"
         except RecursionError:
             return None, (f"[SQL] {context}: expression is too deeply nested to parse")
         count_error = statement_count_error(f"SELECT {expr}")
