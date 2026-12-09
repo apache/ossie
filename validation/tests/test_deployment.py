@@ -331,6 +331,70 @@ def test_deployment_does_not_warn_when_a_dataset_has_nonportable_forms(offline, 
     assert _cross_check(tmp_path, deployment, model) == []
 
 
+def _model_with_derived(query: str) -> dict:
+    model = _semantic_model()
+    model["datasets"].append(
+        {
+            "name": "order_facts",
+            "source": query,
+            "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+        }
+    )
+    return model
+
+
+def test_deployment_warns_when_a_derived_query_reads_a_retargeted_relation(offline, tmp_path):
+    model = _model_with_derived("SELECT order_id FROM analytics.sales.fct_orders")
+
+    diagnostics = _cross_check(tmp_path, _deployment(), model)
+
+    assert _errors(diagnostics) == []
+    assert [w for w in _warnings(diagnostics) if "'order_facts'" in w and "'orders'" in w and "not retargeted" in w]
+
+
+def test_deployment_does_not_warn_when_the_binding_keeps_the_declared_relation(offline, tmp_path):
+    model = _model_with_derived("SELECT order_id FROM analytics.sales.fct_orders")
+    deployment = _deployment()
+    deployment["sources"][0]["source"] = "analytics.sales.fct_orders"
+
+    assert _cross_check(tmp_path, deployment, model) == []
+
+
+def test_deployment_does_not_warn_about_a_derived_query_reading_an_unrelated_relation(offline, tmp_path):
+    model = _model_with_derived("SELECT order_id FROM analytics.sales.stg_orders")
+
+    assert _cross_check(tmp_path, _deployment(), model) == []
+
+
+def test_derived_query_warning_folds_identifier_case(offline, tmp_path):
+    model = _model_with_derived("SELECT order_id FROM ANALYTICS.SALES.FCT_ORDERS")
+
+    diagnostics = _cross_check(tmp_path, _deployment(), model)
+
+    assert _errors(diagnostics) == []
+    assert [w for w in _warnings(diagnostics) if "'order_facts'" in w and "not retargeted" in w]
+
+
+def test_derived_query_warning_skips_a_reference_bound_by_a_cte(offline, tmp_path):
+    model = _semantic_model()
+    model["datasets"][0]["source"] = "fct_orders"
+    model["datasets"].append(
+        {
+            "name": "order_facts",
+            "source": "WITH fct_orders AS (SELECT 1 AS order_id) SELECT order_id FROM fct_orders",
+            "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+        }
+    )
+
+    assert _cross_check(tmp_path, _deployment(), model) == []
+
+
+def test_derived_query_warning_skips_a_query_that_does_not_parse(offline, tmp_path):
+    model = _model_with_derived("SELECT FROM WHERE (((")
+
+    assert _cross_check(tmp_path, _deployment(), model) == []
+
+
 def test_validate_document_dispatches_deployment_checks(offline, tmp_path, deployment_schema):
     deployment = _deployment()
     del deployment["sources"][1]
