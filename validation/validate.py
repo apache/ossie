@@ -531,9 +531,12 @@ def _reject_json_constant(value: str):
 
 
 def _load_document(text: str, path: Path):
-    """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers."""
+    """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers.
+
+    A leading byte order mark is skipped, as the YAML loader does and RFC 8259 allows.
+    """
     if path.suffix.lower() == ".json":
-        return json.loads(text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+        return json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
     return load_yaml_named(text, str(path))
 
 
