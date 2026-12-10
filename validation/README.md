@@ -23,6 +23,10 @@
 additional semantic checks. It supports semantic models, ontology documents, and
 mapping documents.
 
+The validator reads `.json` files as JSON, including documents referenced by
+mappings. For example, `1e-7` is a number and `"1e-7"` is a string. Other
+files use the YAML loader. Both loaders reject duplicate keys.
+
 ## Usage
 
 Run from the repository root:
@@ -46,15 +50,28 @@ The script includes its dependencies in its PEP 723 header, so it can also be ru
 uv run --no-project validation/validate.py <file>
 ```
 
-For a vendored checkout, install the Python SDK and use `OSSIE_SCHEMA` or `--schema` to
-point the validator at the schema. The default is `core-spec/ossie-schema.json`; the
-`--help` output has more information about this setup.
+A checkout of this repository needs no other setup: the script finds the shared YAML loader
+and `core-spec/ossie-schema.json` relative to itself. A copy of `validate.py` kept elsewhere
+needs the Python SDK for the loader, and `--schema` or `OSSIE_SCHEMA` to point at a copy of
+the schema. With Python, install the SDK next to the dependencies:
+
+```sh
+pip install jsonschema pyyaml sqlglot /path/to/ossie/python
+python validate.py --schema /path/to/ossie-schema.json <file>
+```
+
+`uv run` gives the script its own environment, which does not see an SDK installed elsewhere,
+so pass the SDK with `--with`:
+
+```sh
+uv run --with /path/to/ossie/python validate.py --schema /path/to/ossie-schema.json <file>
+```
 
 | Flag | Effect |
 | --- | --- |
 | `--help` | Show the usage line. |
-| `--version` | Show the validator version. |
-| `--schema <file>` | Use the specified schema instead of the default. |
+| `--version` | Show the validator version, which is the version of the core specification. |
+| `--schema <file>` | Use the specified schema instead of the default. An empty value is rejected with usage and exit code 1. |
 | `--vendor <name>` | Use the registered validator for matching nonportable_extensions entries. Can be specified more than once. |
 | `--report` | Print a portability report for each semantic model that passes schema validation. |
 | `--` | Treat the remaining arguments as file names, including names starting with `-`. |
@@ -67,6 +84,7 @@ Vendor validators need to be installed in the environment where the script is ru
 uv run --with <package> validation/validate.py --vendor THOUGHTSPOT model.yaml
 ```
 
-See [the examples README](../examples/README.md) for sample documents and
+See [the examples README](../examples/README.md) for sample documents,
 [the nonportable extensions spec](../extensions/nonportable_extensions.md) for the
-payload rules.
+payload rules, and [the vendor registry](../extensions/vendors.md#validating-a-vendors-payload) for how a vendor
+validator is registered and called.

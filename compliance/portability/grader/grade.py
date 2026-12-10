@@ -27,15 +27,15 @@ It does NOT drive the converters: that is the thin runner's job (modelled on
 document a converter returned, and diffs them element by element into the outcome
 vocabulary in ``../manifest.yaml``:
 
-* PORTABLE             an authored portable form (the ``sql`` form or a portable
-                       dialect entry) returned unchanged under its tag, and no
-                       authored portable form returned changed. Next to ``sql``,
-                       an OSSIE_SQL_2026 entry is shadowed and not read (the spec
-                       makes ``sql`` authoritative). When an OSSIE_SQL_2026 form
-                       (``sql`` or the dialect entry) is present, PORTABLE also
-                       requires that its text survived: returning only a
-                       differing ANSI_SQL sibling is not enough
-* TAG_PRESERVED        sub-flag of PORTABLE: an OSSIE_SQL_2026 input kept its tag
+* PORTABLE             an authored portable form (the ``sql`` form or an ANSI_SQL
+                       entry) returned unchanged under its tag, and no authored
+                       portable form returned changed. An OSSIE_SQL_2026 entry in
+                       ``nonportable_dialects`` is not the ``sql`` form: it is
+                       opaque like any other entry (spec.md, Dialects). When
+                       ``sql`` is present, PORTABLE also requires that its text
+                       survived: returning only a differing ANSI_SQL sibling is
+                       not enough
+* TAG_PRESERVED        sub-flag of PORTABLE: an ``sql`` input came back as ``sql``
 * REWRITTEN            same portable tag, expression text changed. A change the
                        normalized comparison proves is only spelling (requalify,
                        unquote, reorder) is marked benign; anything it cannot
@@ -68,6 +68,14 @@ import sys
 from dataclasses import dataclass, field
 
 PORTABLE_DIALECTS = frozenset({"ANSI_SQL", "OSSIE_SQL_2026"})
+
+# The key an OSSIE_SQL_2026 entry in nonportable_dialects is read under. The
+# OSSIE_SQL_2026 key is the `sql` form, and the entry is not that form: it is
+# opaque like any other entry, so it is kept apart from it. An entry whose
+# dialect already starts with the prefix gets it again, so that no two dialect
+# names share a key (see _entry_key).
+NONPORTABLE_PREFIX = "nonportable_dialects:"
+NONPORTABLE_OSSIE_SQL = NONPORTABLE_PREFIX + "OSSIE_SQL_2026"
 
 # Normalized expressions a converter emits as a stand-in when it cannot translate
 # the authored one. Compared after _normalize + upper-casing.
@@ -302,27 +310,35 @@ def _equivalent_tree(left, right, owners=None, home=None, dialect=None, aliases=
     return equal
 
 
+def _entry_key(dialect):
+    """Return the key a nonportable_dialects entry is read under.
+
+    Dialect names are free-form, so the prefix is added to OSSIE_SQL_2026 and to
+    any name that already starts with it. The mapping is one-to-one, and no entry
+    is read under the OSSIE_SQL_2026 key of the ``sql`` form.
+    """
+    if dialect == "OSSIE_SQL_2026" or str(dialect).startswith(NONPORTABLE_PREFIX):
+        return NONPORTABLE_PREFIX + str(dialect)
+    return dialect
+
+
 def _dialect_map(expression_obj):
     """Return {dialect: normalized expression} for one expression object.
 
     The portable ``sql`` form is OSSIE_SQL_2026 by definition, so it is read under
-    that tag. As the primary form it shadows an OSSIE_SQL_2026 entry in
-    ``nonportable_dialects``: when both are present the spec makes ``sql`` authoritative and
-    consumers MUST use it as the OSSIE_SQL_2026 form, so the entry is not read.
-    Either way the OSSIE_SQL_2026 form goes first, so ``_authored_tag`` (first
-    portable key) resolves to it ahead of an ANSI_SQL entry listed before it.
+    that tag, and it goes first, so ``_authored_tag`` (first portable key)
+    resolves to it ahead of an ANSI_SQL entry listed before it. An OSSIE_SQL_2026
+    entry in ``nonportable_dialects`` is read under NONPORTABLE_OSSIE_SQL, as an
+    opaque dialect, whether or not ``sql`` is present.
     """
     result = {}
     if not isinstance(expression_obj, dict):
         return result
-    has_sql = isinstance(expression_obj.get("sql"), str) and bool(expression_obj["sql"].strip())
-    if has_sql:
+    if isinstance(expression_obj.get("sql"), str) and expression_obj["sql"].strip():
         result["OSSIE_SQL_2026"] = _normalize(expression_obj["sql"])
     for entry in expression_obj.get("nonportable_dialects") or []:
         if isinstance(entry, dict) and entry.get("dialect") is not None:
-            if has_sql and entry["dialect"] == "OSSIE_SQL_2026":
-                continue
-            result[entry["dialect"]] = _normalize(entry.get("expression"))
+            result[_entry_key(entry["dialect"])] = _normalize(entry.get("expression"))
     # A stable sort: OSSIE_SQL_2026 first, the other entries in authored order.
     return dict(sorted(result.items(), key=lambda item: item[0] != "OSSIE_SQL_2026"))
 
@@ -434,8 +450,8 @@ def _classify_present(input_element, output_element, owners=None, aliases=None, 
     authored_text = in_dialects.get(authored_tag, "")
 
     # PORTABLE: an authored portable form came back unchanged under its tag, and no
-    # authored portable form came back changed. With an OSSIE_SQL_2026 form (`sql` or
-    # the dialect entry), a kept sibling counts only when it still carries that text.
+    # authored portable form came back changed. With a `sql` form, a kept sibling
+    # counts only when it still carries that text.
     kept = sorted(
         dialect for dialect, text in in_dialects.items() if dialect in PORTABLE_DIALECTS and out_dialects.get(dialect) == text
     )
@@ -449,7 +465,7 @@ def _classify_present(input_element, output_element, owners=None, aliases=None, 
         authored_tag = changed[0]
         authored_text = in_dialects[authored_tag]
         return _rewritten(input_element, authored_text, out_dialects[authored_tag], owners, authored_tag, aliases, metric_owners)
-    # A returned OSSIE_SQL_2026 form is the authoritative one, so it is a change when its
+    # A returned `sql` form is the portable one, so it is a change when its
     # text differs from what was authored, even when the input had only an ANSI_SQL
     # entry and that entry came back unchanged.
     returned_primary = out_dialects.get("OSSIE_SQL_2026")
