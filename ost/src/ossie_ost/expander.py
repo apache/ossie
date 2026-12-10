@@ -148,11 +148,13 @@ class Catalog:
     ``models`` maps a model's name to the model. Each dataset of a
     model is a relation in a schema with the name of the model, such
     as ``scott_model.emp``. ``views`` maps a view's name to the text
-    of its query.
+    of its query. When available, ``table_columns`` looks up the ordered
+    column names of a physical table for GROUP BY name resolution.
     """
 
     models: dict[str, OssieSemanticModel] = field(default_factory=dict)
     views: dict[str, str] = field(default_factory=dict)
+    table_columns: Callable[[str], list[str] | None] | None = None
 
     def __bool__(self) -> bool:
         """Return whether the catalog has a model or a view."""
@@ -551,6 +553,48 @@ def _known_columns(
     return known
 
 
+def _group_input_columns(
+    relation: exp.Expression,
+    catalog: Catalog,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> set[str] | None:
+    names = _relation_columns(relation, catalog, ctes, outputs)
+    if (
+        names is not None
+        or catalog.table_columns is None
+        or not isinstance(relation, exp.Table)
+        or not isinstance(relation.this, exp.Identifier)
+        or catalog.contains(relation)
+        or (not relation.db and relation.name.lower() in ctes)
+    ):
+        return names
+    physical = catalog.table_columns(exp.table_name(relation, dialect=Sql, identify=True))
+    if physical is None:
+        return None
+    aliases = relation.alias_column_names
+    return {name.lower() for name in aliases + physical[len(aliases) :]}
+
+
+def _group_input_owners(
+    name: str,
+    inputs: list[tuple[str, set[str] | None, exp.Join | None]],
+) -> list[str | None]:
+    """Possible sources of a bare GROUP BY column. A full USING join has no single owner."""
+    owners: list[str | None] = []
+    for alias, columns, join in inputs:
+        if columns is not None and name not in columns:
+            continue
+        if join is not None and any(key.name.lower() == name for key in join.args.get("using") or []):
+            if join.side == "FULL":
+                owners = [None]
+            elif join.side == "RIGHT":
+                owners = [alias]
+        else:
+            owners.append(alias)
+    return owners
+
+
 def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Expression]]:
     """Yield each ``AGG(m)`` in a SELECT, but not in its subqueries, and its argument ``m``."""
     for node in select.walk():
@@ -627,10 +671,12 @@ def _expand_join(
     # item of the SELECT list takes the item's name.
     group = select.args.get("group")
     keys: list[exp.Expression] = []
+    input_keys: dict[str, list[str | None]] = {}
     if group is not None:
         if group.args.get("all") or any(isinstance(e, (exp.Rollup, exp.Cube, exp.GroupingSets)) for e in group.expressions):
             raise ValueError("view expander does not support GROUP BY ALL, ROLLUP, CUBE or GROUPING SETS in a join yet")
         items = {i.alias_or_name.lower(): i.unalias() for i in select.expressions}
+        group_inputs: list[tuple[str, set[str] | None, exp.Join | None]] = []
         for key in group.expressions:
             position: int | None = None
             if isinstance(key, exp.Literal) and key.is_int:
@@ -642,13 +688,29 @@ def _expand_join(
                     raise ValueError(f"GROUP BY position {position} is outside the SELECT list")
                 key = select.expressions[position - 1].unalias()
             elif isinstance(key, exp.Column) and not key.table:
-                key = items.get(key.name.lower(), key)
+                name = key.name.lower()
+                if name in items:
+                    if not group_inputs:
+                        visible = [(relations[0], None)] + [
+                            (j.this, j) for j in select.args.get("joins") or [] if j.kind not in ("SEMI", "ANTI")
+                        ]
+                        group_inputs = [
+                            (r.alias_or_name.lower(), _group_input_columns(r, catalog, ctes, outputs), j) for r, j in visible
+                        ]
+                    owners = _group_input_owners(name, group_inputs)
+                    if owners:
+                        # Keep the unqualified input so the database can also resolve USING or report ambiguity.
+                        input_keys[name] = owners
+                    else:
+                        key = items[name]
             keys.append(key)
     names: list[str] = []
     taken: set[str] = set()
     for i, key in enumerate(keys):
         item = next((x for x in select.expressions if x.unalias() == key), None)
-        name = item.alias_or_name if item is not None else ""
+        name = key.name if isinstance(key, exp.Column) and not key.table and key.name.lower() in input_keys else ""
+        if not name and item is not None:
+            name = item.alias_or_name
         if not name or name.lower() in taken:
             name = find_new_name(taken, f"g{i + 1}")
         names.append(name)
@@ -707,10 +769,22 @@ def _expand_join(
 
     # Replace each grouping key, outside AGG(), with the key's column in
     # "spine", and each AGG(m) with its subquery.
+    scope = build_scope(select) if input_keys else None
+    bound_columns = {id(c) for c in scope.columns if c.table or c.parent_select is select} if scope is not None else set()
+
     def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
         for key, name in zip(keys, names, strict=True):
+            if isinstance(key, exp.Column) and not key.table and key.name.lower() in input_keys:
+                if not isinstance(node, exp.Column) or node.name.lower() != key.name.lower() or id(node) not in bound_columns:
+                    continue
+                # A bare ORDER BY item prefers the SELECT alias.
+                if not node.table and isinstance(node.parent, exp.Ordered) and node.parent.parent is select.args.get("order"):
+                    continue
+                if node.table and input_keys[key.name.lower()] != [node.table.lower()]:
+                    continue
+                return exp.column(name, "g")
             if node == key:
                 return exp.column(name, "g")
         return node
