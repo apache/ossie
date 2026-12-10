@@ -443,6 +443,27 @@ def test_measure_join_rejects_out_of_range_group_by_positions(position, catalog)
         expand(query, catalog)
 
 
+def test_measure_join_matches_integer_unary_plus_in_both_grouping_expressions(catalog, connection):
+    query = (
+        "SELECT e.deptno + +1 AS k, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno + +1 ORDER BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 8750), (21, 10875), (31, 9400)]
+
+
+@pytest.mark.parametrize(("item", "key"), [("1", "+1"), ("+1", "1")])
+def test_measure_join_keeps_integer_unary_plus_distinct_in_grouping_expressions(item, key, catalog, connection):
+    query = (
+        f"SELECT e.deptno + {item}, AGG(e.sum_sal) "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY e.deptno + {key}"
+    )
+    sql = expand(query, catalog)
+    with pytest.raises(duckdb.BinderException):
+        connection.execute(sql)
+
+
 @pytest.mark.parametrize("key", ["+1", "+(1)", "+-1", "+(-1)"])
 def test_measure_join_treats_unary_plus_as_a_grouping_expression(key, catalog, connection):
     query = f"SELECT AGG(e.sum_sal) AS total FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY {key}"
