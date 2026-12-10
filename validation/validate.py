@@ -143,8 +143,9 @@ if _LOADER_PATH.is_file():
     _loader_module = importlib.util.module_from_spec(_loader_spec)
     _loader_spec.loader.exec_module(_loader_module)
     UniqueKeyLoader = _loader_module.UniqueKeyLoader
+    unique_json_object = _loader_module.unique_json_object
 else:
-    from ossie._loading import UniqueKeyLoader
+    from ossie._loading import UniqueKeyLoader, unique_json_object
 
 try:
     import sqlglot
@@ -523,6 +524,17 @@ def load_yaml_named(text: str, name: str):
         return loader.get_single_data()
     finally:
         loader.dispose()
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"{value} is not a JSON number")
+
+
+def _load_document(text: str, path: Path):
+    """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers."""
+    if path.suffix.lower() == ".json":
+        return json.loads(text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+    return load_yaml_named(text, str(path))
 
 
 # Ossie schemas reference one another by raw GitHub URL or canonical $id.
@@ -3504,7 +3516,9 @@ def resolve_document_reference(reference: dict, base: Path | None, label: str) -
         # in words that vary across Python versions.
         return None, [f"[Reference] {label} iri '{iri}' does not resolve: embedded null byte"]
     try:
-        document = load_yaml_named(text, str(path))
+        document = _load_document(text, path)
+    except ValueError as e:
+        return None, [f"[Reference] {label} iri '{iri}' is not valid JSON: {e}"]
     except yaml.YAMLError as e:
         return None, [f"[Reference] {label} iri '{iri}' is not valid YAML: {str(e).split(chr(10))[0]}"]
     except RecursionError:
@@ -4379,13 +4393,17 @@ def validate_file(
     if model_text is None:
         return False
     try:
-        data = load_yaml_named(model_text, str(yaml_path))
+        data = _load_document(model_text, yaml_path)
+    except ValueError as e:
+        print(f"Error: Invalid JSON: {yaml_path}: {e}")
+        return False
     except yaml.YAMLError as e:
         print(f"Error: Invalid YAML: {e}")
         return False
     except RecursionError:
         # Deeply nested input surfaces as RecursionError, not YAMLError.
-        print("Error: Invalid YAML: input is too deeply nested to parse")
+        kind = "JSON" if yaml_path.suffix.lower() == ".json" else "YAML"
+        print(f"Error: Invalid {kind}: input is too deeply nested to parse")
         return False
 
     try:
