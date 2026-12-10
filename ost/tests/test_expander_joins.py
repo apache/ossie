@@ -189,6 +189,36 @@ def test_measure_join_keeps_distinct_grouping_keys(alias, having, expected, cata
     assert connection.execute(expand(query, catalog)).fetchall() == expected
 
 
+@pytest.mark.parametrize(
+    ("projection", "key", "suffix"),
+    [
+        ("'all' AS job", "job", "ORDER BY total"),
+        ("'all' AS job", "job", "HAVING AGG(e.sum_sal) > 10000"),
+        ("'all' AS label", "label", "ORDER BY total"),
+        ("e.job AS job", "job", "ORDER BY job"),
+        ("-e.empno AS empno", "empno", "ORDER BY empno"),
+        ("-empno AS empno", "empno", "ORDER BY empno"),
+    ],
+)
+def test_measure_join_resolves_group_by_input_before_select_alias(projection, key, suffix, catalog, connection):
+    query = (
+        f"SELECT {projection}, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {key} {suffix}"
+    )
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.sum_sal)", "SUM(e.sal)")
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+def test_measure_join_rejects_ambiguous_group_by_input_despite_select_alias(catalog, connection):
+    query = (
+        "SELECT 'all' AS deptno, AGG(e.sum_sal) FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY deptno"
+    )
+    with pytest.raises(duckdb.BinderException, match="Ambiguous"):
+        connection.execute(expand(query, catalog))
+
+
 def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     query = (
         "SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e "
