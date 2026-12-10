@@ -3400,6 +3400,26 @@ def test_cli_accepts_schema_option_before_the_files(tmp_path, monkeypatch, capsy
     assert "Validation PASSED: model.json" in output
 
 
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (r'{"properties":{"name":{"type":"number"}},"propert\u0069es":{"name":{"type":"string"}}}', "duplicate key 'properties'"),
+        ('{"properties":{"name":{"type":"number","type":"string"}}}', "duplicate key 'type'"),
+        *[(f'{{"examples":[{token}]}}', f"{token} is not a JSON number") for token in ("NaN", "Infinity", "-Infinity")],
+    ],
+)
+def test_cli_rejects_invalid_json_in_custom_schema(tmp_path, monkeypatch, capsys, offline, text, message):
+    schema = tmp_path / "rules.json"
+    schema.write_text(text)
+    model = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, "--schema", schema, model)
+
+    assert code == 1
+    assert f"Invalid JSON in schema {schema}: " in output
+    assert message in output
+
+
 def test_cli_reads_the_schema_from_ossie_schema_env(tmp_path, monkeypatch, capsys, offline, core_schema):
     copied = tmp_path / "vendored-schema.json"
     copied.write_text(json.dumps(core_schema))
