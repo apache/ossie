@@ -33,6 +33,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     StrictBool,
     TypeAdapter,
+    ValidationInfo,
     model_serializer,
     model_validator,
 )
@@ -172,7 +173,7 @@ def _invalid_properties(node: Any) -> list[tuple[str, str]]:
 class OssieDialect(str, Enum):  # noqa: UP042
     """Well-known dialect values.
 
-    The field accepts any string; see `extensions/dialects.md`.
+    The field accepts any string; see `extensions/nonportable_dialects.md`.
     """
 
     ANSI_SQL = "ANSI_SQL"
@@ -186,7 +187,6 @@ class OssieDialect(str, Enum):  # noqa: UP042
     THOUGHTSPOT = "THOUGHTSPOT"
     DAX = "DAX"
     HOLISTICS_AQL = "HOLISTICS_AQL"
-    OSSIE_SQL_2026 = "OSSIE_SQL_2026"
     SPARQL = "SPARQL"
     TRINO = "TRINO"
     CLICKHOUSE = "CLICKHOUSE"
@@ -479,6 +479,10 @@ class OssieDataset(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
+# Pydantic passes this context to relationships in embedded semantic models too.
+_DOCUMENT_INPUT = object()
+
+
 class OssieRelationship(BaseModel):
     """Equality conditions between the fields of two datasets."""
 
@@ -493,6 +497,13 @@ class OssieRelationship(BaseModel):
     cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_document_key(cls, data: Any, info: ValidationInfo) -> Any:
+        if info.context is _DOCUMENT_INPUT and isinstance(data, dict) and "from_dataset" in data:
+            raise ValueError("use 'from' instead of the Python field name 'from_dataset' in a relationship")
+        return data
 
     @model_validator(mode="after")
     def _require_equal_column_arity(self) -> Self:
@@ -620,7 +631,7 @@ class OssieDocument(BaseModel):
             ]
             if missing:
                 raise ValueError(f"document is missing the required property: {_listed(missing)}")
-        return cls.model_validate(data)
+        return cls.model_validate(data, context=_DOCUMENT_INPUT)
 
 
 class OssieSemanticModel(OssieDocument):

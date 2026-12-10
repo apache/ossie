@@ -54,7 +54,7 @@ uv run --with pytest --with pyyaml --with antlr4-python3-runtime==4.13.2 \
 The conformance fixtures are in [`compliance/expressions/`](../../compliance/expressions/), so any
 parser can run them. They hold one expression per line (`#` starts a comment):
 `valid.txt` must parse, `invalid.txt` must be rejected. `test_example_models_parse` also
-parses every `ANSI_SQL` / `OSSIE_SQL_2026` expression and top-level `sql` in `examples/*.yaml`.
+parses every top-level `sql` in `examples/*.yaml`.
 
 Python style is checked with `uv run --with ruff ruff check core-spec/grammar/ && uv run --with ruff ruff format --check core-spec/grammar/`
 (settings in `ruff.toml`).

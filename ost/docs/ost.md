@@ -93,7 +93,8 @@ scripts and generate the same output.
   a summary such as `ost: 3 scripts, 2 passed, 1 failed`. The
   summary mentions malformed scripts only if there are any. For
   `-`, whose standard output is the regenerated script, these lines
-  go to standard error.
+  go to standard error. If `-` is one of several inputs, verbose lines
+  for every script and the summary go to standard error.
 
 `--timeout` *seconds*
 : Interrupt any command that runs for longer than *seconds* (default
@@ -184,12 +185,18 @@ spaces, and that is outside all of the following:
 | `(` ... `)`          | Nested to any depth.                          |
 | `'` ... `'`          | Within, `''` is a quote.                      |
 | `"` ... `"`          | Within, `""` is a quote.                      |
-| `E'...'` or `e'...'` | DuckDB escape string; a backslash-escaped quote does not end it. |
-| `$$...$$`            | DuckDB dollar-quoted string; may span lines.   |
-| `$tag$...$tag$`      | Tag starts with a letter or `_`, then letters, digits or `_`; the closing tag must match exactly. |
+| `E'...'` or `e'...'` | DuckDB escape string. Within, `\` escapes the next character and `''` is a quote. |
+| `$$...$$`            | DuckDB dollar-quoted string.                  |
+| `$tag$...$tag$`      | Tag starts with a letter, `_` or non-ASCII character, then any of those or digits; the closing tag must match exactly. |
 | `/*` ... `*/`        | Not nested.                                   |
 | `--` ... end of line |                                               |
 | `{\|` ... `\|}`      | A raw string; also `{id\|` ... `\|id}`.      |
+
+The `E` or `e` of an escape string, and the `$` that opens a
+dollar-quoted string, count only when they do not follow a *name
+character*: an ASCII letter or digit, `_`, `$`, or any non-ASCII
+character. So `foo$bar$` and `x€$y$` are names, and in
+`escape'\'`, the `'\'` is an ordinary string.
 
 So neither a `;` in the middle of a line nor one followed by a
 comment, as in `select 1; -- one`, ends a command. A `)` that has no
@@ -515,7 +522,7 @@ that are deterministic:
   source (a table, or a query as a derived table), and each
   `AGG(m)`, or its synonym `MEASURE(m)`, with the
   expression of *m*'s metric: its `sql`, or else its expression in
-  dialect `OSSIE_SQL_2026` or `ANSI_SQL`. A subquery or CTE that
+  dialect `ANSI_SQL`. A subquery or CTE that
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
