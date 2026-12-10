@@ -4475,7 +4475,7 @@ def main():
             print(f"Ossie Semantic Model Validator {VERSION}")
             sys.exit(0)
         elif arg == "--schema":
-            if not args or not args[0] or schema_arg is not None:
+            if not args or not args[0] or args[0].startswith("-") or schema_arg is not None:
                 print(USAGE)
                 sys.exit(1)
             schema_arg = args.pop(0)
@@ -4496,6 +4496,12 @@ def main():
             paths.append(Path(arg))
     if not paths:
         print(USAGE)
+        sys.exit(1)
+
+    # An empty OSSIE_SCHEMA is usually an unset variable in a script, so it is an
+    # error rather than a silent fallback to the default schema, as for --schema "".
+    if schema_arg is None and os.environ.get("OSSIE_SCHEMA") == "":
+        print("Error: OSSIE_SCHEMA is set but empty. Unset it to use the default schema, or set it to a schema file.")
         sys.exit(1)
 
     schema_path = Path(schema_arg) if schema_arg else default_schema_path()
