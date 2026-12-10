@@ -72,9 +72,8 @@ document it references. Entries of other vendors are not handed to anyone, and
 naming a vendor whose validator is not installed is an error.
 
 With --report a semantic model that passes the schema gets a portability report
-after its result: how many fields and metrics have a top-level sql or an
-OSSIE_SQL_2026 entry, which have an ANSI_SQL entry without either, which are
-written in other dialects alone, and how many nonportable_extensions entries
+after its result: how many fields and metrics have a top-level sql, which
+have an ANSI_SQL entry without it, which are written in other dialects alone, and how many nonportable_extensions entries
 the model holds, where, from which vendors, and their share of the document,
 measured in the length of its keys and values. The report only checks that a
 portable form is present and does not compare it with the dialect entries
@@ -144,8 +143,9 @@ if _LOADER_PATH.is_file():
     _loader_module = importlib.util.module_from_spec(_loader_spec)
     _loader_spec.loader.exec_module(_loader_module)
     UniqueKeyLoader = _loader_module.UniqueKeyLoader
+    unique_json_object = _loader_module.unique_json_object
 else:
-    from ossie._loading import UniqueKeyLoader
+    from ossie._loading import UniqueKeyLoader, unique_json_object
 
 try:
     import sqlglot
@@ -167,15 +167,17 @@ SQLGLOT_TOO_OLD = SQLGLOT_AVAILABLE and not hasattr(exp, "Agg")
 if SQLGLOT_TOO_OLD:
     SQLGLOT_AVAILABLE = False
 
-# The dialect the portable `sql` form is written in; the only one this
-# specification defines.
+# The language the portable `sql` form is written in; the only one this
+# specification defines. It is not a dialect token: a nonportable_dialects
+# entry that uses it is opaque like any other (see Expression.opaque).
 PORTABLE_DIALECT = "OSSIE_SQL_2026"
-# The standard SQL token of extensions/dialects.md, opaque to the specification
+# The standard SQL token of extensions/nonportable_dialects.md, opaque to the specification
 # like every other dialect. The portability report counts it apart.
 ANSI_SQL_DIALECT = "ANSI_SQL"
 
 # Ossie dialects sqlglot can parse, each mapped to the sqlglot dialect to parse it
-# as. None is sqlglot's default (ANSI) dialect.
+# as. None is sqlglot's default (ANSI) dialect. PORTABLE_DIALECT stands for the
+# top-level `sql`; the other keys are tokens of extensions/nonportable_dialects.md.
 SQLGLOT_DIALECTS = {
     "ANSI_SQL": None,
     PORTABLE_DIALECT: None,
@@ -204,8 +206,8 @@ NON_SQL_DIALECTS = {
     "OMNI",
 }
 
-# Every dialect this validator knows, for close-match suggestions on a typo.
-KNOWN_DIALECTS = (*SQLGLOT_DIALECTS, *NON_SQL_DIALECTS)
+# Every dialect token this validator knows, for close-match suggestions on a typo.
+KNOWN_DIALECTS = (*(d for d in SQLGLOT_DIALECTS if d != PORTABLE_DIALECT), *NON_SQL_DIALECTS)
 
 
 # Counts how deeply the calling thread is inside a sqlglot probe; read by the
@@ -522,6 +524,17 @@ def load_yaml_named(text: str, name: str):
         return loader.get_single_data()
     finally:
         loader.dispose()
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"{value} is not a JSON number")
+
+
+def _load_document(text: str, path: Path):
+    """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers."""
+    if path.suffix.lower() == ".json":
+        return json.loads(text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+    return load_yaml_named(text, str(path))
 
 
 # Ossie schemas reference one another by raw GitHub URL or canonical $id.
@@ -1667,6 +1680,10 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         try:
             wrapped = sqlglot.parse_one(f"SELECT {expr}", dialect=sqlglot_dialect)
         except (ParseError, TokenError) as e:
+            # Newer sqlglot (seen on 30.39.0) catches its own RecursionError and
+            # raises a ParseError from it, so both forms get the one message.
+            if isinstance(e.__cause__, RecursionError):
+                return None, f"[SQL] {context}: expression is too deeply nested to parse"
             return None, f"[SQL] {context}: {str(e).split(chr(10))[0]}"
         except RecursionError:
             return None, (f"[SQL] {context}: expression is too deeply nested to parse")
@@ -1939,9 +1956,10 @@ class Expression:
     or the dialect's label otherwise. `field_names` contains the enclosing
     dataset's field names as this expression's dialect compares them
     (expression_language.md), or is empty for model-scoped metrics.
-    `superseded_by` is the authoritative top-level `sql` text when this is an
-    OSSIE_SQL_2026 dialect entry that `sql` outranks, else None: such an entry
-    is non-authoritative, since a client reads the `sql` instead.
+    `opaque` is True for a nonportable_dialects entry labelled OSSIE_SQL_2026.
+    The label is the one this validator gives the top-level `sql`, but the
+    entry is not that form: Ossie gives it no meaning, whatever its dialect
+    (spec.md, Dialects), so it is carried and not read.
     """
 
     kind: ExpressionKind
@@ -1950,7 +1968,7 @@ class Expression:
     dialect: str
     text: str
     field_names: frozenset[str]
-    superseded_by: str | None = None
+    opaque: bool = False
 
     def label(self) -> str:
         if self.kind == "field":
@@ -2009,9 +2027,7 @@ def _expressions_in(
             dialect=dialect,
             text=text,
             field_names=names_for(dialect),
-            # A top-level `sql` is the authoritative OSSIE_SQL_2026 form, so an
-            # OSSIE_SQL_2026 dialect entry alongside it is non-authoritative.
-            superseded_by=sql if dialect == PORTABLE_DIALECT and sql is not None else None,
+            opaque=dialect == PORTABLE_DIALECT,
         )
 
 
@@ -2031,20 +2047,21 @@ def iter_expressions(data: dict) -> Iterator[Expression]:
         yield from _expressions_in(metric, "model_metric", "")
 
 
-def read_expressions(member: dict, kind: ExpressionKind, dataset_name: str = "", dialect: str | None = None) -> list[Expression]:
+def read_expressions(
+    member: dict, kind: ExpressionKind, dataset_name: str = "", dialect: str | None = None, include_opaque: bool = False
+) -> list[Expression]:
     """Return the expressions of one field or metric the reference checks read.
 
     These are the top-level `sql`, as OSSIE_SQL_2026, and the dialect entries,
-    less an OSSIE_SQL_2026 entry that a top-level `sql` supersedes. Given a
-    dialect, only the expressions in it. Whether one parses is parse_tree's
-    call.
+    less an opaque one unless include_opaque. Given a dialect, only the
+    expressions in it. Whether one parses is parse_tree's call.
     """
     return [
         expression
         for expression in _expressions_in(member, kind, dataset_name)
         if isinstance(expression.text, str)
         and expression.text
-        and expression.superseded_by is None
+        and (include_opaque or not expression.opaque)
         and (dialect is None or expression.dialect == dialect)
     ]
 
@@ -2066,7 +2083,7 @@ def validate_sql(data: dict) -> list[str]:
     model_name = data.get("name", "<unnamed>")
     errors = []
     # A dialect outside both sets is one this validator does not know. The two
-    # sets are pinned to extensions/dialects.md, so this is a token the registry
+    # sets are pinned to extensions/nonportable_dialects.md, so this is a token the registry
     # does not have either; it is still legitimate (dialect is free-form), so
     # warn once that its expressions went unchecked rather than treat it as an
     # error.
@@ -2076,28 +2093,13 @@ def validate_sql(data: dict) -> list[str]:
         dialect = expression.dialect
         if dialect in NON_SQL_DIALECTS:
             continue
-        if dialect not in SQLGLOT_DIALECTS:
+        # An opaque OSSIE_SQL_2026 entry is not in the registry either, so it
+        # gets the same warning as any other unlisted name.
+        if expression.opaque or dialect not in SQLGLOT_DIALECTS:
             unsupported_dialects[dialect] += 1
             continue
         error = validate_sql_expression(expression.text, dialect, expression.context(model_name))
-        if expression.superseded_by is not None:
-            # A top-level `sql` is authoritative, so this OSSIE_SQL_2026 dialect
-            # entry does not fail the document. Warn if it is dead text -- invalid,
-            # or differing from the `sql` a client reads instead -- and stay silent
-            # when it merely duplicates the `sql`.
-            if error:
-                reason = "is not valid SQL"
-            elif expression.text != expression.superseded_by:
-                reason = "differs from the top-level 'sql'"
-            else:
-                continue
-            errors.append(
-                ValidationWarning(
-                    f"[SQL] Warning: {expression.context(model_name)}: dialect entry {reason} "
-                    f"and is ignored; the top-level 'sql' is authoritative"
-                )
-            )
-        elif error:
+        if error:
             errors.append(error)
 
     for dialect in sorted(unsupported_dialects):
@@ -2166,6 +2168,19 @@ def _is_literal_operand(node) -> bool:
     return _arithmetic_constant(node) is not None or isinstance(node, (exp.Boolean, exp.Null, exp.Literal))
 
 
+def _literal_value(node):
+    """Return the literal *node* stands for, reading through parentheses and ``CAST``.
+
+    ``DATE '2024-01-01'`` and ``'2024-01-01'::DATE`` parse as a ``CAST`` of a
+    string literal, and ``CAST(NULL AS VARCHAR)`` is NULL. A ``TRY_CAST`` is not
+    read through, since it may give NULL for a value that is not. Anything that
+    is not a literal gives ``None``.
+    """
+    while isinstance(node, exp.Paren) or (isinstance(node, exp.Cast) and not isinstance(node, exp.TryCast)):
+        node = node.this
+    return node if _is_literal_operand(node) else None
+
+
 def _column_key(column) -> str:
     """Return a column reference with its qualifier.
 
@@ -2179,9 +2194,10 @@ def _comparison_operand(node) -> str:
     """One side of a comparison, ignoring dialect spelling of the same value.
 
     Anything but a column or a literal is keyed by its SQL, rendered in lower
-    case. ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')`` then
-    share a key, and a call has two when two dialects parse it differently or
-    when one entry quotes a column in it.
+    case with its identifiers unquoted, as ``_column_key`` reads a bare column.
+    ``STARTSWITH("STATUS", 'A')`` and ``STARTSWITH(status, 'A')`` then share a
+    key, and so do ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')``.
+    A call has two keys when two dialects parse it differently.
     """
     if node is None:
         return ""
@@ -2199,6 +2215,9 @@ def _comparison_operand(node) -> str:
         return "null"
     if isinstance(node, exp.Literal):
         return f"'{node.name}'"
+    node = node.copy()
+    for identifier in node.find_all(exp.Identifier):
+        identifier.set("quoted", False)
     return " ".join(node.sql().lower().split())
 
 
@@ -2270,6 +2289,45 @@ _AGGREGATE_ALIASES = {
 
 def _predicate_token(node) -> str:
     """Normalise one comparison so operand order and IN-list order do not matter."""
+    negated = _is_negated(node, bool(node.args.get("negate") or node.args.get("is_not")))
+    plain = _null_safe_as_plain(node, negated)
+    if plain is not None:
+        node, negated = plain
+    token = _comparison_token(node)
+    return f"NOT({token})" if negated else token
+
+
+def _null_safe_as_plain(node, negated: bool):
+    """Return the plain comparison a null-safe one filters as, with its negation.
+
+    ``x IS NOT DISTINCT FROM NULL`` is ``x IS NULL``, and ``x IS DISTINCT FROM
+    NULL`` is ``x IS NOT NULL``. Against any other literal, ``x IS NOT DISTINCT
+    FROM 'EU'`` keeps the rows ``x = 'EU'`` keeps, as ``DECODE(x, 'EU', ...)``
+    does (``_decode_comparisons``). Under a ``NOT`` the two differ, since only
+    the null-safe one keeps a row where ``x`` is NULL, so a negated one is left
+    as it is, and so is ``x IS DISTINCT FROM 'EU'``. Return ``None`` for any
+    other comparison.
+    """
+    if not isinstance(node, (exp.NullSafeEQ, exp.NullSafeNEQ, exp.EqualNull)):
+        return None
+    equal = not isinstance(node, exp.NullSafeNEQ)
+    operands = (node.this, node.args.get("expression"))
+    for operand, other in (operands, operands[::-1]):
+        if operand is None or other is None:
+            return None
+        literal = _literal_value(operand)
+        if literal is None:
+            continue
+        if isinstance(literal, exp.Null):
+            return exp.Is(this=other.copy(), expression=exp.Null()), negated != (not equal)
+        if equal and not negated:
+            return exp.EQ(this=other.copy(), expression=operand.copy()), False
+        return None
+    return None
+
+
+def _comparison_token(node) -> str:
+    """Write one comparison, ignoring operand order, IN-list order and any ``NOT``."""
     # Snowflake's EQUAL_NULL(a, b) is a IS NOT DISTINCT FROM b.
     kind = "NULLSAFEEQ" if isinstance(node, exp.EqualNull) else type(node).__name__.upper()
     left = _comparison_operand(node.this)
@@ -2294,10 +2352,6 @@ def _predicate_token(node) -> str:
             if (left_is_lit != right_is_lit and left_is_lit) or (left_is_lit == right_is_lit and left > right):
                 kind, left, right = _FLIPPED_COMPARISON[kind], right, left
         token = f"{kind}({left},{right})"
-
-    is_neg = bool(node.args.get("negate") or node.args.get("is_not"))
-    if _is_negated(node, is_neg):
-        token = f"NOT({token})"
     return token
 
 
@@ -2359,26 +2413,21 @@ def _is_searched_decode(decode) -> bool:
     return isinstance(operand, exp.Boolean) and operand.this is True
 
 
-def _decode_comparisons(tree) -> Iterator["exp.Binary"]:
+def _decode_comparisons(tree) -> Iterator["exp.NullSafeEQ"]:
     """Yield the comparison each search value of a ``DECODE`` makes.
 
     ``DECODE(region, 'EU', amount)`` filters as ``CASE region WHEN 'EU' THEN
-    amount END``. Unlike that ``CASE``, ``DECODE`` matches NULL to NULL, so
-    only a literal other than NULL is ``x = v``. NULL is ``x IS NULL``, and
-    any other search value is ``x IS NOT DISTINCT FROM y``.
+    amount END``, except that ``DECODE`` matches NULL to NULL, so each search
+    value is ``x IS NOT DISTINCT FROM y``. ``_predicate_token`` reads one
+    against a literal as the plain comparison it filters as
+    (``_null_safe_as_plain``): ``x = 'EU'``, or ``x IS NULL`` for NULL.
     """
     for decode in tree.find_all(exp.DecodeCase):
         if _is_searched_decode(decode):
             continue
         operand = decode.expressions[0]
         for search in _decode_search_values(decode):
-            if not _is_literal_operand(search):
-                compare = exp.NullSafeEQ
-            elif isinstance(search.unnest(), exp.Null):
-                compare = exp.Is
-            else:
-                compare = exp.EQ
-            yield compare(this=operand.copy(), expression=search.copy())
+            yield exp.NullSafeEQ(this=operand.copy(), expression=search.copy())
 
 
 # What a boolean condition may nest a test under.
@@ -2737,9 +2786,7 @@ def validate_metric_scoping(data: dict) -> list[str]:
         return out
 
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is scope-checked in its place.
-        if expression.kind != "dataset_metric" or not expression.text or expression.superseded_by is not None:
+        if expression.kind != "dataset_metric" or not expression.text or expression.opaque:
             continue
         errors.extend(scope_errors(expression))
 
@@ -2807,9 +2854,8 @@ def validate_field_scoping(data: dict) -> list[str]:
 
     errors = []
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is scope-checked in its place.
-        if expression.kind != "field" or not expression.text or expression.superseded_by is not None:
+        # An OSSIE_SQL_2026 dialect entry is opaque and not read (Expression.opaque).
+        if expression.kind != "field" or not expression.text or expression.opaque:
             continue
         context = expression.context(model_name)
         tree, _ = _parse_sql_expression(expression.text, expression.dialect, context)
@@ -2911,13 +2957,11 @@ def validate_agg_placement(data: dict) -> list[str]:
     model_name = data.get("name", "<unnamed>")
     errors = []
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is checked in its place.
         if (
             expression.kind == "model_metric"
             or expression.dialect != PORTABLE_DIALECT
             or not expression.text
-            or expression.superseded_by is not None
+            or expression.opaque
         ):
             continue
         context = expression.context(model_name)
@@ -2994,14 +3038,12 @@ def validate_field_aggregates(data: dict) -> list[str]:
     model_name = data.get("name", "<unnamed>")
     errors = []
     for expression in iter_expressions(data):
-        # A superseded OSSIE_SQL_2026 dialect entry is non-authoritative; the
-        # top-level `sql` it defers to is checked in its place.
         if (
             expression.kind != "field"
             or expression.dialect != PORTABLE_DIALECT
             or not isinstance(expression.text, str)
             or not expression.text
-            or expression.superseded_by is not None
+            or expression.opaque
         ):
             continue
         context = expression.context(model_name)
@@ -3474,7 +3516,9 @@ def resolve_document_reference(reference: dict, base: Path | None, label: str) -
         # in words that vary across Python versions.
         return None, [f"[Reference] {label} iri '{iri}' does not resolve: embedded null byte"]
     try:
-        document = load_yaml_named(text, str(path))
+        document = _load_document(text, path)
+    except ValueError as e:
+        return None, [f"[Reference] {label} iri '{iri}' is not valid JSON: {e}"]
     except yaml.YAMLError as e:
         return None, [f"[Reference] {label} iri '{iri}' is not valid YAML: {str(e).split(chr(10))[0]}"]
     except RecursionError:
@@ -4073,11 +4117,11 @@ def read_vendor_finding(finding: object) -> tuple[str, str]:
 class MemberForm:
     """A field or metric and the most portable form its expression has.
 
-    form is OSSIE_SQL_2026 for a top-level `sql` or an OSSIE_SQL_2026 entry,
-    ANSI_SQL for an ANSI_SQL entry without either, and "other" when the
-    expression is written in other dialects alone. dialects names each dialect
-    of the expression once, OSSIE_SQL_2026 first for a top-level `sql` and the
-    entries after it in document order.
+    form is OSSIE_SQL_2026 for a top-level `sql`, ANSI_SQL for an ANSI_SQL
+    entry without it, and "other" when the expression is written in other
+    dialects alone; an OSSIE_SQL_2026 entry is one of those (Expression.opaque).
+    dialects names each dialect of the expression once, OSSIE_SQL_2026 first
+    for a top-level `sql` and the entries after it in document order.
     """
 
     kind: Literal["field", "metric"]
@@ -4154,11 +4198,11 @@ def portability_report(model: dict) -> PortabilityReport:
     members: list[MemberForm] = []
 
     def add(member: dict, kind: ExpressionKind, dataset_name: str = "") -> None:
-        expressions = read_expressions(member, kind, dataset_name)
+        expressions = read_expressions(member, kind, dataset_name, include_opaque=True)
         if not expressions:
             return
         dialects = tuple(dict.fromkeys(expression.dialect for expression in expressions))
-        if PORTABLE_DIALECT in dialects:
+        if any(expression.dialect == PORTABLE_DIALECT and not expression.opaque for expression in expressions):
             form = PORTABLE_DIALECT
         elif ANSI_SQL_DIALECT in dialects:
             form = ANSI_SQL_DIALECT
@@ -4349,13 +4393,17 @@ def validate_file(
     if model_text is None:
         return False
     try:
-        data = load_yaml_named(model_text, str(yaml_path))
+        data = _load_document(model_text, yaml_path)
+    except ValueError as e:
+        print(f"Error: Invalid JSON: {yaml_path}: {e}")
+        return False
     except yaml.YAMLError as e:
         print(f"Error: Invalid YAML: {e}")
         return False
     except RecursionError:
         # Deeply nested input surfaces as RecursionError, not YAMLError.
-        print("Error: Invalid YAML: input is too deeply nested to parse")
+        kind = "JSON" if yaml_path.suffix.lower() == ".json" else "YAML"
+        print(f"Error: Invalid {kind}: input is too deeply nested to parse")
         return False
 
     try:
@@ -4427,7 +4475,7 @@ def main():
             print(f"Ossie Semantic Model Validator {VERSION}")
             sys.exit(0)
         elif arg == "--schema":
-            if not args or schema_arg is not None:
+            if not args or not args[0] or schema_arg is not None:
                 print(USAGE)
                 sys.exit(1)
             schema_arg = args.pop(0)

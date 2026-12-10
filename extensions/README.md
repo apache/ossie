@@ -20,9 +20,10 @@
 # Apache Ossie - Extensions
 
 The core specification ([`core-spec/`](../core-spec/)) is vendor-neutral. It
-defines one expression language, `OSSIE_SQL_2026`, and treats every other dialect
-and every `nonportable_extensions` vendor as extension metadata that Ossie carries but
-does not interpret.
+defines one expression language, `OSSIE_SQL_2026`, written in an expression's
+top-level `sql`. It treats every `nonportable_dialects` dialect and every
+`nonportable_extensions` vendor as extension metadata that Ossie carries but does
+not interpret.
 
 This folder is where the community aligns on the meaning of specific dialect and
 vendor tokens, so that producers and consumers spell them the same way. The lists
@@ -38,7 +39,7 @@ alphabetically by token, and a test enforces that order.
 
 | File | Purpose |
 |------|---------|
-| [`dialects.md`](dialects.md) | Dialect tokens used to declare metric and field expressions. |
+| [`nonportable_dialects.md`](nonportable_dialects.md) | Dialect tokens used in `nonportable_dialects` entries of metric and field expressions. |
 | [`dialects/`](dialects/) | References for individual dialects, such as [`pyiceberg.md`](dialects/pyiceberg.md). |
 | [`function_mappings.md`](function_mappings.md) | Common functions mapped across SQL dialects and BI tools. |
 | [`vendors.md`](vendors.md) | `vendor_name` tokens, and the payload convention, for `nonportable_extensions`. |

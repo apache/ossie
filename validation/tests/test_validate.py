@@ -52,6 +52,36 @@ def core_schema() -> dict:
     return json.loads(schema_path.read_text())
 
 
+@pytest.mark.parametrize("number", ["1e3", "1E+3", "1.0e3"])
+def test_json_numeric_name_fails_the_string_check(tmp_path, core_schema, capsys, number):
+    path = tmp_path / "model.json"
+    model = {"version": "0.3.0.dev0", "name": number, "datasets": [{"name": "orders", "source": "orders"}]}
+    text = json.dumps(model)
+    path.write_text(text)
+    assert _VALIDATE.validate_file(path, core_schema)
+
+    path.write_text(text.replace(json.dumps(number), number))
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert "is not of type 'string'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("content", ['{"name":"a","name":"b"}', '{"name":NaN}', '{"name":"a",}'])
+def test_invalid_json_reports_the_file_without_falling_back_to_yaml(tmp_path, core_schema, capsys, content):
+    path = tmp_path / "model.json"
+    path.write_text(content)
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert f"Invalid JSON: {path}" in capsys.readouterr().out
+
+
+def test_referenced_json_keeps_exponent_numbers(tmp_path):
+    path = tmp_path / "model.json"
+    path.write_text('{"name":"sales","threshold":1e-7}')
+    reference = {"name": "sales", "iri": path.name}
+    document, errors = _VALIDATE.resolve_document_reference(reference, tmp_path, "semantic_model_ref")
+    assert not errors
+    assert document["threshold"] == 1e-7
+
+
 @pytest.mark.parametrize(
     ("content", "error_path"),
     [
@@ -128,10 +158,16 @@ def _document(datasets: list[dict], relationships: list[dict]) -> dict:
     }
 
 
+def _expression_in(text: str, dialect: str) -> dict:
+    """Build an expression object: OSSIE_SQL_2026 is the top-level `sql`, any other dialect an entry."""
+    if dialect == "OSSIE_SQL_2026":
+        return {"sql": text}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": text}]}
+
+
 def _field(name: str, expression: str | None = None, dialect: str = "ANSI_SQL") -> dict:
     """Build a field defined by one expression; by default the same-named source column."""
-    sql = name if expression is None else expression
-    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}}
+    return {"name": name, "expression": _expression_in(name if expression is None else expression, dialect)}
 
 
 _CUSTOMERS = {
@@ -908,8 +944,8 @@ def test_pyiceberg_is_skipped_rather_than_parsed_as_sql() -> None:
 
 
 def _registered_dialects() -> set[str]:
-    """Return the tokens in the table of extensions/dialects.md."""
-    registry = Path(__file__).parents[2] / "extensions" / "dialects.md"
+    """Return the tokens in the table of extensions/nonportable_dialects.md."""
+    registry = Path(__file__).parents[2] / "extensions" / "nonportable_dialects.md"
     return {
         match.group(1)
         for line in registry.read_text(encoding="utf-8").splitlines()
@@ -929,9 +965,9 @@ def _registry_mismatch(kind: str, code: str, in_code: set[str], in_registry: set
 
 
 def test_registry_mismatch_names_each_side() -> None:
-    assert _registry_mismatch("dialects", "code", {"A", "B"}, {"B", "C"}) == (
-        "code and extensions/dialects.md do not list the same dialects: "
-        "in extensions/dialects.md but not in code: C; in code but not in extensions/dialects.md: A"
+    assert _registry_mismatch("nonportable_dialects", "code", {"A", "B"}, {"B", "C"}) == (
+        "code and extensions/nonportable_dialects.md do not list the same nonportable_dialects: "
+        "in extensions/nonportable_dialects.md but not in code: C; in code but not in extensions/nonportable_dialects.md: A"
     )
     assert _registry_mismatch("vendors", "code", {"a"}, {"a", "b"}) == (
         "code and extensions/vendors.md do not list the same vendors: in extensions/vendors.md but not in code: b"
@@ -939,11 +975,12 @@ def test_registry_mismatch_names_each_side() -> None:
 
 
 def test_the_dialect_tables_match_the_registry() -> None:
-    # A dialect registered in extensions/dialects.md has to be listed here as
+    # A dialect registered in extensions/nonportable_dialects.md has to be listed here as
     # well, as the sqlglot reader that parses it or as one sqlglot cannot read,
     # or the validator warns about a token the registry says is fine. A dialect
     # listed here but not in the registry is a registration someone skipped.
-    known = set(_VALIDATE.SQLGLOT_DIALECTS) | _VALIDATE.NON_SQL_DIALECTS
+    # PORTABLE_DIALECT is the top-level `sql`, not a registered token.
+    known = (set(_VALIDATE.SQLGLOT_DIALECTS) - {_VALIDATE.PORTABLE_DIALECT}) | _VALIDATE.NON_SQL_DIALECTS
     registered = _registered_dialects()
 
     assert known == registered, _registry_mismatch(
@@ -2076,6 +2113,23 @@ def test_deeply_nested_sql_reports_a_diagnostic_instead_of_crashing() -> None:
     # RecursionError and aborting the run.
     expression = "(" * 5000 + "1" + ")" * 5000
     result = _VALIDATE.validate_sql_expression(expression, "ANSI_SQL", "ctx")
+
+    assert result == "[SQL] ctx: expression is too deeply nested to parse"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_recursion_error_reads_the_same_raised_bare_or_as_a_parse_error(monkeypatch: pytest.MonkeyPatch, wrapped: bool) -> None:
+    # Older sqlglot lets RecursionError escape the parser; newer sqlglot raises
+    # a ParseError from it. Either way the validator reports one message.
+    def parse_one(*args: object, **kwargs: object) -> object:
+        if wrapped:
+            raise _VALIDATE.ParseError("Maximum recursion depth exceeded while parsing") from RecursionError()
+        raise RecursionError()
+
+    monkeypatch.setattr(_VALIDATE.sqlglot, "parse_one", parse_one)
+
+    result = _VALIDATE.validate_sql_expression("((1))", "ANSI_SQL", "ctx")
 
     assert result == "[SQL] ctx: expression is too deeply nested to parse"
 
@@ -3387,6 +3441,24 @@ def test_cli_rejects_malformed_arguments(monkeypatch, capsys, argv):
     assert output.startswith("Usage:")
 
 
+@pytest.mark.parametrize("schema_first", [True, False])
+@pytest.mark.parametrize("env_schema", [False, True])
+def test_cli_rejects_empty_schema(tmp_path, monkeypatch, capsys, offline, schema_first, env_schema):
+    only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+    if env_schema:
+        schema = tmp_path / "schema.json"
+        schema.write_text("false")
+        monkeypatch.setenv("OSSIE_SCHEMA", str(schema))
+    else:
+        monkeypatch.delenv("OSSIE_SCHEMA", raising=False)
+    args = ["--schema", "", only] if schema_first else [only, "--schema", ""]
+
+    code, output = _run_cli(monkeypatch, capsys, *args)
+
+    assert code == 1
+    assert output.strip() == _VALIDATE.USAGE
+
+
 def test_cli_help_exits_zero(monkeypatch, capsys):
     code, output = _run_cli(monkeypatch, capsys, "--help")
 
@@ -3399,6 +3471,12 @@ def test_cli_version_exits_zero(monkeypatch, capsys):
 
     assert code == 0
     assert output.strip() == f"Ossie Semantic Model Validator {_VALIDATE.VERSION}"
+
+
+def test_version_matches_the_core_schema_const(core_schema):
+    # Read from the schema rather than restated, so bumping the spec version there
+    # fails here instead of leaving --version on the old one.
+    assert core_schema["properties"]["version"]["const"] == _VALIDATE.VERSION
 
 
 def test_validate_document_stops_at_schema_errors(core_schema, offline):
@@ -3422,7 +3500,7 @@ def test_validate_document_runs_semantic_checks_on_a_valid_shape(core_schema, of
 
 
 def _ds_expr(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
-    return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
+    return _expression_in(sql, dialect)
 
 
 def _ds_portable(sql: str) -> dict:
@@ -3796,39 +3874,50 @@ def _metric_with_sql_and_ossie_dialect(sql: str, dialect_sql: str) -> dict:
     )
 
 
-def test_invalid_superseded_ossie_sql_2026_dialect_entry_warns_not_fails() -> None:
-    # The top-level `sql` is authoritative, so an invalid OSSIE_SQL_2026 dialect
-    # entry beside it is reported as a nonfatal warning, not a hard error.
-    errors = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM("))
+_OSSIE_SQL_ENTRY_UNCHECKED = "dialect 'OSSIE_SQL_2026' is not supported by this validator; 1 expression not syntax-checked"
 
-    assert errors == [
-        "[SQL] Warning: Metric 'orders.total' in model 'm' (OSSIE_SQL_2026): dialect entry "
-        "is not valid SQL and is ignored; the top-level 'sql' is authoritative"
+
+def test_ossie_sql_2026_dialect_entry_is_not_syntax_checked() -> None:
+    # A nonportable_dialects entry is opaque, and OSSIE_SQL_2026 is not in the
+    # registry: an entry that is not valid SQL does not fail, and it gets the
+    # warning any other unlisted dialect gets.
+    issues = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM("))
+    assert [str(issue) for issue in issues] == [f"[SQL] Warning: {_OSSIE_SQL_ENTRY_UNCHECKED}"]
+    assert all(isinstance(issue, _VALIDATE.ValidationWarning) for issue in issues)
+
+
+def test_ossie_sql_2026_dialect_entry_is_not_compared_with_sql() -> None:
+    # The entry is not the portable form, so it may differ from the `sql`:
+    # the only issue is the unlisted-dialect warning.
+    issues = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "AVG(amount)"))
+    assert [str(issue) for issue in issues] == [f"[SQL] Warning: {_OSSIE_SQL_ENTRY_UNCHECKED}"]
+
+
+def test_ossie_sql_2026_dialect_entry_without_sql_is_not_read() -> None:
+    # Without a top-level `sql` the entry still does not stand in for it: an
+    # invalid one is carried, and an unknown name in it is not reported. Both
+    # entries are counted in one unlisted-dialect warning.
+    doc = _orders_with(
+        fields=[{"name": "amount", "expression": _ds_expr("amount")}],
+        metrics=[
+            {"name": "broken", "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM("}]}},
+            {
+                "name": "elsewhere",
+                "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(customers.id)"}]},
+            },
+        ],
+    )
+
+    assert [str(issue) for issue in _VALIDATE.validate_sql(doc)] == [
+        "[SQL] Warning: dialect 'OSSIE_SQL_2026' is not supported by this validator; 2 expressions not syntax-checked"
     ]
-    assert all(isinstance(e, _VALIDATE.ValidationWarning) for e in errors)
+    assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
-def test_differing_superseded_ossie_sql_2026_dialect_entry_warns() -> None:
-    # A valid OSSIE_SQL_2026 dialect entry that differs from the authoritative
-    # top-level `sql` is dead text; warn so the drift is caught.
-    errors = _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "AVG(amount)"))
-
-    assert errors == [
-        "[SQL] Warning: Metric 'orders.total' in model 'm' (OSSIE_SQL_2026): dialect entry "
-        "differs from the top-level 'sql' and is ignored; the top-level 'sql' is authoritative"
-    ]
-
-
-def test_identical_superseded_ossie_sql_2026_dialect_entry_is_silent() -> None:
-    # An OSSIE_SQL_2026 dialect entry identical to the top-level `sql` is harmless
-    # redundancy, not drift, so it is not warned.
-    assert _VALIDATE.validate_sql(_metric_with_sql_and_ossie_dialect("SUM(amount)", "SUM(amount)")) == []
-
-
-def test_superseded_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
-    # The authoritative top-level `sql` is scope-checked; a superseded
-    # OSSIE_SQL_2026 dialect entry beside it is not, so its cross-dataset
-    # reference does not fail the document.
+def test_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
+    # The top-level `sql` is scope-checked; an OSSIE_SQL_2026 dialect entry
+    # beside it is opaque, so its cross-dataset reference does not fail the
+    # document.
     expression = {
         "sql": "SUM(amount)",
         "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(customers.id)"}],
@@ -4220,9 +4309,9 @@ def test_a_field_expression_that_does_not_parse_is_left_to_the_sql_check() -> No
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-def test_a_superseded_dialect_entry_is_not_field_scope_checked() -> None:
-    # As for a metric: the authoritative top-level `sql` is checked, and the
-    # OSSIE_SQL_2026 dialect entry it supersedes is not.
+def test_ossie_sql_2026_dialect_entry_is_not_field_scope_checked() -> None:
+    # As for a metric: the top-level `sql` is checked, and the opaque
+    # OSSIE_SQL_2026 dialect entry beside it is not.
     expression = {
         "sql": "amount",
         "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "customers.id"}],
@@ -4258,7 +4347,7 @@ def test_iter_expressions_yields_top_level_sql_as_ossie_sql_2026() -> None:
     [expr] = _iter(_one_field({"sql": "amount"}))
 
     assert (expr.kind, expr.dataset_name, expr.name) == ("field", "orders", "amount")
-    assert (expr.dialect, expr.text, expr.superseded_by) == ("OSSIE_SQL_2026", "amount", None)
+    assert (expr.dialect, expr.text, expr.opaque) == ("OSSIE_SQL_2026", "amount", False)
     assert expr.field_names == frozenset({"AMOUNT"})
 
 
@@ -4278,10 +4367,10 @@ def test_iter_expressions_yields_each_dialect_entry() -> None:
         ("SNOWFLAKE", "amount::number"),
         ("DATABRICKS", "CAST(amount AS DECIMAL)"),
     ]
-    assert all(e.superseded_by is None for e in exprs)
+    assert not any(e.opaque for e in exprs)
 
 
-def test_iter_expressions_yields_sql_before_dialects_and_marks_superseded_entry() -> None:
+def test_iter_expressions_yields_sql_before_dialects_and_marks_an_ossie_sql_2026_entry_opaque() -> None:
     exprs = _iter(
         _one_field(
             {
@@ -4294,10 +4383,10 @@ def test_iter_expressions_yields_sql_before_dialects_and_marks_superseded_entry(
         )
     )
 
-    assert [(e.dialect, e.text, e.superseded_by) for e in exprs] == [
-        ("OSSIE_SQL_2026", "amount", None),
-        ("SNOWFLAKE", "amount::number", None),
-        ("OSSIE_SQL_2026", "amount + 0", "amount"),
+    assert [(e.dialect, e.text, e.opaque) for e in exprs] == [
+        ("OSSIE_SQL_2026", "amount", False),
+        ("SNOWFLAKE", "amount::number", False),
+        ("OSSIE_SQL_2026", "amount + 0", True),
     ]
 
 
@@ -4459,7 +4548,7 @@ def _warning_text(errors: list) -> list[str]:
     ("left", "right", "fragments"),
     [
         ("SUM(amount)", "AVG(amount)", ["SUM", "AVG"]),
-        ("COUNT(amount)", "COUNT(DISTINCT amount)", ["COUNT", "COUNT|DISTINCT"]),
+        ("COUNT(amount)", "COUNT(DISTINCT amount)", ["ANSI_SQL=['COUNT']", "SNOWFLAKE=['COUNT|DISTINCT']"]),
         ("SUM(amount)", "SUM(price)", ["amount", "price"]),
         ("SUM(amount) * 1.08", "SUM(amount) * 1.18", ["1.08", "1.18"]),
         ("SUM(amount) * (1.08)", "SUM(amount) * (1.18)", ["1.08", "1.18"]),
@@ -4478,27 +4567,27 @@ def _warning_text(errors: list) -> list[str]:
         (
             "SUM(CASE WHEN status IN (1, 2) THEN amt ELSE 0 END)",
             "SUM(CASE WHEN status NOT IN (1, 2) THEN amt ELSE 0 END)",
-            ["IN(status,[1,2])", "NOT(IN(status,[1,2]))"],
+            ["ANSI_SQL=['IN(status,[1,2])']", "SNOWFLAKE=['NOT(IN(status,[1,2]))']"],
         ),
         (
             "SUM(CASE WHEN col IS NULL THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col IS NOT NULL THEN amt ELSE 0 END)",
-            ["IS(col,null)", "NOT(IS(col,null))"],
+            ["ANSI_SQL=['IS(col,null)']", "SNOWFLAKE=['NOT(IS(col,null))']"],
         ),
         (
             "SUM(CASE WHEN col BETWEEN 1 AND 10 THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT BETWEEN 1 AND 10 THEN amt ELSE 0 END)",
-            ["BETWEEN(col,1,10)", "NOT(BETWEEN(col,1,10))"],
+            ["ANSI_SQL=['BETWEEN(col,1,10)']", "SNOWFLAKE=['NOT(BETWEEN(col,1,10))']"],
         ),
         (
             "SUM(CASE WHEN col LIKE '%foo%' THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT LIKE '%foo%' THEN amt ELSE 0 END)",
-            ["LIKE(col,'%foo%')", "NOT(LIKE(col,'%foo%'))"],
+            ["ANSI_SQL=[\"LIKE(col,'%foo%')\"]", "SNOWFLAKE=[\"NOT(LIKE(col,'%foo%'))\"]"],
         ),
         (
             "SUM(CASE WHEN col ILIKE '%foo%' THEN amt ELSE 0 END)",
             "SUM(CASE WHEN col NOT ILIKE '%foo%' THEN amt ELSE 0 END)",
-            ["ILIKE(col,'%foo%')", "NOT(ILIKE(col,'%foo%'))"],
+            ["ANSI_SQL=[\"ILIKE(col,'%foo%')\"]", "SNOWFLAKE=[\"NOT(ILIKE(col,'%foo%'))\"]"],
         ),
         (
             "SUM(CASE WHEN other IS DISTINCT FROM col THEN amt ELSE 0 END)",
@@ -4577,13 +4666,37 @@ def _warning_text(errors: list) -> list[str]:
         (
             "SUM(DECODE(region, home_region, amount))",
             "SUM(CASE region WHEN home_region THEN amount END)",
-            ["NULLSAFEEQ(home_region,region)", "EQ(home_region,region)"],
+            ["ANSI_SQL=['NULLSAFEEQ(home_region,region)']", "SNOWFLAKE=['EQ(home_region,region)']"],
+        ),
+        # A TRY_CAST may give NULL, so it is not read as the literal it holds.
+        (
+            "SUM(CASE code WHEN TRY_CAST('7' AS INT) THEN amount END)",
+            "SUM(DECODE(code, TRY_CAST('7' AS INT), amount))",
+            ["ANSI_SQL=[\"EQ(code,try_cast('7' as int))\"]", "SNOWFLAKE=[\"NULLSAFEEQ(code,try_cast('7' as int))\"]"],
+        ),
+        # A null-safe comparison against a literal is the plain one only where
+        # both drop a NULL: not under NOT, and not as IS DISTINCT FROM.
+        (
+            "SUM(amount) FILTER (WHERE NOT (region IS NOT DISTINCT FROM 'EU'))",
+            "SUM(amount) FILTER (WHERE NOT region = 'EU')",
+            ["ANSI_SQL=[\"NOT(NULLSAFEEQ(region,'EU'))\"]", "SNOWFLAKE=[\"NOT(EQ(region,'EU'))\"]"],
+        ),
+        (
+            "SUM(amount) FILTER (WHERE region IS DISTINCT FROM 'EU')",
+            "SUM(amount) FILTER (WHERE region <> 'EU')",
+            ["ANSI_SQL=[\"NULLSAFENEQ(region,'EU')\"]", "SNOWFLAKE=[\"NEQ(region,'EU')\"]"],
+        ),
+        # Unquoting a column in a call keeps its qualifier.
+        (
+            "SUM(amount) FILTER (WHERE STARTSWITH(orders.status, 'A'))",
+            'SUM(amount) FILTER (WHERE STARTSWITH("RETURNS"."STATUS", \'A\'))',
+            ["ANSI_SQL=[\"EQ(starts_with(orders.status, 'a'),1)\"]", "SNOWFLAKE=[\"EQ(starts_with(returns.status, 'a'),1)\"]"],
         ),
         # Only DECODE(TRUE, ...) is a searched CASE.
         (
             "SUM(DECODE(TRUE, is_active = 1, amount))",
             "SUM(DECODE(FALSE, is_active = 1, amount))",
-            ["ANSI_SQL=['EQ(is_active,1)']", "NULLSAFEEQ(is_active = 1,0)"],
+            ["ANSI_SQL=['EQ(is_active,1)']", "SNOWFLAKE=['EQ(is_active = 1,0)', 'EQ(is_active,1)']"],
         ),
         (
             "SUM(CASE WHEN orders.region = 'EU' THEN orders.amount ELSE 0 END)",
@@ -4721,6 +4834,45 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("REDSHIFT", "SUM(DECODE(home_region, region, amt))"),
             ("DATABRICKS", "SUM(CASE WHEN home_region <=> region THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, home_region) THEN amt END)"),
+        ],
+        [
+            # A search value written as a CAST of a literal is that literal.
+            ("ANSI_SQL", "SUM(CASE order_date WHEN DATE '2024-01-01' THEN amt END)"),
+            ("SNOWFLAKE", "SUM(DECODE(order_date, DATE '2024-01-01', amt))"),
+            ("REDSHIFT", "SUM(DECODE(order_date, '2024-01-01'::DATE, amt))"),
+            ("DATABRICKS", "SUM(CASE WHEN order_date <=> DATE '2024-01-01' THEN amt END)"),
+        ],
+        [
+            # A null-safe comparison against a literal other than NULL keeps
+            # the rows the plain one keeps, as a DECODE over that literal does.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region IS NOT DISTINCT FROM 'EU')"),
+            ("DATABRICKS", "SUM(CASE WHEN 'EU' <=> region THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, 'EU') THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(region, 'EU', amt))"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE region = 'EU')"),
+        ],
+        [
+            # Against NULL it is IS NULL ...
+            ("ANSI_SQL", "SUM(CASE WHEN region IS NULL THEN amt END)"),
+            ("DATABRICKS", "SUM(CASE WHEN region <=> NULL THEN amt END)"),
+            ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, NULL) THEN amt END)"),
+            ("REDSHIFT", "SUM(DECODE(region, CAST(NULL AS VARCHAR), amt))"),
+        ],
+        [
+            # ... and IS NOT NULL when negated, however it is spelled.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE region IS NOT NULL)"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE region IS DISTINCT FROM NULL)"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE NOT (region <=> NULL))"),
+        ],
+        [
+            # A column quoted in a call is the column, as it is on its own.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE STARTSWITH(status, 'A'))"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE STARTSWITH(\"STATUS\", 'A'))"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE STARTSWITH(`Status`, 'A'))"),
+        ],
+        [
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE LOWER(status) = 'eu')"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE LOWER(\"STATUS\") = 'eu')"),
         ],
         [
             # DECODE(TRUE, ...) is a searched CASE.
@@ -5528,20 +5680,17 @@ def test_field_aggregates_skips_other_dialects() -> None:
     assert _VALIDATE.validate_field_aggregates(document) == []
 
 
-def test_field_aggregates_reads_an_ossie_sql_dialect_entry() -> None:
-    document = _orders_with_field({"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]})
+def test_field_aggregates_skips_an_ossie_sql_dialect_entry() -> None:
+    # A nonportable_dialects entry is opaque whatever its dialect; only the
+    # top-level `sql` is checked.
+    entry = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
 
-    assert len(_VALIDATE.validate_field_aggregates(document)) == 1
+    assert _VALIDATE.validate_field_aggregates(_orders_with_field(entry)) == []
 
-
-def test_field_aggregates_skips_a_superseded_dialect_entry() -> None:
-    # The top-level `sql` is authoritative, so it is the one that is checked.
-    superseded = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
-
-    scalar = _orders_with_field({"sql": "total_cents", **superseded})
+    scalar = _orders_with_field({"sql": "total_cents", **entry})
     assert _VALIDATE.validate_field_aggregates(scalar) == []
 
-    aggregate = _orders_with_field({"sql": "MAX(total_cents)", **superseded})
+    aggregate = _orders_with_field({"sql": "MAX(total_cents)", **entry})
     errors = _VALIDATE.validate_field_aggregates(aggregate)
     assert len(errors) == 1, errors
     assert "calls MAX without an OVER clause" in errors[0]
@@ -6117,9 +6266,9 @@ def test_metric_check_reads_the_portable_sql_form() -> None:
     ]
 
 
-def test_metric_check_skips_a_dialect_entry_the_portable_sql_supersedes() -> None:
-    # The top-level `sql` is what a client reads, so the OSSIE_SQL_2026 dialect
-    # entry beside it is not checked twice under a second name.
+def test_metric_check_skips_an_ossie_sql_2026_dialect_entry() -> None:
+    # A nonportable_dialects entry is opaque whatever its dialect, so only the
+    # top-level `sql` is checked, not an OSSIE_SQL_2026 entry beside it.
     document = _renamed_model(
         metrics=[
             {
