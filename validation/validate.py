@@ -2066,6 +2066,52 @@ def read_expressions(
     ]
 
 
+# Function names the OSSIE_SQL_2026 expression language lists
+# (core-spec/expression_language.md, the Syntax column of its function tables),
+# plus AGG and the constructs it describes in prose (EXTRACT, TRY_CAST). A call
+# to any other name is a dialect extension, which the spec puts in
+# nonportable_dialects ("Dialect Extensions"). test_portable_functions_match_spec
+# keeps this set in step with the spec.
+PORTABLE_FUNCTIONS = frozenset(
+    """
+    ABS ACOS AGG APPROX_COUNT_DISTINCT APPROX_PERCENTILE ASIN ATAN ATAN2 AVG CAST CEIL CHARINDEX
+    COALESCE CONCAT CONTAINS COS COUNT CUME_DIST CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DATEADD
+    DATEDIFF DATE_TRUNC DAY DAYOFYEAR DEGREES DENSE_RANK ENDSWITH EXP EXTRACT FIRST_VALUE FLOOR
+    GREATEST HOUR IF IFF IFNULL LAG LAST_VALUE LEAD LEAST LEFT LENGTH LN LOG LOG10 LOWER LTRIM MAX
+    MEDIAN MIN MINUTE MOD MONTH NTH_VALUE NTILE NULLIF NULLIFZERO NVL NVL2 PERCENTILE_CONT
+    PERCENTILE_DISC PERCENT_RANK PI POSITION POWER QUARTER RADIANS RANK REGEXP_COUNT REGEXP_EXTRACT
+    REGEXP_LIKE REGEXP_REPLACE REPLACE RIGHT ROUND ROW_NUMBER RTRIM SECOND SIGN SIN SPLIT_PART SQRT
+    STARTSWITH STDDEV STDDEV_POP STDDEV_SAMP SUBSTRING SUM TAN TO_CHAR TO_DATE TO_TIMESTAMP TRIM
+    TRUNC TRY_CAST UPPER VARIANCE VAR_POP VAR_SAMP YEAR ZEROIFNULL
+    """.split()
+)
+
+
+def _unlisted_functions(text: str) -> list[str]:
+    """Names called in a portable expression that the expression language does not list.
+
+    A name counts as a call when an identifier token is followed by '('.
+    Keywords such as CAST, EXTRACT, FILTER and OVER, and type names such as
+    DECIMAL(10, 2), are not identifier tokens, so they are never reported;
+    neither is the GROUP of WITHIN GROUP (...).
+    Names compare case-insensitively, and each is returned once, as written.
+    """
+    try:
+        tokens = sqlglot.tokenize(text)
+    except (TokenError, RecursionError):
+        return []
+    found = {}
+    for index in range(len(tokens) - 1):
+        token, following = tokens[index], tokens[index + 1]
+        # GROUP in PERCENTILE_CONT(...) WITHIN GROUP (ORDER BY ...) is an identifier token too.
+        after_within = index > 0 and tokens[index - 1].text.upper() == "WITHIN"
+        if token.token_type == TokenType.VAR and following.token_type == TokenType.L_PAREN and not after_within:
+            name = token.text
+            if name.upper() not in PORTABLE_FUNCTIONS:
+                found.setdefault(name.upper(), name)
+    return sorted(found.values(), key=str.upper)
+
+
 def validate_sql(data: dict) -> list[str]:
     """Validate SQL expressions in fields and metrics."""
     # Only core semantic model documents contain a root datasets property.
@@ -2101,6 +2147,15 @@ def validate_sql(data: dict) -> list[str]:
         error = validate_sql_expression(expression.text, dialect, expression.context(model_name))
         if error:
             errors.append(error)
+        elif dialect == PORTABLE_DIALECT:
+            unlisted = _unlisted_functions(expression.text)
+            if unlisted:
+                errors.append(
+                    ValidationWarning(
+                        f"[SQL] Warning: {expression.context(model_name)}: calls {', '.join(unlisted)}, "
+                        f"which OSSIE_SQL_2026 does not define. A vendor function belongs in nonportable_dialects"
+                    )
+                )
 
     for dialect in sorted(unsupported_dialects):
         count = unsupported_dialects[dialect]
