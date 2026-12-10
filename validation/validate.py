@@ -4457,7 +4457,7 @@ def main():
             print(f"Ossie Semantic Model Validator {VERSION}")
             sys.exit(0)
         elif arg == "--schema":
-            if not args or schema_arg is not None:
+            if not args or not args[0] or schema_arg is not None:
                 print(USAGE)
                 sys.exit(1)
             schema_arg = args.pop(0)
