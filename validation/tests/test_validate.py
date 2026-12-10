@@ -757,6 +757,26 @@ def test_extension_data_rejects_dates_and_non_finite_floats(core_schema: dict, l
     ]
 
 
+def test_extension_data_walk_stops_at_a_recursive_yaml_alias() -> None:
+    # A YAML anchor can make a container hold itself through a key the schema
+    # does not allow. validate_extension_data runs even when the schema fails,
+    # so it must stop at an object it is already reading instead of recursing.
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets: &datasets
+  - name: orders
+    source: db.s.orders
+    datasets: *datasets
+""",
+        "model.yaml",
+    )
+
+    assert document["datasets"][0]["datasets"] is document["datasets"]
+    assert _VALIDATE.validate_extension_data(document) == []
+
+
 def test_yaml_date_under_data_fails_before_it_can_be_dumped(core_schema: dict) -> None:
     # The case from the dev@ discussion: an unquoted date loads, the schema
     # object check does not see it, and json.dumps cannot write it back.

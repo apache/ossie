@@ -595,13 +595,20 @@ def validate_extension_data(data: object) -> list[str]:
     integer (``yes``, ``NO``, ``true``, ``false``, ``010``, ``1e3``).
     """
     errors: list[str] = []
-    _collect_extension_data(data, "", errors)
+    _collect_extension_data(data, "", errors, ())
     return errors
 
 
-def _collect_extension_data(node: object, path: str, errors: list[str]) -> None:
-    if not isinstance(node, dict):
+def _collect_extension_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
+    """Walk the containers that can carry nonportable_extensions under node.
+
+    active is the objects on this branch. A YAML alias can make a container hold
+    itself, and the schema rejects that shape as an extra property but this walk
+    would follow it until Python stops it.
+    """
+    if not isinstance(node, dict) or id(node) in active:
         return
+    active = (*active, id(node))
     prefix = f"{path} -> " if path else ""
     extensions = node.get("nonportable_extensions")
     if isinstance(extensions, list):
@@ -624,7 +631,7 @@ def _collect_extension_data(node: object, path: str, errors: list[str]) -> None:
         if not isinstance(children, list):
             continue
         for index, child in enumerate(children):
-            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors)
+            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors, active)
 
 
 def _non_json_value_errors(
