@@ -1668,6 +1668,10 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         try:
             wrapped = sqlglot.parse_one(f"SELECT {expr}", dialect=sqlglot_dialect)
         except (ParseError, TokenError) as e:
+            # Newer sqlglot (seen on 30.39.0) catches its own RecursionError and
+            # raises a ParseError from it, so both forms get the one message.
+            if isinstance(e.__cause__, RecursionError):
+                return None, f"[SQL] {context}: expression is too deeply nested to parse"
             return None, f"[SQL] {context}: {str(e).split(chr(10))[0]}"
         except RecursionError:
             return None, (f"[SQL] {context}: expression is too deeply nested to parse")
