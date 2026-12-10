@@ -625,6 +625,8 @@ because the rules are fixed a converter can emit it:
 | `GREATEST` | `GREATEST(x, y, ...)` | Maximum of arguments |
 | `LEAST` | `LEAST(x, y, ...)` | Minimum of arguments |
 
+Ossie supports the `GREATEST` and `LEAST` functions as defined by SQL:2023 (ISO/IEC 9075-2:2023, optional feature T054).
+
 ---
 
 ## Conditional Functions
@@ -874,3 +876,4 @@ tooling aid; where it and this document differ, this document is authoritative.
 ## References
 
 - [SQL:2003 Standard](https://www.iso.org/standard/34132.html) (ISO/IEC 9075-2:2003)  
+- [SQL:2023 Standard](https://www.iso.org/standard/76584.html) (ISO/IEC 9075-2:2023)  

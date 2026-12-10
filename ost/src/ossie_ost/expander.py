@@ -68,6 +68,17 @@ def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> st
     return generator.anonymous_sql(expression)
 
 
+def _null_if_any_argument_is_null(generator: DuckDB.Generator, expression: exp.Greatest | exp.Least) -> str:
+    """Write ``GREATEST`` or ``LEAST`` so that it is NULL if any argument is NULL."""
+    args = [expression.this, *expression.expressions]
+    tests = " OR ".join(
+        f"{generator.sql(arg)} IS NULL" if isinstance(arg, (exp.Column, exp.Literal)) else f"({generator.sql(arg)}) IS NULL"
+        for arg in args
+    )
+    call = generator.func(expression.key.upper(), *args)
+    return f"CASE WHEN {tests} THEN NULL ELSE {call} END"
+
+
 class Sql(DuckDB):
     """DuckDB SQL, as the expander reads and writes it.
 
@@ -80,6 +91,11 @@ class Sql(DuckDB):
     8601 day number of OSSIE_SQL_2026 (Monday is 1, Sunday is 7), so
     this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
     ``DAYOFWEEK`` numbers Sunday as 0.
+
+    ``GREATEST`` and ``LEAST`` are the functions of SQL:2023 feature
+    T054 in OSSIE_SQL_2026: they are NULL if any argument is NULL.
+    DuckDB's skip NULL arguments, so this dialect writes each call
+    inside a ``CASE`` that returns NULL if any argument is NULL.
     """
 
     class Parser(DuckDB.Parser):
@@ -98,12 +114,14 @@ class Sql(DuckDB):
             return ordered
 
     class Generator(DuckDB.Generator):
-        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, ``x IS NOT NULL``, and ``DAYOFWEEK`` as ``ISODOW``."""
+        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, ``x IS NOT NULL``, ``DAYOFWEEK`` as ``ISODOW``, and T054 ``GREATEST`` and ``LEAST``."""
 
         TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
             **DuckDB.Generator.TRANSFORMS,
             exp.Extract: _extract_sql,
             exp.Anonymous: _anonymous_sql,
+            exp.Greatest: _null_if_any_argument_is_null,
+            exp.Least: _null_if_any_argument_is_null,
         }
 
         def ordered_sql(self, expression: exp.Ordered) -> str:
