@@ -158,11 +158,16 @@ class Catalog:
         """Return whether the catalog has a model or a view."""
         return bool(self.models or self.views)
 
-    def add_model(self, name: str, yaml: str) -> None:
-        model = OssieSemanticModel.from_ossie_yaml(yaml)
+    def _add_model(self, name: str, model: OssieSemanticModel) -> None:
         if model.name != name:
             raise ValueError(f"model is named {model.name!r}, not {name!r}")
         self.models[name.lower()] = model
+
+    def add_model(self, name: str, yaml: str) -> None:
+        self._add_model(name, OssieSemanticModel.from_ossie_yaml(yaml))
+
+    def add_json_model(self, name: str, text: str) -> None:
+        self._add_model(name, OssieSemanticModel.from_ossie_json(text))
 
     def add_view(self, name: str, sql: str) -> None:
         self.views[name.lower()] = sql

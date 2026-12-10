@@ -623,7 +623,8 @@ that are deterministic:
 
 `modelFile(name, path)`
 : Defines a model *name*, as `modelInline` does, from the file
-  *path*, which is subject to the rules of *FILE ACCESS*.
+  *path*, which is subject to the rules of *FILE ACCESS*. A path with
+  a `.json` suffix is parsed as JSON. Other files are parsed as YAML.
 
 `modelInline(name, yaml)`
 : Defines a model *name* from *yaml*, an Ossie semantic model in

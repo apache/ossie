@@ -572,7 +572,11 @@ def _model_inline(session: Session, name: str, yaml: str) -> None:
 
 
 def _model_file(session: Session, name: str, path: str) -> None:
-    session.catalog.add_model(name, session.read_file(path))
+    text = session.read_file(path)
+    if Path(path).suffix.lower() == ".json":
+        session.catalog.add_json_model(name, text)
+    else:
+        session.catalog.add_model(name, text)
 
 
 def _create_view(session: Session, name: str, sql: str) -> None:
