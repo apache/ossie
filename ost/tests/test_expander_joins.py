@@ -443,6 +443,26 @@ def test_measure_join_rejects_out_of_range_group_by_positions(position, catalog)
         expand(query, catalog)
 
 
+@pytest.mark.parametrize("key", ["+1", "+(1)", "+-1", "+(-1)"])
+def test_measure_join_treats_unary_plus_as_a_grouping_expression(key, catalog, connection):
+    query = f"SELECT AGG(e.sum_sal) AS total FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY {key}"
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(29025,)]
+
+
+@pytest.mark.parametrize("key", ["+1", "+(1)"])
+def test_measure_join_rejects_ungrouped_columns_with_unary_plus(key, catalog, connection):
+    query = (
+        "SELECT e.deptno, AGG(e.sum_sal) AS total FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {key}"
+    )
+
+    sql = expand(query, catalog)
+    with pytest.raises(duckdb.BinderException):
+        connection.execute(sql)
+
+
 @pytest.mark.parametrize(
     ("select", "position", "expected"),
     [
