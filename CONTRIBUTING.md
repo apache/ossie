@@ -84,13 +84,15 @@ is being made):
 The repository includes a root [Makefile](Makefile) with common targets for local development (requires [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-make help        # Display all available targets
-make setup       # Set up the local Python SDK environment
-make test        # Run all test suites (validator, Python SDK, scripts, compliance)
-make validate    # Validate canonical example documents
-make check       # Run all tests, validation, and generated-spec checks
-make license     # Run Apache RAT license header check (requires Java 11+)
-make pre-commit  # Run pre-commit hooks (trailing whitespace, Ruff)
+make help         # Display all available targets
+make setup        # Set up the local Python SDK environment
+make test         # Run core suites (validator, Python SDK, scripts, compliance grader)
+make test-ost     # Run OST unit tests and packaged scripts
+make test-grammar # Run expression grammar tests (needs Java 11+)
+make validate     # Validate canonical example documents
+make check        # Run core tests, validation, and generated-spec checks
+make license      # Run Apache RAT license header check (requires Java 11+)
+make pre-commit   # Run pre-commit hooks (trailing whitespace, Ruff)
 ```
 
 ## Contributor License Agreement (ICLA)

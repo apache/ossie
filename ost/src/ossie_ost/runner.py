@@ -217,7 +217,7 @@ def round_double(x: float, digits: int) -> str:
     # Enough precision for the largest double, plus the digits.
     context = decimal.Context(prec=310 + digits, rounding=decimal.ROUND_HALF_UP)
     exponent = decimal.Decimal(1).scaleb(-digits)
-    s = str(decimal.Decimal(x).quantize(exponent, context=context))
+    s = format(decimal.Decimal(x).quantize(exponent, context=context), "f")
     # Rounding a small negative number gives "-0.00"; write "0.00".
     return s[1:] if s.startswith("-") and not s.strip("-0.") else s
 
@@ -713,6 +713,12 @@ class Session:
         self.close()
         self._connection = duckdb.connect(":memory:")
         self._connection.execute("set TimeZone = 'UTC'")
+        # An ORDER BY item that omits NULLS FIRST or NULLS LAST sorts NULL as
+        # the largest value: last for ASC and first for DESC (expression
+        # language, Window ORDER BY NULL Placement). DuckDB's default is
+        # NULLS_LAST either way, and a session can change it, so the
+        # placement is set here rather than left to the database.
+        self._connection.execute("set default_null_order = 'nulls_last_on_asc_first_on_desc'")
         # Once external access is disabled, a script cannot enable it or
         # change the allowed directories.
         root = _sql_string(str(self.root))

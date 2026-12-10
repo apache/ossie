@@ -19,7 +19,7 @@
 #
 # One capability is added per rung so that a difference in a converter's
 # round-trip localizes to a single construct. Every rung is authored in a
-# PORTABLE dialect (ANSI_SQL / OSSIE_SQL_2026) so it is vendor-neutral and runs
+# PORTABLE form (an ANSI_SQL entry or the OSSIE_SQL_2026 top-level sql) so it is vendor-neutral and runs
 # through every converter; a vendor-tagged input would only exercise one
 # converter, which is not what a cross-converter measurement wants.
 #
@@ -46,8 +46,8 @@
 
 outcomes:
   # per-element, assigned by the grader after diffing input vs returned output
-  - PORTABLE              # returns tagged ANSI_SQL or OSSIE_SQL_2026, expression unchanged
-  - TAG_PRESERVED         # sub-flag under PORTABLE: the OSSIE_SQL_2026 tag survived
+  - PORTABLE              # returns an ANSI_SQL entry or the top-level sql, expression unchanged
+  - TAG_PRESERVED         # sub-flag under PORTABLE: the top-level sql came back as sql
   - REWRITTEN             # same portable tag, expression text changed. The grader must
                           # compare normalized expressions (e.g. sqlglot trees after
                           # qualification and unquoting) so a benign requalify/quote/reorder
