@@ -528,6 +528,8 @@ one semantic model maps to an ontology, each mapping is its own document. A sema
 ontology are related by at most one mapping document, so a consumer never chooses between two
 mappings of the same model to the same ontology. Two mapping documents relate the same pair when
 their `ontology_ref` and `semantic_model_ref` have the same `name`.
+`semantic_model_ref` may name a [split model document](../core-spec/spec.md#multi-file-models),
+which is resolved before the mapping is checked against it.
 
 A mapping document is recognized by the combination of `concept_mappings`, `ontology_ref`, and
 `semantic_model_ref`. These reference keys do not overlap with the root keys of ontology or
