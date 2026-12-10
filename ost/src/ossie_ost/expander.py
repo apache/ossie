@@ -68,6 +68,10 @@ def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> st
     return generator.anonymous_sql(expression)
 
 
+class _UnaryPlus(exp.Unary):
+    """A unary plus that must remain distinct from a GROUP BY position."""
+
+
 class Sql(DuckDB):
     """DuckDB SQL, as the expander reads and writes it.
 
@@ -83,7 +87,23 @@ class Sql(DuckDB):
     """
 
     class Parser(DuckDB.Parser):
-        """Records whether an ORDER BY key says ``NULLS FIRST`` or ``NULLS LAST``."""
+        """Preserve unary plus on integers and explicit NULL ordering."""
+
+        UNARY_PARSERS = {
+            **DuckDB.Parser.UNARY_PARSERS,
+            sqlglot.tokens.TokenType.PLUS: lambda self: self._parse_unary_plus(),
+        }
+
+        def _parse_unary_plus(self) -> exp.Expression | None:
+            operand = self._parse_unary()
+            if operand is None:
+                return None
+            value = operand.unnest()
+            if isinstance(value, exp.Neg):
+                value = value.this.unnest()
+            if isinstance(value, exp.Literal) and value.is_int:
+                return self.expression(_UnaryPlus(this=operand))
+            return operand
 
         def _parse_ordered(self, parse_method=None):
             ordered = super()._parse_ordered(parse_method)
@@ -104,6 +124,7 @@ class Sql(DuckDB):
             **DuckDB.Generator.TRANSFORMS,
             exp.Extract: _extract_sql,
             exp.Anonymous: _anonymous_sql,
+            _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
         }
 
         def ordered_sql(self, expression: exp.Ordered) -> str:
