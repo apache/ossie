@@ -3382,8 +3382,9 @@ def test_cli_reads_the_schema_from_ossie_schema_env(tmp_path, monkeypatch, capsy
     assert "Validation PASSED: model.json" in output
 
 
-def test_cli_schema_option_wins_over_the_env(tmp_path, monkeypatch, capsys, offline):
-    monkeypatch.setenv("OSSIE_SCHEMA", str(tmp_path / "nowhere.json"))
+@pytest.mark.parametrize("env", ["nowhere.json", ""])
+def test_cli_schema_option_wins_over_the_env(tmp_path, monkeypatch, capsys, offline, env):
+    monkeypatch.setenv("OSSIE_SCHEMA", str(tmp_path / env) if env else "")
     schema = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
     only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
 
@@ -3401,6 +3402,45 @@ def test_cli_missing_default_schema_names_both_overrides(tmp_path, monkeypatch, 
     assert code == 1
     assert "Schema not found" in output
     assert "--schema" in output and "OSSIE_SCHEMA" in output
+
+
+def test_cli_rejects_an_empty_ossie_schema_env(tmp_path, monkeypatch, capsys, offline):
+    monkeypatch.setenv("OSSIE_SCHEMA", "")
+    only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, only)
+
+    assert code == 1
+    assert output.strip() == (
+        "Error: OSSIE_SCHEMA is set but empty. Unset it to use the default schema, or set it to a schema file."
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--schema", "--report", "model.json"],
+        ["model.json", "--schema", "--vendor", "ACME"],
+        ["model.json", "--schema", "--"],
+        ["--schema", "-schema.json", "model.json"],
+    ],
+)
+def test_cli_rejects_a_flag_as_the_schema(monkeypatch, capsys, argv):
+    code, output = _run_cli(monkeypatch, capsys, *argv)
+
+    assert code == 1
+    assert output.strip() == _VALIDATE.USAGE
+
+
+def test_cli_reads_a_schema_named_with_a_dash_through_a_relative_path(tmp_path, monkeypatch, capsys, offline, core_schema):
+    (tmp_path / "-schema.json").write_text(json.dumps(core_schema))
+    only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+    monkeypatch.chdir(tmp_path)
+
+    code, output = _run_cli(monkeypatch, capsys, "--schema", "./-schema.json", only)
+
+    assert code == 0
+    assert "Validation PASSED: model.json" in output
 
 
 @pytest.mark.parametrize("argv", [["--schema"], ["--verbose", "x.yaml"], ["--schema", "s.json"], ["--"]])
