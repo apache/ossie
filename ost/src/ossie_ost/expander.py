@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import pivot_column_names
 from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope
@@ -84,10 +85,15 @@ class Sql(DuckDB):
     8601 day number of OSSIE_SQL_2026 (Monday is 1, Sunday is 7), so
     this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
     ``DAYOFWEEK`` numbers Sunday as 0.
+
+    sqlglot reads ``LIMIT 20%`` and ``LIMIT 20 PERCENT`` alike, and
+    writes ``PERCENT``. DuckDB accepts ``PERCENT`` only after a number,
+    and ``%`` after any expression, such as ``+20`` or ``(20)``. This
+    dialect writes ``%`` if the query did.
     """
 
     class Parser(DuckDB.Parser):
-        """Preserve unary plus on integers and explicit NULL ordering."""
+        """Preserve unary plus on integers, explicit NULL ordering, and a ``%`` after LIMIT."""
 
         UNARY_PARSERS = {
             **DuckDB.Parser.UNARY_PARSERS,
@@ -117,8 +123,26 @@ class Sql(DuckDB):
                 ordered.meta["nulls"] = prev[1].text.upper()
             return ordered
 
+        def _parse_limit_options(self) -> exp.LimitOptions | None:
+            percent_sign = self._match(sqlglot.tokens.TokenType.MOD, advance=False)
+            options = super()._parse_limit_options()
+            if options is not None and percent_sign:
+                options.meta["percent"] = "%"
+            return options
+
+        def _pivot_column_names(self, aggregations: list[exp.Expr]) -> list[str]:
+            # DuckDB's parser names the columns of a PIVOT with several
+            # aggregations by writing each one in the stock DuckDB dialect,
+            # which cannot write _UnaryPlus. Write them in this dialect.
+            if len(aggregations) == 1:
+                return super()._pivot_column_names(aggregations)
+            return pivot_column_names(aggregations, dialect=self.dialect)
+
     class Generator(DuckDB.Generator):
-        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, ``x IS NOT NULL``, and ``DAYOFWEEK`` as ``ISODOW``."""
+        """Writes ``NULLS FIRST``, ``NULLS LAST`` and a LIMIT ``%`` if the query did.
+
+        Also writes ``x IS NOT NULL``, and ``DAYOFWEEK`` as ``ISODOW``.
+        """
 
         TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
             **DuckDB.Generator.TRANSFORMS,
@@ -132,6 +156,12 @@ class Sql(DuckDB):
             nulls = expression.meta.get("nulls")
             if nulls and not sql.upper().endswith(" NULLS " + nulls):
                 sql += " NULLS " + nulls
+            return sql
+
+        def limitoptions_sql(self, expression: exp.LimitOptions) -> str:
+            sql = super().limitoptions_sql(expression)
+            if expression.meta.get("percent") == "%":
+                sql = "%" + sql.removeprefix(" PERCENT")
             return sql
 
         def not_sql(self, expression: exp.Not) -> str:
