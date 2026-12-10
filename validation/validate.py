@@ -125,8 +125,10 @@ from urllib.parse import unquote, urlsplit
 
 try:
     import yaml
+    from attrs import evolve as attrs_evolve
     from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import SchemaError
+    from jsonschema.exceptions import SchemaError, ValidationError
+    from jsonschema.validators import extend
     from referencing import Registry
     from referencing.exceptions import NoSuchResource, Unresolvable
     from referencing.retrieval import to_cached_resource
@@ -530,10 +532,13 @@ def _reject_json_constant(value: str):
     raise ValueError(f"{value} is not a JSON number")
 
 
-def _load_document(text: str, path: Path):
+def _load_document(text: str, path: Path, *, exact_numbers: bool = False):
     """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers."""
     if path.suffix.lower() == ".json":
-        return json.loads(text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+        options = {"object_pairs_hook": unique_json_object, "parse_constant": _reject_json_constant}
+        if exact_numbers:
+            options["parse_float"] = Decimal
+        return json.loads(text, **options)
     return load_yaml_named(text, str(path))
 
 
@@ -547,7 +552,7 @@ _SCHEMA_BASES = (
 )
 
 
-@to_cached_resource()
+@to_cached_resource(loads=lambda text: json.loads(text, parse_float=Decimal))
 def _retrieve_local_schema(uri: str) -> str:
     """Read a referenced Ossie schema from this checkout."""
     for base in _SCHEMA_BASES:
@@ -562,9 +567,122 @@ def _retrieve_local_schema(uri: str) -> str:
 _SCHEMA_REGISTRY = Registry(retrieve=_retrieve_local_schema)
 
 
+def _decimal_coefficient_and_exponent(value: Decimal) -> tuple[int, int]:
+    """Return a finite decimal's signless coefficient and base-ten exponent."""
+    parts = value.as_tuple()
+    coefficient = int(Decimal((0, parts.digits, 0)))
+    return coefficient, parts.exponent
+
+
+def _is_multiple_of(instance: Decimal, divisor: Decimal) -> bool:
+    """Decide exact decimal divisibility without constructing exponent-sized integers."""
+    if divisor.is_zero():
+        return False
+    if instance.is_zero():
+        return True
+    numerator, instance_exponent = _decimal_coefficient_and_exponent(instance.copy_abs())
+    denominator, divisor_exponent = _decimal_coefficient_and_exponent(divisor.copy_abs())
+    exponent = instance_exponent - divisor_exponent
+    if exponent >= 0:
+        return numerator * pow(10, exponent, denominator) % denominator == 0
+    if -exponent >= len(instance.as_tuple().digits):
+        return False
+    return numerator % (denominator * 10**-exponent) == 0
+
+
+def _decimal_number(value: object) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return Decimal(str(value))
+    return None
+
+
+def _schema_numbers(value: object, seen: dict[int, object] | None = None) -> object:
+    """Copy finite floats as decimals for schema validation without changing runtime data."""
+    if seen is None and not _has_finite_float(value):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return Decimal(str(value))
+    if not isinstance(value, (dict, list)):
+        return value
+    if seen is None:
+        seen = {}
+    identity = id(value)
+    if identity in seen:
+        return seen[identity]
+    if isinstance(value, dict):
+        copied: dict[object, object] = {}
+        seen[identity] = copied
+        copied.update((key, _schema_numbers(item, seen)) for key, item in value.items())
+        return copied
+    copied_list: list[object] = []
+    seen[identity] = copied_list
+    copied_list.extend(_schema_numbers(item, seen) for item in value)
+    return copied_list
+
+
+def _has_finite_float(value: object, seen: set[int] | None = None) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if not isinstance(value, (dict, list)):
+        return False
+    if seen is None:
+        seen = set()
+    identity = id(value)
+    if identity in seen:
+        return False
+    seen.add(identity)
+    values = value.values() if isinstance(value, dict) else value
+    return any(_has_finite_float(item, seen) for item in values)
+
+
+def _exact_multiple_of(validator, divisor, instance, schema):
+    """Validate multipleOf without floating-point rounding or Decimal context limits."""
+    if not validator.is_type(instance, "number"):
+        return
+    decimal_instance = _decimal_number(instance)
+    decimal_divisor = _decimal_number(divisor)
+    if decimal_instance is None or decimal_divisor is None:
+        return
+    if not _is_multiple_of(decimal_instance, decimal_divisor):
+        yield ValidationError(f"{instance!r} is not a multiple of {divisor}")
+
+
+def _is_json_integer(checker, instance: object) -> bool:
+    if isinstance(instance, Decimal):
+        return instance.is_finite() and instance == instance.to_integral_value()
+    return Draft202012Validator.TYPE_CHECKER.is_type(instance, "integer")
+
+
+_SchemaValidator = extend(
+    Draft202012Validator,
+    {"multipleOf": _exact_multiple_of},
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", _is_json_integer),
+)
+
+_SCHEMA_DIALECT = Draft202012Validator.META_SCHEMA["$id"]
+_evolve_original_schema_validator = _SchemaValidator.evolve
+
+
+def _evolve_schema_validator(self, **changes):
+    """Keep exact numeric validators active across schemas that declare $schema."""
+    schema = changes.get("schema", self.schema)
+    if schema is True or schema is False or schema.get("$schema", _SCHEMA_DIALECT) == _SCHEMA_DIALECT:
+        return attrs_evolve(self, **changes)
+    return _evolve_original_schema_validator(self, **changes)
+
+
+_SchemaValidator.evolve = _evolve_schema_validator
+
+
 def validate_schema(data: object, schema: dict) -> list[str]:
     """Validate against JSON Schema, resolving Ossie schema references locally."""
-    validator = Draft202012Validator(schema, registry=_SCHEMA_REGISTRY)
+    validator = _SchemaValidator(schema, registry=_SCHEMA_REGISTRY)
     errors = []
     try:
         for error in validator.iter_errors(data):
@@ -573,6 +691,13 @@ def validate_schema(data: object, schema: dict) -> list[str]:
     except Unresolvable as error:
         errors.append(f"[Schema] Cannot resolve schema reference: {error.ref}")
     return errors
+
+
+def _check_schema(schema: object) -> None:
+    """Check a custom schema using the same exact-integer rules as validation."""
+    validator = _SchemaValidator(_SchemaValidator.META_SCHEMA, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    for error in validator.iter_errors(schema):
+        raise SchemaError.create_from(error)
 
 
 # Lists the core schema uses to nest objects that carry nonportable_extensions.
@@ -643,6 +768,10 @@ def _non_json_value_errors(
         return []
     if isinstance(value, int):
         return []
+    if isinstance(value, Decimal):
+        if value.is_finite():
+            return []
+        return [f"[Schema] {path}: non-finite decimal is not a JSON value"]
     if isinstance(value, float):
         if math.isfinite(value):
             return []
@@ -3538,7 +3667,7 @@ def resolve_document_reference(reference: dict, base: Path | None, label: str) -
 def _schema_at(path: Path) -> dict | None:
     """Return the schema in a file, or None where the script runs without one."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
     except (OSError, ValueError):
         return None
 
@@ -4304,7 +4433,7 @@ def load_schema_or_report(schema_path: Path) -> dict | None:
     if schema_text is None:
         return None
     try:
-        schema = json.loads(schema_text)
+        schema = json.loads(schema_text, parse_float=Decimal)
     except json.JSONDecodeError as e:
         print(f"Error: Invalid JSON in schema {schema_path}: {e}")
         return None
@@ -4316,7 +4445,7 @@ def load_schema_or_report(schema_path: Path) -> dict | None:
     # shape, such as a string "required", which otherwise validates the model against
     # nonsense without complaint.
     try:
-        Draft202012Validator.check_schema(schema)
+        _check_schema(schema)
     except SchemaError as e:
         location = " -> ".join(str(part) for part in e.absolute_path) if e.absolute_path else "(root)"
         print(f"Error: Invalid schema {schema_path}: {location}: {e.message}")
@@ -4329,6 +4458,7 @@ def validate_document(
     schema: dict,
     base: Path | None = None,
     vendors: Mapping[str, VendorValidator] | None = None,
+    schema_data: object | None = None,
 ) -> list[str]:
     """Run every check on a parsed document and return the diagnostics.
 
@@ -4348,11 +4478,12 @@ def validate_document(
                 f"Upgrade with: pip install -U 'sqlglot>={SQLGLOT_MIN_VERSION}'"
             )
         )
-    errors.extend(validate_schema(data, schema))
+    schema_data = _schema_numbers(data) if schema_data is None else schema_data
+    errors.extend(validate_schema(schema_data, schema))
     # Same severity as a schema type error. The schema does not describe keys
     # under data, so dates and non-finite floats are caught here. Portable
     # checks below still do not read the payload.
-    errors.extend(validate_extension_data(data))
+    errors.extend(validate_extension_data(data if schema_data is None else schema_data))
 
     def clean() -> bool:
         # A warning is in the same list but must not stop the checks that follow.
@@ -4394,6 +4525,11 @@ def validate_file(
         return False
     try:
         data = _load_document(model_text, yaml_path)
+        schema_data = (
+            _load_document(model_text, yaml_path, exact_numbers=True)
+            if yaml_path.suffix.lower() == ".json"
+            else _schema_numbers(data)
+        )
     except ValueError as e:
         print(f"Error: Invalid JSON: {yaml_path}: {e}")
         return False
@@ -4407,7 +4543,7 @@ def validate_file(
         return False
 
     try:
-        errors = validate_document(data, schema, yaml_path.parent, vendors)
+        errors = validate_document(data, schema, yaml_path.parent, vendors, schema_data)
     except Exception as e:
         # A check that raises on this document is a bug in the validator, not in the
         # model. Report it like any other failure so the remaining files still run,

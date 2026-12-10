@@ -73,6 +73,81 @@ def test_invalid_json_reports_the_file_without_falling_back_to_yaml(tmp_path, co
     assert f"Invalid JSON: {path}" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("value", "schema", "expected_exit"),
+    [
+        ("0.29", '{"properties": {"value": {"multipleOf": 0.01}}}', 0),
+        ("0.291", '{"properties": {"value": {"multipleOf": 0.01}}}', 1),
+        ("1.0000000000000001", '{"properties": {"value": {"maximum": 1}}}', 1),
+        ("1.0000000000000001", '{"properties": {"value": {"type": "integer"}}}', 1),
+        ("1.0", '{"properties": {"value": {"type": "integer"}}}', 0),
+        ("1e0", '{"properties": {"value": {"type": "integer"}}}', 0),
+        ("1e-400", '{"properties": {"value": {"exclusiveMinimum": 0}}}', 0),
+        ("[9007199254740992.0, 9007199254740993.0]", '{"properties": {"value": {"uniqueItems": true}}}', 0),
+        (
+            "1.00000000000000005",
+            '{"properties": {"value": {"maximum": 1.0000000000000001}}}',
+            0,
+        ),
+        (
+            "1.0000000000000000000000000001",
+            '{"properties": {"value": {"multipleOf": 0.0000000000000000000000000001}}}',
+            0,
+        ),
+        (
+            "1.00000000000000000000000000015",
+            '{"properties": {"value": {"multipleOf": 0.0000000000000000000000000001}}}',
+            1,
+        ),
+        (
+            "0.29",
+            '{"$defs": {"cent": {"multipleOf": 0.01}}, "properties": {"value": {"$ref": "#/$defs/cent"}}}',
+            0,
+        ),
+    ],
+)
+def test_cli_compares_json_numbers_exactly(tmp_path, monkeypatch, capsys, value, schema, expected_exit):
+    """JSON documents and custom schemas retain decimal values for validation."""
+    model_path = tmp_path / "model.json"
+    schema_path = tmp_path / "schema.json"
+    model_path.write_text(f'{{"value": {value}}}', encoding="utf-8")
+    schema_path.write_text(schema, encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model_path), "--schema", str(schema_path)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == expected_exit
+
+
+@pytest.mark.parametrize(("value", "expected_exit"), [("0.29", 0), ("0.291", 1)])
+def test_cli_validates_yaml_floats_against_decimal_schema(tmp_path, monkeypatch, capsys, value, expected_exit):
+    model_path = tmp_path / "model.yaml"
+    schema_path = tmp_path / "schema.json"
+    model_path.write_text(f"value: {value}\n", encoding="utf-8")
+    schema_path.write_text('{"properties": {"value": {"multipleOf": 0.01}}}', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model_path), "--schema", str(schema_path)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == expected_exit
+
+
+@pytest.mark.parametrize(("minimum_length", "expected_exit"), [("1.0", 0), ("1.0000000000000001", 1)])
+def test_cli_schema_preserves_integer_valued_decimal_keywords(tmp_path, monkeypatch, capsys, minimum_length, expected_exit):
+    model_path = tmp_path / "model.json"
+    schema_path = tmp_path / "schema.json"
+    model_path.write_text('{"name": "a"}', encoding="utf-8")
+    schema_path.write_text(f'{{"properties": {{"name": {{"type": "string", "minLength": {minimum_length}}}}}}}', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model_path), "--schema", str(schema_path)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == expected_exit
+
+
 def test_referenced_json_keeps_exponent_numbers(tmp_path):
     path = tmp_path / "model.json"
     path.write_text('{"name":"sales","threshold":1e-7}')
@@ -3298,7 +3373,7 @@ def test_cli_reports_a_check_that_raises_and_goes_on(tmp_path, monkeypatch, caps
     good = _write_document(tmp_path, "good.json", _document([_CUSTOMERS], []))
     bad = _write_document(tmp_path, "bad.json", _document([_ORDERS], []))
 
-    def explode(data, schema, base=None, vendors=None):
+    def explode(data, schema, base=None, vendors=None, schema_data=None):
         if "orders" in json.dumps(data):
             raise KeyError("dialect")
         return []
