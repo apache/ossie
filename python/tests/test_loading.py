@@ -306,3 +306,26 @@ def test_unequal_relationship_columns_are_rejected_with_the_relationship_name(lo
     assert error["msg"].endswith(
         "relationship 'uneven': from_columns (2) and to_columns (1) must have the same number of columns"
     )
+
+
+@pytest.mark.parametrize(
+    ("load", "dump"),
+    [(OssieSemanticModel.from_ossie_yaml, yaml.safe_dump), (OssieSemanticModel.from_ossie_json, json.dumps)],
+    ids=["yaml", "json"],
+)
+def test_relationship_python_name_is_only_for_python_input(load, dump) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["relationships"] = [
+        {"name": "parent", "from_dataset": "orders", "to": "orders", "from_columns": ["parent_id"], "to_columns": ["id"]}
+    ]
+    data["nonportable_extensions"] = [{"vendor_name": "demo", "data": {"from_dataset": "orders"}}]
+
+    model = OssieSemanticModel.model_validate(data)
+    assert model.relationships[0].from_dataset == "orders"
+    with pytest.raises(ValidationError, match="from_dataset") as exc:
+        load(dump(data))
+    assert exc.value.errors()[0]["loc"] == ("relationships", 0)
+
+    relationship = data["relationships"][0]
+    relationship["from"] = relationship.pop("from_dataset")
+    assert load(dump(data)) == model
