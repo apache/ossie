@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import os
 import re
 import time
@@ -403,6 +404,37 @@ def test_model_file(tmp_path, monkeypatch):
     assert load("m.yaml") == 'modelFile("m", "m.yaml");\n'
     assert "not under the -d directory" in load("link.yaml")
     assert "not under the -d directory" in load("out.yaml")
+
+
+def test_model_file_parses_json_by_suffix(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    document = {
+        "version": "0.3.0.dev0",
+        "name": "m",
+        "datasets": [{"name": "d", "source": "source_table"}],
+    }
+    (root / "model.JSON").write_text(json.dumps(document), encoding="utf-8")
+    (root / "trailing-comma.json").write_text(json.dumps(document)[:-1] + ",}", encoding="utf-8")
+    duplicate = json.dumps(document).replace('"name": "m"', '"name": "m", "name": "other"')
+    (root / "duplicate.json").write_text(duplicate, encoding="utf-8")
+    exponent = json.dumps({**document, "description": "1e3"}).replace('"1e3"', "1e3")
+    (root / "numeric-description.json").write_text(exponent, encoding="utf-8")
+
+    def run_file(path: str) -> str:
+        return run(f'modelFile("m", "{path}");\n', root=root, script_dir=root).output
+
+    assert run_file("model.JSON") == 'modelFile("m", "model.JSON");\n'
+    assert "> error:" in run_file("trailing-comma.json")
+    assert "duplicate key" in run_file("duplicate.json")
+    assert "description" in run_file("numeric-description.json")
+
+    after_failure = run(
+        'modelFile("m", "model.JSON");\nmodelFile("m", "trailing-comma.json");\nexpand(select * from m.d);\n',
+        root=root,
+        script_dir=root,
+    ).output
+    assert "source_table AS d" in after_failure
 
 
 def test_custom_function():
