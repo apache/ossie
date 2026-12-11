@@ -7022,3 +7022,79 @@ def test_a_validation_that_finishes_does_not_unquiet_one_still_running(monkeypat
 
     assert [record.getMessage() for record in records] == []
     assert level_after == logging.WARNING
+
+
+def _portable_metric_model(expression: str) -> dict:
+    document = _document([_ORDERS], [])
+    document["metrics"] = [{"name": "revenue", "expression": {"sql": expression}}]
+    return document
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "names"),
+    [
+        ("countIf(orders.amount > 0)", ["countIf"]),
+        ("sumIf(orders.amount, orders.amount > 0) / 100", ["sumIf"]),
+        ("uniqExact(orders.amount) + COUNT(orders.amount)", ["uniqExact"]),
+        ("multiIf(SUM(orders.amount) > 0, 1, 0) + countif(orders.amount > 0)", ["countif", "multiIf"]),
+    ],
+)
+def test_portable_sql_calling_an_unlisted_function_is_warned(core_schema, offline, expression, names):
+    errors = _VALIDATE.validate_document(_portable_metric_model(expression), core_schema)
+
+    assert [error for error in errors if not isinstance(error, _VALIDATE.ValidationWarning)] == []
+    warnings = [warning for warning in _warning_text(errors) if "does not define" in warning]
+    assert len(warnings) == 1
+    assert f"calls {', '.join(names)}," in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(orders.amount)",
+        "sum(orders.amount) FILTER (WHERE orders.amount > 0)",
+        "CAST(SUM(orders.amount) AS DECIMAL(10, 2))",
+        "SUM(EXTRACT(YEAR FROM orders.amount))",
+        "COUNT(*)",
+    ],
+)
+def test_portable_sql_with_listed_functions_is_not_warned(core_schema, offline, expression):
+    errors = _VALIDATE.validate_document(_portable_metric_model(expression), core_schema)
+
+    assert not [warning for warning in _warning_text(errors) if "does not define" in warning]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_vendor_function_in_nonportable_dialects_is_not_warned(core_schema, offline):
+    errors = _VALIDATE.validate_document(
+        _metric_model("revenue", [("CLICKHOUSE", "countIf(amount > 0)")]),
+        core_schema,
+    )
+
+    assert not [warning for warning in _warning_text(errors) if "does not define" in warning]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_valid_expression_fixture_calls_only_listed_functions():
+    fixture = Path(__file__).resolve().parents[2] / "compliance/expressions/valid.txt"
+    lines = [line.strip() for line in fixture.read_text().splitlines()]
+    flagged = {line: _VALIDATE._unlisted_functions(line) for line in lines if line and not line.startswith("#")}
+
+    assert {line: names for line, names in flagged.items() if names} == {}
+
+
+def test_portable_functions_match_spec():
+    spec = (Path(__file__).resolve().parents[2] / "core-spec/expression_language.md").read_text()
+    listed = set()
+    for line in spec.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if line.startswith("|") and len(cells) > 1:
+            for code in re.findall(r"`([^`]*)`", cells[1]):
+                listed |= {name.upper() for name in re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", code)}
+    # GROUP, IN and OVER come from WITHIN GROUP (...), x IN (...) and OVER (...) in the Syntax column.
+    listed -= {"GROUP", "IN", "OVER"}
+
+    assert listed <= _VALIDATE.PORTABLE_FUNCTIONS
+    assert _VALIDATE.PORTABLE_FUNCTIONS - listed == {"AGG", "EXTRACT", "TRY_CAST"}
