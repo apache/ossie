@@ -258,6 +258,21 @@ def test_same_key_in_separate_objects_is_preserved() -> None:
         assert json.loads(document.to_ossie_json()) == data
 
 
+@pytest.mark.parametrize(
+    ("load", "dump"),
+    [
+        (OssieSemanticModel.from_ossie_yaml, yaml.safe_dump),
+        (OssieSemanticModel.from_ossie_json, json.dumps),
+    ],
+    ids=["yaml", "json"],
+)
+def test_a_leading_byte_order_mark_is_skipped(load, dump) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+
+    document = load("\ufeff" + dump(data))
+    assert json.loads(document.to_ossie_json()) == data
+
+
 def test_json_entry_point_still_requires_json() -> None:
     with pytest.raises(json.JSONDecodeError):
         OssieSemanticModel.from_ossie_json(_YAML_MODEL)

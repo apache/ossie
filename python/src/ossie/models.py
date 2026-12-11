@@ -616,9 +616,10 @@ class OssieDocument(BaseModel):
         """Parse an Ossie JSON document, checking what pydantic alone cannot.
 
         The counterpart of :meth:`to_ossie_json`; see :meth:`from_ossie_yaml` for what
-        is and is not checked.
+        is and is not checked. A leading byte order mark is skipped, as
+        :meth:`from_ossie_yaml` does and RFC 8259 allows.
         """
-        return cls._from_document(json.loads(text, object_pairs_hook=unique_json_object))
+        return cls._from_document(json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object))
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:
