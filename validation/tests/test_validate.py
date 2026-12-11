@@ -2774,6 +2774,35 @@ def test_built_in_concepts_resolve_without_being_declared() -> None:
     assert validate_ontology(_ontology([amount, order])) == []
 
 
+@pytest.mark.parametrize("built_in", ["Time", "DateTimeTz"])
+def test_temporal_built_ins_can_be_extended_and_referenced(built_in: str) -> None:
+    value = {"concept": "EventTime", "type": "ValueType", "extends": [built_in]}
+    event = _concept(
+        "Event",
+        relationships=[
+            _ontology_relationship("scheduled_at", built_in),
+            _ontology_relationship("actual_time", "EventTime"),
+        ],
+    )
+
+    assert validate_ontology(_ontology([value, event])) == []
+
+
+@pytest.mark.parametrize("built_in", ["Time", "DateTimeTz"])
+def test_temporal_built_ins_are_value_types(built_in: str) -> None:
+    assert validate_ontology(_ontology([_concept(built_in)])) == [
+        f"[Reference] Built-in concept '{built_in}' is ValueType, not EntityType"
+    ]
+    assert validate_ontology(_ontology([_value_type(built_in)])) == []
+    assert validate_ontology(_ontology([_concept("Event", extends=[built_in])])) == [
+        f"[Reference] Entity type 'Event' cannot extend value type '{built_in}'"
+    ]
+
+
+def test_opaque_is_not_a_built_in_ontology_concept() -> None:
+    assert "Opaque" not in _VALIDATE.BUILT_IN_CONCEPTS
+
+
 def test_entity_type_cannot_extend_a_value_type() -> None:
     errors = validate_ontology(_ontology([_concept("Bad", extends=["String"])]))
 

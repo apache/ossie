@@ -70,8 +70,8 @@ For a non-normative catalog of dialects, see
 
 `DataType` declares the logical value type of a field or metric independently
 of its role and physical representation. The shared names align with the
-ontology specification's built-in value types; `Time`, `DateTimeTz`, and
-`Opaque` are additional core data types.
+ontology specification's built-in value types; the additional core data type
+`Opaque` denotes a type outside the portable vocabulary.
 
 | DataType | Description |
 |----------|-------------|
