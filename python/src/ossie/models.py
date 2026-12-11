@@ -479,8 +479,10 @@ class OssieDataset(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
-# Pydantic passes this context to relationships in embedded semantic models too.
-_DOCUMENT_INPUT = object()
+# The document loaders set this key in the validation context, which pydantic also
+# passes to relationships in embedded semantic models. The context stays a dict, so
+# a subclass validator can still read it as one.
+_DOCUMENT_INPUT = "ossie.document_input"
 
 
 class OssieRelationship(BaseModel):
@@ -501,8 +503,17 @@ class OssieRelationship(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _require_document_key(cls, data: Any, info: ValidationInfo) -> Any:
-        if info.context is _DOCUMENT_INPUT and isinstance(data, dict) and "from_dataset" in data:
-            raise ValueError("use 'from' instead of the Python field name 'from_dataset' in a relationship")
+        context = info.context
+        if not (isinstance(context, dict) and context.get(_DOCUMENT_INPUT)):
+            return data
+        if isinstance(data, dict) and "from_dataset" in data:
+            name = data.get("name")
+            subject = f"relationship {name!r}" if isinstance(name, str) and name else "relationship"
+            if "from" in data:
+                fix = "remove the Python field name 'from_dataset'; 'from' is already set"
+            else:
+                fix = "use 'from' instead of the Python field name 'from_dataset'"
+            raise ValueError(f"{subject}: {fix}")
         return data
 
     @model_validator(mode="after")
@@ -545,7 +556,9 @@ class OssieDocument(BaseModel):
 
         Null-valued AI context extras are preserved. Both defaults can be overridden
         through kwargs. ``mode`` cannot: YAML output needs the plain scalars only the
-        JSON mode produces.
+        JSON mode produces. With ``by_alias=False`` a relationship is written with the
+        Python field name ``from_dataset``; that output is not an Ossie document, and
+        :meth:`from_ossie_yaml` rejects it.
         """
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
@@ -556,7 +569,9 @@ class OssieDocument(BaseModel):
         """Serialize to Ossie JSON using aliases and omitting optional fields set to None.
 
         Null-valued AI context extras are preserved. Both defaults can be overridden
-        through kwargs.
+        through kwargs. With ``by_alias=False`` a relationship is written with the
+        Python field name ``from_dataset``; that output is not an Ossie document, and
+        :meth:`from_ossie_json` rejects it.
         """
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
@@ -575,9 +590,11 @@ class OssieDocument(BaseModel):
         Rejected here: a duplicate mapping key, a property set to null, a missing
         ``version`` (on the document or on a document embedded in it, such as an
         ontology mapping's ``semantic_model``), a non-finite number, a cyclic alias,
-        and under ``nonportable_extensions`` ``data`` or an ontology's
-        ``annotations`` any non-JSON value (such as a YAML date, timestamp, time,
-        set, bytes, or ``!!omap``/``!!pairs`` tuple) or a non-string mapping key. A
+        a relationship keyed by the Python field name ``from_dataset`` rather than
+        ``from`` (``model_validate`` and ``model_validate_json`` accept either), and
+        under ``nonportable_extensions`` ``data`` or an ontology's ``annotations``
+        any non-JSON value (such as a YAML date, timestamp, time, set, bytes, or
+        ``!!omap``/``!!pairs`` tuple) or a non-string mapping key. A
         null inside those objects is kept; they hold arbitrary JSON. YAML merge
         overrides remain supported. The field types reject the rest of the schema.
 
@@ -631,7 +648,7 @@ class OssieDocument(BaseModel):
             ]
             if missing:
                 raise ValueError(f"document is missing the required property: {_listed(missing)}")
-        return cls.model_validate(data, context=_DOCUMENT_INPUT)
+        return cls.model_validate(data, context={_DOCUMENT_INPUT: True})
 
 
 class OssieSemanticModel(OssieDocument):
