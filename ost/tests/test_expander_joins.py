@@ -26,6 +26,9 @@ from ossie_ost.expander import Catalog, expand
 ROOT = Path(__file__).resolve().parents[2]
 
 
+_JOIN = "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno"
+
+
 @pytest.fixture
 def catalog():
     catalog = Catalog()
@@ -144,20 +147,13 @@ def test_correlated_measure_in_subquery_stays_unsupported(subquery, catalog):
         "SELECT e.sum_sal FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT sum_sal FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.sum_sal AS total FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
-        "SELECT e.sum_sal + 1 FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT * FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.* FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT AGG(sum_sal) FROM (SELECT e.sum_sal FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) t",
         "SELECT AGG(sum_sal) FROM (SELECT * FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) t",
         "WITH staff AS (SELECT e.sum_sal FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno) SELECT AGG(sum_sal) FROM staff",
-        "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno WHERE e.sum_sal > 0",
-        "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.sum_sal = d.deptno",
-        "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY e.sum_sal",
         "SELECT e.ename, (SELECT e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
-        "SELECT e.deptno FROM scott_model.emp e "
-        "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno HAVING sum_sal > 0",
-        "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno QUALIFY sum_sal > 0",
         "SELECT COLUMNS(*) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT COLUMNS('sal') FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno WHERE COLUMNS(*) IS NOT NULL",
@@ -168,6 +164,35 @@ def test_correlated_measure_in_subquery_stays_unsupported(subquery, catalog):
 )
 def test_join_using_unevaluated_measures_stays_unsupported(query, catalog):
     with pytest.raises(ValueError, match="does not support measures through a join"):
+        expand(query, catalog)
+
+
+@pytest.mark.parametrize(
+    ("query", "message"),
+    [
+        (f"SELECT e.sum_sal + 1 {_JOIN}", "measure e.sum_sal as the operand of a scalar"),
+        (f"SELECT e.ename {_JOIN} WHERE e.sum_sal > 0", "measure e.sum_sal in WHERE"),
+        (
+            "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.sum_sal = d.deptno",
+            "measure e.sum_sal in a join condition",
+        ),
+        (f"SELECT e.ename {_JOIN} ORDER BY e.sum_sal", "measure e.sum_sal in ORDER BY"),
+        (f"SELECT e.deptno {_JOIN} GROUP BY e.deptno HAVING sum_sal > 0", "measure sum_sal in HAVING"),
+        (f"SELECT e.ename {_JOIN} QUALIFY sum_sal > 0", "measure sum_sal in QUALIFY"),
+        (f"SELECT AGG(e.sum_sal) {_JOIN} WHERE e.sum_sal > 0", "measure e.sum_sal in WHERE"),
+        (
+            "SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.sum_sal = d.deptno",
+            "measure e.sum_sal in a join condition",
+        ),
+    ],
+)
+def test_join_rejects_a_measure_read_as_a_value(query, message, catalog):
+    # A join MAY be conditioned over fields, and a measure is no more a value
+    # in a joined query than in any other (spec 7.6 and R1), so these are
+    # errors rather than shapes the expander does not support yet. A query
+    # that evaluates its measures reaches _expand_join, which copied an
+    # unevaluated one into the joined CTE as a column of the source table.
+    with pytest.raises(ValueError, match=message):
         expand(query, catalog)
 
 
@@ -405,12 +430,27 @@ def test_natural_join_of_measure_free_inputs_uses_model_fields(join, measure_inp
         "SELECT b.k FROM (SELECT m AS total FROM m.a) t NATURAL JOIN (SELECT 2 AS k) b",
         "WITH t AS (SELECT m AS total FROM m.a) SELECT b.k FROM t NATURAL JOIN (SELECT 2 AS k) b",
         "SELECT b.k FROM (SELECT m FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
-        "SELECT b.k FROM (SELECT m FROM m.a UNION ALL SELECT m FROM m.b) t NATURAL JOIN (SELECT 2 AS k) b ORDER BY b.k",
     ],
 )
 def test_natural_join_does_not_use_measure_backing_columns(query, implicit_join_catalog, connection):
-    expected = [(2,), (2,)] if "UNION ALL" in query else [(2,)]
-    assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
+    assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == [(2,)]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT b.k FROM (SELECT m FROM m.a UNION ALL SELECT m FROM m.b) t NATURAL JOIN (SELECT 2 AS k) b",
+        "SELECT m FROM m.a UNION ALL SELECT m FROM m.b",
+        "SELECT m FROM m.a INTERSECT SELECT m FROM m.b",
+    ],
+)
+def test_set_operation_rejects_measure_pass_through(query, implicit_join_catalog):
+    # Spec 7.8: a set operator appends or compares whole rows, which an
+    # unevaluated measure has no value for, so an operand carrying one is
+    # rejected. The same operators over fields alone stay valid, as does one
+    # over a measure that AGG has evaluated.
+    with pytest.raises(ValueError, match="set operation over unevaluated measure m"):
+        expand(query, implicit_join_catalog)
 
 
 @pytest.mark.parametrize(
