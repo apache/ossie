@@ -4743,6 +4743,18 @@ def _warning_text(errors: list) -> list[str]:
             'SUM(amount) FILTER (WHERE STARTSWITH("RETURNS"."STATUS", \'A\'))',
             ["ANSI_SQL=[\"EQ(starts_with(orders.status, 'a'),1)\"]", "SNOWFLAKE=[\"EQ(starts_with(returns.status, 'a'),1)\"]"],
         ),
+        # sqlglot's default dialect writes TO_CHAR without its format, so the
+        # call is spelled out with it, however deep it sits.
+        (
+            "SUM(amount) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')",
+            "SUM(amount) FILTER (WHERE TO_CHAR(d, 'MM') = '2024')",
+            ["ANSI_SQL=[\"EQ(tochar(d, format='yyyy'),'2024')\"]", "SNOWFLAKE=[\"EQ(tochar(d, format='mm'),'2024')\"]"],
+        ),
+        (
+            "SUM(amount) FILTER (WHERE UPPER(TO_CHAR(d, 'MON')) = 'JAN')",
+            "SUM(amount) FILTER (WHERE UPPER(TO_CHAR(d, 'DY')) = 'JAN')",
+            ["upper(tochar(d, format='mon'))", "upper(tochar(d, format='dy'))"],
+        ),
         # Only DECODE(TRUE, ...) is a searched CASE.
         (
             "SUM(DECODE(TRUE, is_active = 1, amount))",
@@ -4969,6 +4981,14 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
         [
             ("ANSI_SQL", "status IN (1, 2)"),
             ("SNOWFLAKE", "status IN (2, 1)"),
+        ],
+        [
+            # Spelled out, a call the default dialect cannot write whole still
+            # has one key wherever it parses to the same tree.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE '2024' = TO_VARCHAR(\"D\", 'YYYY'))"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')"),
+            ("BIGQUERY", "SUM(amt) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')"),
         ],
         [
             # The default parser reads `day` as a column; it is the date unit.

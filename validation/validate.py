@@ -151,7 +151,7 @@ try:
     import sqlglot
     from sqlglot import exp
     from sqlglot.dialects.dialect import Dialect
-    from sqlglot.errors import ParseError, TokenError
+    from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
     from sqlglot.tokens import TokenType
 
     SQLGLOT_AVAILABLE = True
@@ -2204,7 +2204,9 @@ def _comparison_operand(node) -> str:
     case with its identifiers unquoted, as ``_column_key`` reads a bare column.
     ``STARTSWITH("STATUS", 'A')`` and ``STARTSWITH(status, 'A')`` then share a
     key, and so do ``STARTSWITH(status, 'A')`` and ``STARTSWITH(status, 'a')``.
-    A call has two keys when two dialects parse it differently.
+    A call has two keys when two dialects parse it differently. The SQL is
+    written in sqlglot's default dialect, or spelled out where that dialect
+    cannot write it whole (``_operand_sql``).
     """
     if node is None:
         return ""
@@ -2225,7 +2227,41 @@ def _comparison_operand(node) -> str:
     node = node.copy()
     for identifier in node.find_all(exp.Identifier):
         identifier.set("quoted", False)
-    return " ".join(node.sql().lower().split())
+    return " ".join(_operand_sql(node).lower().split())
+
+
+def _operand_sql(node) -> str:
+    """Write *node* in sqlglot's default dialect, keeping every argument.
+
+    The default dialect writes some constructs only in part: it drops the
+    format of ``TO_CHAR(d, 'YYYY')`` and writes ``CAST(d AS TEXT)``, so
+    ``TO_CHAR(d, 'MM')`` would write the same. Written strictly it raises
+    instead, and the node is then spelled out as its class and arguments,
+    each written the same way: ``TOCHAR(d, format='YYYY')``. Two dialects that
+    parse a construct to the same tree still write it the same.
+
+    Before sqlglot 30.32.0 the default dialect drops the lambda of
+    ``EXISTS(tags, t -> ...)`` without raising, so there two such operands
+    that differ only in the lambda still write the same.
+    """
+    try:
+        return node.sql(unsupported_level=ErrorLevel.RAISE)
+    except UnsupportedError:
+        pass
+    arguments = []
+    for name, value in node.args.items():
+        if value is None or value is False or (isinstance(value, list) and not value):
+            continue
+        if isinstance(value, list):
+            written = f"[{', '.join(_operand_argument(item) for item in value)}]"
+        else:
+            written = _operand_argument(value)
+        arguments.append(written if name == "this" else f"{name}={written}")
+    return f"{node.key.upper()}({', '.join(arguments)})"
+
+
+def _operand_argument(value) -> str:
+    return _operand_sql(value) if isinstance(value, exp.Expression) else str(value)
 
 
 # ``100 < amt`` and ``amt > 100`` are the same comparison written the other way.
@@ -2549,11 +2585,11 @@ def _expression_signature(tree, dialect: str) -> tuple:
     comparisons are a known blind spot that is invisible here.
 
     An operand that is not a column or a literal is written in sqlglot's
-    default dialect, whatever dialect it was parsed in, and sqlglot warns when
-    the default cannot write a construct. Those warnings are held back, as the
-    parsers' are: they are sqlglot's, not findings. Where the default drops
-    what it cannot write, as it does the format of ``TO_CHAR(d, 'YYYY')``, two
-    operands that differ only there compare equal, which is another blind spot.
+    default dialect, whatever dialect it was parsed in. What the default cannot
+    write whole, such as the format of ``TO_CHAR(d, 'YYYY')``, is spelled out
+    instead (``_operand_sql``), so two operands that differ only there do not
+    compare equal. Any warning sqlglot logs while writing is held back, as the
+    parsers' are: it is sqlglot's, not a finding.
     """
     aggregates = []
     aliases = _AGGREGATE_ALIASES.get(dialect, {})
