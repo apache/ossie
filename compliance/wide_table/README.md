@@ -49,11 +49,13 @@ Layout
 Cases `a*` return rows. Cases `e*` raise an error. `e01` to `e19` follow the
 order of the table in Section 8, without `e10`, and `e20` and `e21` test that
 order. `e22` to `e25` use the `stores` data and follow the same order; `e24`
-and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 16). `a22` and `e26` use the
-`retail` data and test a `OneToMany` relationship (Section 4). `a09`, `a24`,
-and `a25` test the column names of the SQL result binding (Section 3.8.1):
-default names and aliases, and equal names within a branch and across
-branches.
+and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 17). `a22` and `e26` use the
+`retail` data and test a `OneToMany` relationship (Section 4). `e27` covers
+`E_DEFERRED_MULTIPLE_FILTERS` (Section 8, row 2), and `e28` tests its order.
+`a24` tests that an empty list of filters is the same as no filter
+(Section 3.4). `a09`, `a25`, and `a26` test the column names of the SQL result
+binding (Section 3.8.1): default names and aliases, and equal names within a
+branch and across branches.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -63,7 +65,7 @@ The cases cover the full behavior of the specification, and a conforming
 implementation can support part of it. An implementation MAY decline a case
 that returns rows by raising `E_UNSUPPORTED_QUERY` (Section 9). A declined
 case is unsupported rather than failed. For example, an implementation whose
-SQL engine cannot return equal column names can decline `a24` and `a25`. A
+SQL engine cannot return equal column names can decline `a25` and `a26`. A
 case that raises an error cannot be declined, because Section 8 gives its
 error precedence. Any other outcome fails the case.
 
@@ -74,7 +76,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24`, `a25`, `e01` to `e09`, `e11` to `e21`, `e26` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a26`, `e01` to `e09`, `e11` to `e21`, `e26` to `e28` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 
@@ -116,7 +118,7 @@ scripts of [`../query/`](../query/README.md) do, so `162.5` in `a08` is
 written `162.50`. A comment block describes the case: its title, the question
 that the query asks in English, the rule under test and why the result has its
 values, and the sections of the specification that define the result. For
-rows 12, 13, and 15, Section 8 also requires the error to identify the
+rows 13, 14, and 16, Section 8 also requires the error to identify the
 dimension or the filter, and a metric or the anchor that does not reach its
 dataset; the comment names them.
 

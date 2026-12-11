@@ -21,7 +21,7 @@
 
 **Draft specification** · Apache Ossie `0.3.0.dev0` · **Layer 3** of the [layered query interface](spec_layers.md), built on the [Layer 2 Relational Query Interface](relational_semantics.md).
 
-This specification defines how an engine answers queries that name dimensions, metrics, and a filter over an Ossie model.
+This specification defines how an engine answers queries that name dimensions, metrics, and filters over an Ossie model.
 
 ---
 
@@ -31,7 +31,7 @@ This specification defines how an engine answers queries that name dimensions, m
 
 Layer 2 exposes Ossie datasets as SQL relations. Consumers choose the joins and evaluate measures with `AGG()`.
 
-Layer 3 provides a simpler interface for agents, ad-hoc queries, and BI tools without their own data model. A query names dimensions, metrics, and an optional filter; the engine chooses the joins. It lowers the request to a Layer 2 query, evaluates each metric through `AGG()`, and returns the result (Section 5).
+Layer 3 provides a simpler interface for agents, ad-hoc queries, and BI tools without their own data model. A query names dimensions, metrics, and optional filters; the engine chooses the joins. It lowers the request to a Layer 2 query, evaluates each metric through `AGG()`, and returns the result (Section 5).
 
 Layer 3 queries contain neither `AGG()` calls nor measure columns. Instead, a consumer sees a **wide table** with a column for every field and metric (Section 3.1). This is a logical interface, **not** a SQL relation: the groups returned can depend on which metrics are requested (Section 6.1).
 
@@ -131,7 +131,7 @@ Fields and metrics within a dataset share a namespace (core specification, Metri
 |---|---|
 | `dimensions` | Fields used to group the result |
 | `metrics` | Metrics evaluated for each group |
-| `filter` | A row predicate applied before aggregation (Section 3.4) |
+| `filters` | Row predicates applied before aggregation; at most one in this version (Section 3.4) |
 
 All parts are optional, but a query MUST include at least one dimension or metric ([`E_EMPTY_AGGREGATION_QUERY`](#8-errors)). It groups by every dimension, as with SQL `GROUP BY ALL`. With metrics and dimensions, it returns one row per resulting dimension tuple; with dimensions alone, distinct tuples; with metrics alone, one row.
 
@@ -145,14 +145,19 @@ Every dimension or metric can have an identifier **alias** (Layer 1). The filter
 
 ### 3.4 Filter
 
-`filter` is one Layer 1 boolean expression, evaluated before aggregation.
+`filters` is a list of Layer 1 boolean expressions, evaluated before aggregation. This version supports at most one entry:
+
+- A query with two or more filters MUST be rejected ([`E_DEFERRED_MULTIPLE_FILTERS`](#8-errors)).
+- An empty list is the same as a query without `filters`.
+
+The list form lets a future version accept several filters without a change to the shape of the query (Appendix A.1). In this version, **the filter** is the one entry of `filters`, if the query has one. The rules below apply to it.
 
 - All field references (`dataset.field`) MUST belong to one dataset, the **dataset of the filter** ([`E_CROSS_DATASET_FILTER`](#8-errors)).
 - A filter with no field references, such as `TRUE`, `FALSE`, or `1 = 0`, has no dataset. It needs no reachability check, and it is evaluated in every branch (Section 5.3).
 - The filter MUST NOT contain aggregates or metric references ([`E_AGGREGATE_IN_WHERE`](#8-errors)), or window functions ([`E_WINDOW_IN_WHERE`](#8-errors)).
 - The filter applies to every branch (Section 5.4), and it is evaluated on each row that the branch's joins produce. FALSE and NULL predicates remove that row. If no row of the dataset of the filter matches a home row (Section 5.2), that dataset's fields are NULL. If the data satisfies the declared cardinality (Section 4), a home row matches at most one row of that dataset.
 
-For an order with no matching customer, `customers.region <> 'WEST'` removes the order while `customers.region IS DISTINCT FROM 'WEST'` retains it. A predicate reading both `orders.status` and `customers.segment` is rejected. Multiple filters may be added in a future version.
+For an order with no matching customer, `customers.region <> 'WEST'` removes the order while `customers.region IS DISTINCT FROM 'WEST'` retains it. A predicate reading both `orders.status` and `customers.segment` is rejected. Two filters, such as `orders.status = 'completed'` and `customers.segment = 'SMB'`, are also rejected, even though each filter reads one dataset.
 
 ### 3.5 Validation
 
@@ -172,7 +177,7 @@ An implementation that supports the JSON query representation MUST accept and va
 
 - A query is an object with the parts from Section 3.2.
 - A dimension is a reference string or an object with `field` and `alias`; a metric uses `metric` instead of `field`.
-- `filter` is an expression string.
+- `filters` is an array of expression strings.
 - `null` values and unsupported keys or properties are malformed ([`E_INVALID_QUERY`](#8-errors)).
 
 ```json
@@ -182,7 +187,7 @@ An implementation that supports the JSON query representation MUST accept and va
     {"metric": "orders.total_amount", "alias": "order_amount"},
     {"metric": "returns.total_amount", "alias": "return_amount"}
   ],
-  "filter": "customers.segment = 'SMB'"
+  "filters": ["customers.segment = 'SMB'"]
 }
 ```
 
@@ -380,24 +385,25 @@ An engine reports each error with its code. If a query meets the conditions of s
 | # | Code | Condition | Rule |
 |---|---|---|---|
 | 1 | `E_INVALID_QUERY` | The query is malformed, or has a part or property that the engine does not support. | Sections 3.5, 3.7 |
-| 2 | `E_EMPTY_AGGREGATION_QUERY` | The query has neither dimensions nor metrics. | Section 3.2 |
-| 3 | `E_NAME_NOT_FOUND` | A reference does not resolve. | Section 3.2 |
-| 4 | `E_METRIC_IN_DIMENSIONS` | A `dimensions` entry names a metric. | Section 3.2 |
-| 5 | `E_FIELD_IN_METRICS` | A `metrics` entry names a field. | Section 3.2 |
-| 6 | `E_AGGREGATE_IN_WHERE` | The filter contains an aggregate or a metric reference. | Section 3.4 |
-| 7 | `E_WINDOW_IN_WHERE` | The filter contains a window function. | Section 3.4 |
-| 8 | `E_CROSS_DATASET_FILTER` | The filter reads fields of more than one dataset. | Section 3.4 |
-| 9 | `E_UNAGGREGATED_FINER_GRAIN_REFERENCE` | A model-scoped metric of the query has a field reference outside every aggregate. | Section 5.2 |
-| 10 | `E_DEFERRED_WINDOWED_METRIC` | A model-scoped metric of the query contains a window function. Deferred. | Section 5.2 |
-| 11 | `E_AMBIGUOUS_MEASURE_GRAIN` | An aggregate in a model-scoped metric of the query has arguments that read several datasets (deferred), has a `FILTER` that reads a dataset other than the one its arguments read, or has arguments that read no dataset. | Section 5.2 |
-| 12 | `E_NO_PATH` | The query has metrics, and there is a dimension whose dataset none of them reaches. | Section 5.3 |
-| 13 | `E_PARTIAL_DIMENSION_REACHABILITY` | There is a dimension whose dataset some, but not all, metrics of the query reach. | Section 5.3 |
-| 14 | `E_NO_ANCHOR` | A query without metrics has no anchor. | Section 5.6 |
-| 15 | `E_UNSUPPORTED_FILTER_PATH` | The filter has a dataset, and a metric, or the anchor, does not reach it. | Sections 5.3, 5.6 |
-| 16 | `E_AMBIGUOUS_PATH` | Two or more paths lead between datasets that the lowering joins, or two or more datasets qualify as the anchor. | Sections 4, 5.6 |
-| 17 | `E_UNSUPPORTED_QUERY` | The engine declines the query. | Section 9 |
+| 2 | `E_DEFERRED_MULTIPLE_FILTERS` | The query has two or more filters. Deferred. | Section 3.4 |
+| 3 | `E_EMPTY_AGGREGATION_QUERY` | The query has neither dimensions nor metrics. | Section 3.2 |
+| 4 | `E_NAME_NOT_FOUND` | A reference does not resolve. | Section 3.2 |
+| 5 | `E_METRIC_IN_DIMENSIONS` | A `dimensions` entry names a metric. | Section 3.2 |
+| 6 | `E_FIELD_IN_METRICS` | A `metrics` entry names a field. | Section 3.2 |
+| 7 | `E_AGGREGATE_IN_WHERE` | The filter contains an aggregate or a metric reference. | Section 3.4 |
+| 8 | `E_WINDOW_IN_WHERE` | The filter contains a window function. | Section 3.4 |
+| 9 | `E_CROSS_DATASET_FILTER` | The filter reads fields of more than one dataset. | Section 3.4 |
+| 10 | `E_UNAGGREGATED_FINER_GRAIN_REFERENCE` | A model-scoped metric of the query has a field reference outside every aggregate. | Section 5.2 |
+| 11 | `E_DEFERRED_WINDOWED_METRIC` | A model-scoped metric of the query contains a window function. Deferred. | Section 5.2 |
+| 12 | `E_AMBIGUOUS_MEASURE_GRAIN` | An aggregate in a model-scoped metric of the query has arguments that read several datasets (deferred), has a `FILTER` that reads a dataset other than the one its arguments read, or has arguments that read no dataset. | Section 5.2 |
+| 13 | `E_NO_PATH` | The query has metrics, and there is a dimension whose dataset none of them reaches. | Section 5.3 |
+| 14 | `E_PARTIAL_DIMENSION_REACHABILITY` | There is a dimension whose dataset some, but not all, metrics of the query reach. | Section 5.3 |
+| 15 | `E_NO_ANCHOR` | A query without metrics has no anchor. | Section 5.6 |
+| 16 | `E_UNSUPPORTED_FILTER_PATH` | The filter has a dataset, and a metric, or the anchor, does not reach it. | Sections 5.3, 5.6 |
+| 17 | `E_AMBIGUOUS_PATH` | Two or more paths lead between datasets that the lowering joins, or two or more datasets qualify as the anchor. | Sections 4, 5.6 |
+| 18 | `E_UNSUPPORTED_QUERY` | The engine declines the query. | Section 9 |
 
-An error in row 12, 13, or 15 MUST identify the dimension or the filter, and a metric (or the anchor) that does not reach its dataset. Diagnostics SHOULD identify the relevant query parts, metrics, datasets, and relationships, and suggest a remedy when one exists (such as a Layer 2 query).
+An error in row 13, 14, or 16 MUST identify the dimension or the filter, and a metric (or the anchor) that does not reach its dataset. Diagnostics SHOULD identify the relevant query parts, metrics, datasets, and relationships, and suggest a remedy when one exists (such as a Layer 2 query).
 
 ---
 
@@ -422,7 +428,7 @@ Extensions should preserve this version's behavior by default. Controls over pat
 - **Per-metric overrides:** metric-specific filters, exemptions from query filters, path selection, and join types. These support BI behavior such as measures that ignore a slicer and cases currently rejected by [`E_UNSUPPORTED_FILTER_PATH`](#8-errors).
 - **Explicit relationship selection:** a query-selected path or named relationship role for dimensions and filters, including sale date versus store closing date. Dataset aliases distinguish roles.
 - **One-to-many paths:** finer-grained dimensions (`movies.total_gross` by `actors.height`), bridge datasets, and existence filters (such as orders with a matching `line_items.sku`). `AGG()` handles the measure evaluation. Existing path choices remain the default.
-- **Multiple filters:** several filters, each on its own dataset. A SQL `WHERE` clause applies its conditions together to every row. Layer 3 could reason about each filter independently, for example by applying a filter only to the metrics that reach its dataset.
+- **Multiple filters:** several entries in `filters`, each on its own dataset. The query already takes a list, but this version rejects more than one entry ([`E_DEFERRED_MULTIPLE_FILTERS`](#8-errors)), so that a future version can define their meaning. A SQL `WHERE` clause applies its conditions together to every row. Layer 3 could reason about each filter independently, for example by applying a filter only to the metrics that reach its dataset.
 - **Cross-dataset expressions:** in dimensions, filters, or aggregate arguments, such as `SUM(order_lines.quantity * products.price)`.
 - **Sorting and limits:** sorting alone does not affect lowering, but limits can change which dimension tuples appear. A metric sort with a limit behaves like a predicate on metric values. Any limit also breaks S6: filtering out the highest-revenue region may bring another region into a Top-1 result. NULL order, ties, and string collation also need definition.
 - **Metric-value predicates (`HAVING`):** these can also break S6. Filtering may reduce a region's revenue from 300 to 100, causing it to satisfy `revenue < 200`.
@@ -434,7 +440,7 @@ Extensions should preserve this version's behavior by default. Controls over pat
 
 ### A.2 SQL table function
 
-A future interface could expose Layer 3 as a SQL table function accepting dimensions, metrics, and a filter. Its result would use the SQL result binding (Section 3.8.1), allowing surrounding SQL to filter, sort, or limit those rows.
+A future interface could expose Layer 3 as a SQL table function accepting dimensions, metrics, and filters. Its result would use the SQL result binding (Section 3.8.1), allowing surrounding SQL to filter, sort, or limit those rows.
 
 ---
 
@@ -505,11 +511,12 @@ EAST has no visits, so `visit_count` takes the empty-input value of `COUNT(*)`, 
 
 Using the data in Appendix B.1:
 
-- `{"metrics": ["orders.total_revenue"], "filter": "customers.region = 'EAST'"}` returns 350.
-- `{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"], "filter": "orders.amount > 100"}` returns EAST 200 and WEST 300. Adding `returns.total_returns` raises [`E_UNSUPPORTED_FILTER_PATH`](#8-errors), naming that metric.
-- `{"dimensions": ["customers.region"], "filter": "orders.amount > 100"}` raises [`E_UNSUPPORTED_FILTER_PATH`](#8-errors): the anchor `customers` cannot reach `orders`.
-- `{"dimensions": ["orders.order_id", "customers.region"], "filter": "orders.amount > 100"}` uses anchor `orders` and returns (`O2`, EAST) and (`O4`, WEST).
-- `{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"], "filter": "FALSE"}` returns no rows. Without the dimension, it returns one row whose value is NULL, the empty-input value of `SUM`.
+- `{"metrics": ["orders.total_revenue"], "filters": ["customers.region = 'EAST'"]}` returns 350.
+- `{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"], "filters": ["orders.amount > 100"]}` returns EAST 200 and WEST 300. Adding `returns.total_returns` raises [`E_UNSUPPORTED_FILTER_PATH`](#8-errors), naming that metric.
+- `{"dimensions": ["customers.region"], "filters": ["orders.amount > 100"]}` raises [`E_UNSUPPORTED_FILTER_PATH`](#8-errors): the anchor `customers` cannot reach `orders`.
+- `{"dimensions": ["orders.order_id", "customers.region"], "filters": ["orders.amount > 100"]}` uses anchor `orders` and returns (`O2`, EAST) and (`O4`, WEST).
+- `{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"], "filters": ["FALSE"]}` returns no rows. Without the dimension, it returns one row whose value is NULL, the empty-input value of `SUM`.
+- `{"metrics": ["orders.total_revenue"], "filters": ["orders.amount > 100", "customers.region = 'EAST'"]}` raises [`E_DEFERRED_MULTIPLE_FILTERS`](#8-errors). A Layer 2 query can express it (Section 7).
 
 ### B.6 Sales per employee across stores
 
