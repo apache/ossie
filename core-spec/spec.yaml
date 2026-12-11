@@ -44,6 +44,8 @@ datatypes:
   - "Time"                  # Time of day without a date or timezone
   - "DateTime"              # Date and time without a timezone or offset
   - "DateTimeTz"            # Instant identified using offset or timezone context
+  - "Geometry"              # Planar spatial value; see dimension.spatial
+  - "Geography"             # Spatial value on the ellipsoid; see dimension.spatial
   - "Opaque"                # Known type outside the portable vocabulary
 
 # Supported relationship cardinalities, stated from `from` to `to`
@@ -262,6 +264,23 @@ fields:
       # is_time: false explicitly to opt a temporal-typed column out of
       # time-dimension treatment.
       is_time: boolean
+
+      # Optional: Spatial-role metadata
+      # Its presence marks the field as a spatial dimension. Like is_time,
+      # this is a *role*, independent of the field's data type: datatype
+      # says how the value is stored, type says what it represents.
+      spatial:
+        # Required: point | line | polygon | spatial_index
+        type: string
+        # Optional, for point | line | polygon: EPSG code, e.g. 4326
+        srid: integer
+        # Optional, in place of srid when there is no EPSG code:
+        # "<authority>:<identifier>", e.g. OGC:CRS84
+        crs: string
+        # Required when type is spatial_index: the grid of the cells
+        index:
+          system: string       # Free-form; see extensions/spatial_indexes.md (H3, QUADBIN, S2, ...)
+          resolution: integer  # Optional: resolution or zoom level of the cells
 
     # Optional: Label for categorization (e.g., "filter")
     label: string

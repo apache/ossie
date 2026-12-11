@@ -335,7 +335,10 @@ def _fully_populated_document() -> dict:
                     {
                         "name": "amount",
                         "expression": dict(expression),
-                        "dimension": {"is_time": False},
+                        "dimension": {
+                            "is_time": False,
+                            "spatial": {"type": "polygon", "srid": 4326},
+                        },
                         "label": "l",
                         "display_name": "Amount",
                         "description": "d",
@@ -434,7 +437,15 @@ def test_the_sample_document_sets_every_declared_field() -> None:
     """
     missing = _missing_properties(OssieSemanticModel, _fully_populated_document(), "")
 
-    assert missing == [], "add these to _fully_populated_document()"
+    # A spatial field declares srid, crs or index, never two of them, so one sample
+    # field cannot set all three. The sample declares srid; the two alternatives are
+    # exercised in test_spatial.py.
+    alternatives = {
+        "datasets[0].fields[0].dimension.spatial.crs",
+        "datasets[0].fields[0].dimension.spatial.index",
+    }
+    assert [path for path in missing if path not in alternatives] == [], "add these to _fully_populated_document()"
+    assert alternatives <= set(missing), "an alternative is now in the sample; drop it from this list"
 
 
 def test_every_property_in_a_document_rejects_null() -> None:

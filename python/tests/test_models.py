@@ -43,6 +43,8 @@ from ossie import (
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
+    OssieSpatial,
+    OssieSpatialIndex,
     OssieTimeGranularity,
     OssieVendor,
 )
@@ -485,6 +487,8 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
         "DialectExpression": OssieDialectExpression,
         "Expression": OssieExpression,
         "Dimension": OssieDimension,
+        "SpatialIndex": OssieSpatialIndex,
+        "Spatial": OssieSpatial,
         "Field": OssieField,
         "FieldExtendedMetadata": OssieFieldExtendedMetadata,
         "Dataset": OssieDataset,
