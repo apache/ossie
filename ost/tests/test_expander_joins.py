@@ -189,6 +189,41 @@ def test_measure_join_keeps_distinct_grouping_keys(alias, having, expected, cata
     assert connection.execute(expand(query, catalog)).fetchall() == expected
 
 
+@pytest.mark.parametrize(
+    ("item", "key"),
+    [
+        ("e.deptno + 1", "(e.deptno) + 1"),
+        ("e.deptno + 1", "e.deptno + (1)"),
+        ("((e.deptno)) + (1)", "e.deptno + 1"),
+    ],
+)
+def test_measure_join_matches_parenthesized_operands(item, key, catalog, connection):
+    query = (
+        f"SELECT {item} AS k, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {key} HAVING e.deptno + (1) > 11 ORDER BY (e.deptno) + 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(21, 10875), (31, 9400)]
+
+
+def test_measure_join_preserves_group_key_precedence(catalog, connection):
+    query = (
+        "SELECT (e.deptno + 1) * 2 AS a, e.deptno + 1 * 2 AS b, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY (e.deptno + (1)) * 2, (e.deptno) + 1 * 2 ORDER BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(22, 12, 8750), (42, 22, 10875), (62, 32, 9400)]
+
+
+def test_measure_join_keeps_parenthesized_operands_in_local_subquery(catalog, connection):
+    query = (
+        "SELECT e.deptno + 1 AS k, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno + 1 HAVING EXISTS (SELECT 1 FROM scott.dept e WHERE (e.deptno) + 1 = 41) ORDER BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 8750), (21, 10875), (31, 9400)]
+
+
 def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     query = (
         "SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e "
