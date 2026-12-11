@@ -313,6 +313,70 @@ def test_other_date_parts_are_unchanged(expression: str) -> None:
     assert f"  {expression} AS x\n" in result
 
 
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        (
+            "DATEDIFF(week, hiredate, DATE '1981-02-23')",
+            "DATE_DIFF('WEEK', DATE_TRUNC('WEEK', hiredate), DATE_TRUNC('WEEK', CAST('1981-02-23' AS DATE)))",
+        ),
+        (
+            "DATEDIFF(WEEK, hiredate, DATE '1981-02-23')",
+            "DATE_DIFF('WEEK', DATE_TRUNC('WEEK', hiredate), DATE_TRUNC('WEEK', CAST('1981-02-23' AS DATE)))",
+        ),
+    ],
+)
+def test_datediff_week_counts_monday_boundaries(expression: str, expected: str) -> None:
+    # OSSIE_SQL_2026: DATEDIFF(week, ...) counts Monday week boundaries.
+    # DuckDB's DATE_DIFF('WEEK', ...) counts whole 7-day spans.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expected} AS x\n" in result
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        (
+            "DATEDIFF(month, DATE '2015-12-31', DATE '2016-01-01')",
+            "DATE_DIFF('MONTH', CAST('2015-12-31' AS DATE), CAST('2016-01-01' AS DATE))",
+        ),
+        (
+            "DATEDIFF(year, DATE '2015-12-31', DATE '2016-01-01')",
+            "DATE_DIFF('YEAR', CAST('2015-12-31' AS DATE), CAST('2016-01-01' AS DATE))",
+        ),
+        (
+            "DATEDIFF(quarter, DATE '2015-12-31', DATE '2016-01-01')",
+            "DATE_DIFF('QUARTER', CAST('2015-12-31' AS DATE), CAST('2016-01-01' AS DATE))",
+        ),
+    ],
+)
+def test_datediff_other_parts_are_unchanged(expression: str, expected: str) -> None:
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expected} AS x\n" in result
+    assert "DATE_TRUNC" not in result
+
+
+def test_datediff_week_in_a_metric_counts_monday_boundaries() -> None:
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: weeks_to_monday
+        expression:
+          sql: SUM(DATEDIFF(week, hiredate, DATE '1981-02-23'))
+""",
+    )
+    result = expand("SELECT AGG(weeks_to_monday) AS weeks_to_monday FROM m.staff", catalog)
+    assert "DATE_TRUNC('WEEK', hiredate)" in result
+    assert "DATE_TRUNC('WEEK', CAST('1981-02-23' AS DATE))" in result
+
+
 def test_dayofweek_in_a_metric_is_the_iso_day_number() -> None:
     catalog = Catalog()
     catalog.add_model(
