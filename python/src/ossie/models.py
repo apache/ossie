@@ -466,10 +466,16 @@ class OssieDataset(BaseModel):
     # columns than it appears to. The list of definitions is not, since two holding
     # the same key are redundant rather than wrong; validate.py warns about them,
     # reordered and recased ones included, which a schema keyword cannot reach.
-    primary_key: Annotated[list[str], AfterValidator(_distinct)] | None = Field(default=None, min_length=1)
-    unique_keys: list[Annotated[list[str], Field(min_length=1), AfterValidator(_distinct)]] | None = Field(
+    primary_key: Annotated[list[Annotated[str, Field(min_length=1)]], AfterValidator(_distinct)] | None = Field(
         default=None, min_length=1
     )
+    unique_keys: list[
+        Annotated[
+            list[Annotated[str, Field(min_length=1)]],
+            Field(min_length=1),
+            AfterValidator(_distinct),
+        ]
+    ] | None = Field(default=None, min_length=1)
     description: str | None = None
     ai_context: OssieAIContext | None = None
     fields: list[OssieField] | None = None
@@ -493,8 +499,8 @@ class OssieRelationship(BaseModel):
     name: str = Field(..., min_length=1)
     from_dataset: str = Field(..., alias="from", min_length=1)
     to: str = Field(..., min_length=1)
-    from_columns: list[str] = Field(..., min_length=1)
-    to_columns: list[str] = Field(..., min_length=1)
+    from_columns: list[Annotated[str, Field(min_length=1)]] = Field(..., min_length=1)
+    to_columns: list[Annotated[str, Field(min_length=1)]] = Field(..., min_length=1)
     # None when omitted, so a round trip does not add the key. None means MANY_TO_ONE.
     cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
