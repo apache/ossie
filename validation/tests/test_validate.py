@@ -3405,6 +3405,7 @@ def test_cli_accepts_schema_option_before_the_files(tmp_path, monkeypatch, capsy
     [
         (r'{"properties":{"name":{"type":"number"}},"propert\u0069es":{"name":{"type":"string"}}}', "duplicate key 'properties'"),
         ('{"properties":{"name":{"type":"number","type":"string"}}}', "duplicate key 'type'"),
+        ('{"examples":[{"unit":"USD","unit":"USD"}]}', "duplicate key 'unit'"),
         *[(f'{{"examples":[{token}]}}', f"{token} is not a JSON number") for token in ("NaN", "Infinity", "-Infinity")],
     ],
 )
@@ -3418,6 +3419,45 @@ def test_cli_rejects_invalid_json_in_custom_schema(tmp_path, monkeypatch, capsys
     assert code == 1
     assert f"Invalid JSON in schema {schema}: " in output
     assert message in output
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('{"properties":{},"properties":{}}', "duplicate key 'properties'"),
+        ('{"examples":[NaN]}', "NaN is not a JSON number"),
+    ],
+)
+def test_cli_rejects_invalid_env_schema_before_processing_files(tmp_path, monkeypatch, capsys, offline, text, message):
+    schema = tmp_path / "vendor.json"
+    schema.write_text(text)
+    monkeypatch.setenv("OSSIE_SCHEMA", str(schema))
+
+    code, output = _run_cli(monkeypatch, capsys, tmp_path / "first.json", tmp_path / "second.json")
+
+    assert code == 1
+    assert f"Invalid JSON in schema {schema}: " in output
+    assert message in output
+    assert "first.json" not in output
+    assert "second.json" not in output
+
+
+def test_cli_accepts_repeated_keys_in_separate_objects_and_quoted_constants(tmp_path, monkeypatch, capsys, offline):
+    schema = _write_document(
+        tmp_path,
+        "rules.json",
+        {"properties": {"name": {"type": "string"}, "description": {"type": "string", "enum": ["NaN", "Infinity"]}}},
+    )
+    model = _document([_CUSTOMERS], [])
+    good = _write_document(tmp_path, "good.json", {**model, "description": "NaN"})
+    bad = _write_document(tmp_path, "bad.json", {**model, "description": "other"})
+
+    code, output = _run_cli(monkeypatch, capsys, "--schema", schema, good, bad)
+
+    assert code == 1
+    assert "Validation PASSED: good.json" in output
+    assert "[Schema] description" in output
+    assert "1 of 2 file(s) passed" in output
 
 
 def test_cli_reads_the_schema_from_ossie_schema_env(tmp_path, monkeypatch, capsys, offline, core_schema):
