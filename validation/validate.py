@@ -2489,6 +2489,7 @@ def _boolean_test_token(test) -> str:
     return token
 
 
+@_quiet_sqlglot()
 def _expression_signature(tree, dialect: str) -> tuple:
     """Aggregate class, columns, arithmetic constants, and filter predicates.
 
@@ -2511,6 +2512,13 @@ def _expression_signature(tree, dialect: str) -> tuple:
     This is a heuristic for GitHub issue #279, not a proof that two expressions
     are equivalent: logical combinations like ``AND`` versus ``OR`` over the same
     comparisons are a known blind spot that is invisible here.
+
+    An operand that is not a column or a literal is written in sqlglot's
+    default dialect, whatever dialect it was parsed in, and sqlglot warns when
+    the default cannot write a construct. Those warnings are held back, as the
+    parsers' are: they are sqlglot's, not findings. Where the default drops
+    what it cannot write, as it does the format of ``TO_CHAR(d, 'YYYY')``, two
+    operands that differ only there compare equal, which is another blind spot.
     """
     aggregates = []
     aliases = _AGGREGATE_ALIASES.get(dialect, {})

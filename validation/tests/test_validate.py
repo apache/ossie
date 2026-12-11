@@ -6715,6 +6715,57 @@ def test_an_emptiness_check_leaves_no_parser_warning() -> None:
     assert [record.getMessage() for record in records] == []
 
 
+# Predicates that sqlglot's default dialect cannot write as they are. The drift
+# check writes an operand in that dialect to compare it, and sqlglot then warns:
+# about the format of TO_CHAR, and from 30.32.0 about a lambda in EXISTS.
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialect", "predicate"),
+    [
+        ("SNOWFLAKE", "TO_CHAR(d, 'YYYY') = '2024'"),
+        ("DATABRICKS", "EXISTS(tags, t -> STARTSWITH(t, 'x'))"),
+    ],
+)
+def test_the_drift_check_leaves_no_warning_from_the_default_dialect(core_schema, offline, dialect, predicate) -> None:
+    with _sqlglot_log() as control:
+        _VALIDATE.sqlglot.parse_one(predicate, read=dialect.lower()).sql()
+    if not control:
+        # Otherwise the assertion below would hold with nothing to hold back.
+        pytest.skip("this sqlglot writes the predicate in its default dialect without a warning")
+    dialects = [
+        (dialect, f"SUM(amt) FILTER (WHERE {predicate})"),
+        ("ANSI_SQL", "SUM(amt) FILTER (WHERE status = 'A')"),
+    ]
+
+    with _sqlglot_log() as records:
+        errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert any("[Drift]" in error for error in _warning_text(errors))
+    assert [record.getMessage() for record in records] == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_drift_check_holds_back_a_warning_from_writing_an_operand(core_schema, offline, monkeypatch) -> None:
+    # The same, whichever constructs the installed sqlglot warns about.
+    comparison_operand = _VALIDATE._comparison_operand
+
+    def warn_then_write(node):
+        logging.getLogger("sqlglot").warning("the default dialect has no such construct")
+        return comparison_operand(node)
+
+    monkeypatch.setattr(_VALIDATE, "_comparison_operand", warn_then_write)
+    dialects = [
+        ("ANSI_SQL", "SUM(amt) FILTER (WHERE status = 'A')"),
+        ("SNOWFLAKE", "SUM(amt) FILTER (WHERE status = 'B')"),
+    ]
+
+    with _sqlglot_log() as records:
+        errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert any("[Drift]" in error for error in _warning_text(errors))
+    assert [record.getMessage() for record in records] == []
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_the_sqlglot_logger_is_left_as_it_was_found() -> None:
     # Quieting the probes must not outlive them: whoever imports this module
