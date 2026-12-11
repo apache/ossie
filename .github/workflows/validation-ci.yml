@@ -31,6 +31,7 @@ on:
       - "examples/flights*.yaml"
       - "examples/sap_business_partner*.yaml"
       - "examples/people*.yaml"
+      - "examples/procurement_fulfillment*.yaml"
       - "examples/tpcds_semantic_model.yaml"
       - "examples/renamed_fields.yaml"
       - "examples/minimal.yaml"
@@ -125,3 +126,9 @@ jobs:
           uv run validation/validate.py examples/people.ontology.yaml --schema ontology/ontology.json
           uv run validation/validate.py examples/people.semantic_model.yaml
           uv run validation/validate.py examples/people.mapping.yaml --schema ontology/mapping.json
+
+      - name: Validate procurement fulfillment examples
+        run: |
+          uv run validation/validate.py examples/procurement_fulfillment.ontology.yaml --schema ontology/ontology.json
+          uv run validation/validate.py examples/procurement_fulfillment.semantic_model.yaml
+          uv run validation/validate.py examples/procurement_fulfillment.mapping.yaml --schema ontology/mapping.json
