@@ -451,43 +451,20 @@ def _classify_present(input_element, output_element, owners=None, aliases=None, 
     authored_tag = _authored_tag(in_dialects)
     authored_text = in_dialects.get(authored_tag, "")
 
-    # PORTABLE: an authored portable form came back unchanged under its tag, and no
-    # authored portable form came back changed. With a `sql` form, a kept sibling
-    # counts only when it still carries that text.
-    kept = sorted(
-        dialect for dialect, text in in_dialects.items() if dialect in PORTABLE_DIALECTS and out_dialects.get(dialect) == text
-    )
-    changed = [
-        dialect
-        for dialect in in_dialects  # the OSSIE_SQL_2026 form first, then authored order
-        if dialect in PORTABLE_DIALECTS and dialect in out_dialects and in_dialects[dialect] != out_dialects[dialect]
-    ]
-    if changed:
-        # The changed form is the rewrite to report, ahead of a copy that came back.
-        authored_tag = changed[0]
-        authored_text = in_dialects[authored_tag]
-        return _rewritten(input_element, authored_text, out_dialects[authored_tag], owners, authored_tag, aliases, metric_owners)
-    # A returned `sql` form is the portable one, so it is a change when its
-    # text differs from what was authored, even when the input had only an ANSI_SQL
-    # entry and that entry came back unchanged.
-    returned_primary = out_dialects.get("OSSIE_SQL_2026")
-    if (
-        returned_primary is not None
-        and "OSSIE_SQL_2026" not in in_dialects
-        and authored_tag in PORTABLE_DIALECTS
-        and returned_primary != authored_text
-    ):
-        return _rewritten(input_element, authored_text, returned_primary, owners, authored_tag, aliases, metric_owners)
-    if "OSSIE_SQL_2026" in in_dialects:
-        kept = [d for d in kept if in_dialects[d] == in_dialects["OSSIE_SQL_2026"]]
-    if kept:
-        preserved = "OSSIE_SQL_2026" in kept
+    # PORTABLE: the authored `sql` form (the one portable form) came back unchanged.
+    # A returned `sql` form that differs, whatever the input had, is REWRITTEN below
+    # through portable_out.
+    authored_sql = in_dialects.get("OSSIE_SQL_2026")
+    returned_sql = out_dialects.get("OSSIE_SQL_2026")
+    if authored_sql is not None and returned_sql is not None:
+        if returned_sql != authored_sql:
+            return _rewritten(input_element, authored_sql, returned_sql, owners, "OSSIE_SQL_2026", aliases, metric_owners)
         return Finding(
             input_element.kind,
             input_element.name,
             PORTABLE,
-            tag_preserved=preserved,
-            detail=f"returned as {'OSSIE_SQL_2026' if preserved else kept[0]}",
+            tag_preserved=True,
+            detail="returned as OSSIE_SQL_2026",
         )
 
     # RELABELED: the authored expression came back verbatim, under a different tag.

@@ -42,7 +42,7 @@
 # dataset.metric. M1's element is an intra-dataset field expression, so it
 # carries a single fixture.
 #
-# All fixtures validate.py-pass on top of #868 (0e5eb80) with sqlglot 30.35.0 and
+# All fixtures validate.py-pass on main with #868 (c00b42c) with sqlglot 30.38.0 and
 # 30.29.0.
 
 outcomes:
