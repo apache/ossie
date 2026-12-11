@@ -3717,7 +3717,9 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     built-in concept, every relationship a referent or link mapping names must
     be declared on the concept whose mapping names it, directly or through
     extends, with a role for nested referents to resolve on and at the link
-    level its arity calls for, an expression alone must map a value type or an
+    level its arity calls for, a link object's concept playing that
+    relationship's last role (or a subtype), a child relationship's tuple
+    extending its parent's, an expression alone mapping a value type or an
     entity with a simple identifier, its own or inherited through extends, and
     every dataset.field an expression names must be a field of that semantic
     model, comparing identifiers the way expression_language.md does: regular
@@ -3830,9 +3832,12 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
     concept mapping's concept, at the level that matches the relationship's
     arity. Its root maps that concept and a child maps the objects in the last
     position of its relationship's links, and an object mapping that names a
-    concept itself maps that concept instead, at the root as well (ontology.md,
-    Object mappings and Link mappings). A relationship written as Concept.name
-    names the concept being mapped or one it extends, as in the spec examples.
+    concept itself maps that concept instead, at the root as well, which must
+    be that last role or related to it through extends (a subtype or a
+    supertype). A child relationship's tuple must extend its parent's, comparing
+    each position the same way (ontology.md, Object mappings and Link mappings). A
+    relationship written as Concept.name names the concept being mapped or one
+    it extends, as in the spec examples.
     An expression without referent mappings maps a value type or an entity with
     a simple identifier (OntologyRelationships.allows_expression_only).
     """
@@ -3843,6 +3848,19 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
         last = roles[-1] if roles else None
         concept = last.get("concept") if isinstance(last, dict) else None
         return concept if isinstance(concept, str) else None
+
+    def role_concepts(relationship: dict) -> list[str] | None:
+        names = []
+        for role in as_list(relationship.get("roles")):
+            player = role.get("concept") if isinstance(role, dict) else None
+            if not isinstance(player, str):
+                return None
+            names.append(player)
+        return names
+
+    def related_through_extends(left: str, right: str) -> bool:
+        """Whether *left* and *right* are the same concept or one extends the other."""
+        return left in relationships.ancestors(right) or right in relationships.ancestors(left)
 
     def resolve(concept: str | None, name: object, path: str) -> dict | None:
         if concept is None or not isinstance(name, str):
@@ -3898,20 +3916,38 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
             concept = named
         check_identifier(node, concept, path)
 
-    def check_link_mapping(node: object, concept: str, path: str, level: int) -> None:
+    def check_link_mapping(node: object, concept: str, path: str, level: int, prefix: tuple[str, ...] = ()) -> None:
         if not isinstance(node, dict):
             return
         relationship = resolve(concept, node.get("relationship"), path)
+        next_prefix = prefix
         if relationship is not None:
             arity = len(as_list(relationship.get("roles"))) + 1
             if arity != level:
                 errors.append(
                     f"[Reference] {path}: relationship '{node['relationship']}' has arity {arity} but is named at level {level}"
                 )
-        object_concept = concept if level == 1 else role_concept(relationship)
-        check_object_mapping(node.get("object_mapping"), object_concept, f"{path} -> object_mapping")
+            else:
+                extras = role_concepts(relationship)
+                if extras is not None:
+                    this_tuple = (concept, *extras)
+                    if prefix and any(
+                        not related_through_extends(have, role)
+                        for have, role in zip(prefix, this_tuple[: len(prefix)], strict=True)
+                    ):
+                        errors.append(
+                            f"[Reference] {path}: relationship '{node['relationship']}' "
+                            f"does not extend the parent tuple ({', '.join(prefix)})"
+                        )
+                    next_prefix = this_tuple
+        expected_last = concept if level == 1 else role_concept(relationship)
+        object_mapping = node.get("object_mapping")
+        named = object_mapping.get("concept") if isinstance(object_mapping, dict) else None
+        if isinstance(named, str) and named in concepts and expected_last and not related_through_extends(named, expected_last):
+            errors.append(f"[Reference] {path} -> object_mapping: concept '{named}' does not play role '{expected_last}'")
+        check_object_mapping(object_mapping, expected_last, f"{path} -> object_mapping")
         for index, child in enumerate(as_list(node.get("children"))):
-            check_link_mapping(child, concept, f"{path} -> children -> {index}", level + 1)
+            check_link_mapping(child, concept, f"{path} -> children -> {index}", level + 1, next_prefix)
 
     for index, concept_mapping in enumerate(as_list(concept_mappings)):
         if not isinstance(concept_mapping, dict):
