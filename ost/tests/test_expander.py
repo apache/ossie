@@ -15,9 +15,21 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from pathlib import Path
+
+import duckdb
 import pytest
 
-from ossie_ost.expander import Catalog, expand
+from ossie_ost.expander import Catalog, expand, references
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def connection():
+    with duckdb.connect() as connection:
+        connection.execute((ROOT / "ost/src/ossie_ost/fixtures/scott.sql").read_text())
+        yield connection
 
 
 @pytest.mark.parametrize(
@@ -330,3 +342,38 @@ datasets:
     )
     result = expand("SELECT AGG(weekend_sal) AS weekend_sal FROM m.staff", catalog)
     assert "EXTRACT(ISODOW FROM hiredate) IN (6, 7)" in result
+
+
+@pytest.mark.parametrize(
+    "limit",
+    ["LIMIT 20%", "LIMIT +20%", "LIMIT (20)%", "LIMIT +(20)%", "LIMIT 20 PERCENT", "LIMIT +2 OFFSET +1"],
+)
+def test_limit_matches_physical_sql(limit, connection):
+    # DuckDB accepts PERCENT only after a number, and % after any expression.
+    query = f"SELECT ename FROM m.staff ORDER BY ename {limit}"
+    expected = connection.execute(query.replace("m.staff", "scott.emp")).fetchall()
+
+    assert connection.execute(expand(query, staff_catalog())).fetchall() == expected
+
+
+@pytest.mark.parametrize("limit", ["LIMIT +20 PERCENT", "LIMIT (20) PERCENT"])
+def test_limit_percent_after_an_expression_is_rejected(limit, connection):
+    sql = expand(f"SELECT ename FROM m.staff ORDER BY ename {limit}", staff_catalog())
+
+    with pytest.raises(duckdb.ParserException):
+        connection.execute(sql)
+
+
+def test_pivot_with_several_aggregations_and_unary_plus_matches_physical_sql(connection):
+    query = (
+        "SELECT * FROM (SELECT deptno, job, sal FROM m.staff) PIVOT (SUM(sal + +1), COUNT(*) FOR deptno IN (10, 20)) ORDER BY job"
+    )
+    expected = connection.execute(query.replace("m.staff", "scott.emp")).fetchall()
+
+    assert connection.execute(expand(query, staff_catalog())).fetchall() == expected
+
+
+def test_pivot_with_several_aggregations_and_unary_plus_without_a_model_is_left_to_duckdb():
+    query = "SELECT * FROM (SELECT 1 AS y, 1 AS z) t PIVOT (SUM(y + +1), COUNT(*) FOR z IN (1, 2))"
+
+    assert not references(query, staff_catalog())
