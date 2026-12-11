@@ -972,6 +972,248 @@ SELECT
 FROM scott.emp AS staff
 |_} : string
 
+# A dataset whose field's expression is not its name becomes a derived
+# table that projects each field as "expression AS name"
+# (apache/ossie#814). A query that does not read the field reads the
+# derived table too. A metric reads the field by its name, and the source
+# column as source.column, which the derived table projects under a name
+# that no field can have.
+modelInline("fx", {_|
+version: 0.3.0.dev0
+name: fx
+datasets:
+  - name: dept
+    source: scott.dept
+    primary_key: [deptno]
+    fields:
+      - name: deptno
+        expression: {sql: deptno}
+      - name: dname
+        expression: {sql: dname}
+      - name: loc
+        expression: {sql: LOWER(loc)}
+    metrics:
+      - name: dept_count
+        expression: {sql: COUNT(*)}
+      - name: max_loc
+        expression: {sql: MAX(loc)}
+      - name: max_source_loc
+        expression: {sql: MAX(source.loc)}
+|_});
+executeExpand(select agg(dept_count) as dept_count from fx.dept);
+> {_|
+SELECT
+  COUNT(*) AS dept_count
+FROM (
+  SELECT
+    deptno,
+    dname,
+    LOWER(loc) AS loc,
+    loc AS "$source.loc"
+  FROM scott.dept
+) AS dept
+|_} : string
++------------+
+| dept_count |
++------------+
+|          4 |
++------------+
+executeExpand(select loc, agg(dept_count) as dept_count from fx.dept group by loc);
+> {_|
+SELECT
+  loc,
+  COUNT(*) AS dept_count
+FROM (
+  SELECT
+    deptno,
+    dname,
+    LOWER(loc) AS loc,
+    loc AS "$source.loc"
+  FROM scott.dept
+) AS dept
+GROUP BY
+  loc
+|_} : string
++----------+------------+
+| loc      | dept_count |
++----------+------------+
+| chicago  |          1 |
+| boston   |          1 |
+| new york |          1 |
+| dallas   |          1 |
++----------+------------+
+executeExpand(select agg(max_loc) as max_loc, agg(max_source_loc) as max_source_loc from fx.dept);
+> {_|
+SELECT
+  MAX(loc) AS max_loc,
+  MAX("$source.loc") AS max_source_loc
+FROM (
+  SELECT
+    deptno,
+    dname,
+    LOWER(loc) AS loc,
+    loc AS "$source.loc"
+  FROM scott.dept
+) AS dept
+|_} : string
++----------+----------------+
+| max_loc  | max_source_loc |
++----------+----------------+
+| new york | NEW YORK       |
++----------+----------------+
+# The derived table keeps the query's alias.
+expand(select d.loc from fx.dept as d);
+> {_|
+SELECT
+  d.loc
+FROM (
+  SELECT
+    deptno,
+    dname,
+    LOWER(loc) AS loc,
+    loc AS "$source.loc"
+  FROM scott.dept
+) AS d
+|_} : string
+# A measure over a source column passes through a subquery.
+executeExpand(select agg(s) as s from (select deptno, max_source_loc as s from fx.dept));
+> {_|
+SELECT
+  MAX("$source.loc") AS s
+FROM (
+  SELECT
+    deptno,
+    "$source.loc"
+  FROM (
+    SELECT
+      deptno,
+      dname,
+      LOWER(loc) AS loc,
+      loc AS "$source.loc"
+    FROM scott.dept
+  ) AS dept
+)
+|_} : string
++----------+
+| s        |
++----------+
+| NEW YORK |
++----------+
+# The "$source.column" columns stay out of what * returns: the
+# relation's columns are its fields and metrics.
+select * from fx.dept where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+select d.* from fx.dept as d where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+select * from (select * from fx.dept) where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+with c as (select * from fx.dept) select * from c where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
++--------+------------+----------+
+select * from fx.dept where deptno = 10 union all select * from fx.dept where deptno = 20;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | new york |
+|     20 | RESEARCH   | dallas   |
++--------+------------+----------+
+expand(select * from fx.dept);
+> {_|
+SELECT
+  *
+  EXCLUDE ("$source.loc")
+FROM (
+  SELECT
+    deptno,
+    dname,
+    LOWER(loc) AS loc,
+    loc AS "$source.loc"
+  FROM scott.dept
+) AS dept
+|_} : string
+# A measure over a source column still passes through *.
+select agg(max_source_loc) as m from (select * from fx.dept);
++----------+
+| m        |
++----------+
+| NEW YORK |
++----------+
+with c as (select * from fx.dept) select agg(max_source_loc) as m from c;
++----------+
+| m        |
++----------+
+| NEW YORK |
++----------+
+# The same holds when every field is its name, but a metric reads
+# source.column.
+modelInline("fy", {_|
+version: 0.3.0.dev0
+name: fy
+datasets:
+  - name: dept
+    source: scott.dept
+    primary_key: [deptno]
+    fields:
+      - name: deptno
+        expression: {sql: deptno}
+      - name: dname
+        expression: {sql: dname}
+      - name: loc
+        expression: {sql: loc}
+    metrics:
+      - name: max_source_loc
+        expression: {sql: MAX(source.loc)}
+|_});
+select * from fy.dept where deptno = 10;
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | NEW YORK |
++--------+------------+----------+
+select agg(max_source_loc) as m from (select * from fy.dept);
++----------+
+| m        |
++----------+
+| NEW YORK |
++----------+
+# Parentheses around a query, and a subquery in IN, do not pass
+# columns to another SELECT, so their * excludes "$source.column" too.
+(select * from fy.dept where deptno = 10) union all (select * from fy.dept where deptno = 20);
++--------+------------+----------+
+| deptno | dname      | loc      |
++--------+------------+----------+
+|     10 | ACCOUNTING | NEW YORK |
+|     20 | RESEARCH   | DALLAS   |
++--------+------------+----------+
+select ename from scott.emp where deptno in (select * exclude (dname, loc) from fy.dept where deptno = 10) order by ename limit 1;
++-------+
+| ename |
++-------+
+| CLARK |
++-------+
+# A dataset whose fields are all their names still reads its source directly.
+expand(select agg(sum_sal) from m.staff);
+> {_|
+SELECT
+  SUM(sal)
+FROM scott.emp AS staff
+|_} : string
+
 # If the expansion fails, the output is the error.
 executeExpand(select agg(nope) from m.staff);
 > error: unknown measure nope
