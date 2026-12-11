@@ -1,0 +1,79 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: DATEDIFF(week, ...) counts Monday week boundaries
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, DATEDIFF(part, start, end) counts the boundaries of
+# part crossed. Week boundaries are those of DATE_TRUNC('week', ...), so a
+# week starts on Monday. DuckDB's DATE_DIFF('WEEK', ...) counts whole
+# 7-day spans, so Sunday to the next Monday is 0. The expansion truncates
+# both arguments to DATE_TRUNC('WEEK', ...) first.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/datediff_week.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Date Difference"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Sunday to the next Monday crosses one Monday week boundary.
+# Question: How many weeks from WARD's hire date, a Sunday, to Monday
+#   1981-02-23, and how many to that same Sunday?
+# DATE_TRUNC('week', 1981-02-22) is Monday 1981-02-16; the next Monday is
+# 1981-02-23. DuckDB's untruncated DATE_DIFF('WEEK', ...) is 0 for the
+# one-day span and would fail this case.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         DATEDIFF(week, hiredate, DATE '1981-02-22') AS same_day,
+         DATEDIFF(week, hiredate, DATE '1981-02-23') AS next_monday
+  FROM scott_model.emp
+  WHERE ename = 'WARD');
+> {_|
+SELECT
+  ename,
+  hiredate,
+  DATE_DIFF('WEEK', DATE_TRUNC('WEEK', hiredate), DATE_TRUNC('WEEK', CAST('1981-02-22' AS DATE))) AS same_day,
+  DATE_DIFF('WEEK', DATE_TRUNC('WEEK', hiredate), DATE_TRUNC('WEEK', CAST('1981-02-23' AS DATE))) AS next_monday
+FROM scott.emp
+WHERE
+  ename = 'WARD'
+|_} : string
++-------+------------+----------+-------------+
+| ename | hiredate   | same_day | next_monday |
++-------+------------+----------+-------------+
+| WARD  | 1981-02-22 |        0 |           1 |
++-------+------------+----------+-------------+
+
+# End datediff_week.ost
