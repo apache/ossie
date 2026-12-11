@@ -629,8 +629,7 @@ def _expand_join(
             raise ValueError(f"dataset {dataset.name} has no primary key")
         calls.append((node, alias, dataset, expression))
 
-    # The grouping keys, and their names in "joined". A key that is an
-    # item of the SELECT list takes the item's name.
+    # The grouping keys, and their names in "joined".
     group = select.args.get("group")
     keys: list[exp.Expression] = []
     if group is not None:
@@ -653,7 +652,12 @@ def _expand_join(
     names: list[str] = []
     taken: set[str] = set()
     for i, key in enumerate(keys):
-        item = next((x for x in select.expressions if x.unalias() == key), None)
+        # Keep bare column names visible on the spine so the database can
+        # bind unqualified references in subqueries even under a SELECT alias.
+        if isinstance(key, exp.Column) and not key.table:
+            item = key
+        else:
+            item = next((x for x in select.expressions if x.unalias() == key), None)
         name = item.alias_or_name if item is not None else ""
         if not name or name.lower() in taken:
             name = find_new_name(taken, f"g{i + 1}")
@@ -713,11 +717,24 @@ def _expand_join(
 
     # Replace each grouping key, outside AGG(), with the key's column in
     # "spine", and each AGG(m) with its subquery.
+    scope = build_scope(select)
+    assert scope is not None
+    scopes = {id(child.expression): child for child in scope.traverse()}
+
+    def may_bind_locally(column: exp.Column) -> bool:
+        child = scopes.get(id(column.find_ancestor(exp.Select)))
+        while child is not None and child is not scope:
+            # A physical table or SELECT * may expose columns unknown to the expander.
+            if (not column.table and child.references) or _binds_column(child, column):
+                return True
+            child = child.parent
+        return False
+
     def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
         for key, name in zip(keys, names, strict=True):
-            if node == key:
+            if node == key and not any(may_bind_locally(column) for column in node.find_all(exp.Column)):
                 return exp.column(name, "g")
         return node
 
