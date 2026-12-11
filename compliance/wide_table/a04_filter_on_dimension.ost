@@ -48,7 +48,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 executeLower("retail_model", {
   "dimensions": ["customers.region"],
   "metrics": ["orders.total_revenue", "returns.total_returns"],
-  "filter": "customers.region <> 'EAST'"
+  "filters": ["customers.region <> 'EAST'"]
 });
 > {_|
 WITH b_orders AS (

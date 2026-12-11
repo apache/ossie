@@ -50,7 +50,7 @@ modelFile("stores_model", "stores/stores_model.ossie.yaml");
 skip("https://github.com/apache/ossie/issues/814");
 executeLower("stores_model", {
   "metrics": ["store_sales.total_sales"],
-  "filter": "date_dim.year = 2024"
+  "filters": ["date_dim.year = 2024"]
 });
 > {_|
 SELECT
