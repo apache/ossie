@@ -89,6 +89,12 @@ class Sql(DuckDB):
     class Parser(DuckDB.Parser):
         """Preserve unary plus on integers and explicit NULL ordering."""
 
+        # Keep EXTRACT(DAYOFWEEK ...) as an Extract for the ISO rewrite below.
+        # SQLGlot 30.36 added a DuckDB-specific parser for this date part.
+        EXTRACT_FUNCTIONS = {
+            part: build for part, build in getattr(DuckDB.Parser, "EXTRACT_FUNCTIONS", {}).items() if part != "DAYOFWEEK"
+        }
+
         UNARY_PARSERS = {
             **DuckDB.Parser.UNARY_PARSERS,
             sqlglot.tokens.TokenType.PLUS: lambda self: self._parse_unary_plus(),
