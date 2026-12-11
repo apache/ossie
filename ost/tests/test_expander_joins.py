@@ -171,6 +171,24 @@ def test_join_using_unevaluated_measures_stays_unsupported(query, catalog):
         expand(query, catalog)
 
 
+@pytest.mark.parametrize(
+    ("alias", "having", "expected"),
+    [
+        ("g2", "", [(10, 1300), (10, 2450), (10, 5000)]),
+        ("G2", " HAVING AGG(e.sum_sal) < 6000", [(10, 1300), (10, 2450), (10, 5000)]),
+        ("g2", " HAVING AGG(e.sum_sal) > 6000", []),
+    ],
+)
+def test_measure_join_keeps_distinct_grouping_keys(alias, having, expected, catalog, connection):
+    query = (
+        f"SELECT e.deptno AS {alias}, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"WHERE e.deptno = 10 GROUP BY e.deptno, e.job{having} ORDER BY total"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
 def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     query = (
         "SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e "
@@ -423,6 +441,47 @@ def test_measure_join_rejects_out_of_range_group_by_positions(position, catalog)
 
     with pytest.raises(ValueError, match="GROUP BY position"):
         expand(query, catalog)
+
+
+def test_measure_join_matches_integer_unary_plus_in_both_grouping_expressions(catalog, connection):
+    query = (
+        "SELECT e.deptno + +1 AS k, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno + +1 ORDER BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 8750), (21, 10875), (31, 9400)]
+
+
+@pytest.mark.parametrize(("item", "key"), [("1", "+1"), ("+1", "1")])
+def test_measure_join_keeps_integer_unary_plus_distinct_in_grouping_expressions(item, key, catalog, connection):
+    query = (
+        f"SELECT e.deptno + {item}, AGG(e.sum_sal) "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY e.deptno + {key}"
+    )
+    sql = expand(query, catalog)
+    with pytest.raises(duckdb.BinderException):
+        connection.execute(sql)
+
+
+@pytest.mark.parametrize("key", ["+1", "+(1)", "+-1", "+(-1)"])
+def test_measure_join_treats_unary_plus_as_a_grouping_expression(key, catalog, connection):
+    query = f"SELECT AGG(e.sum_sal) AS total FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY {key}"
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(29025,)]
+
+
+@pytest.mark.parametrize("key", ["+1", "+(1)"])
+def test_measure_join_rejects_ungrouped_columns_with_unary_plus(key, catalog, connection):
+    query = (
+        "SELECT e.deptno, AGG(e.sum_sal) AS total FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {key}"
+    )
+
+    sql = expand(query, catalog)
+    with pytest.raises(duckdb.BinderException):
+        connection.execute(sql)
 
 
 @pytest.mark.parametrize(

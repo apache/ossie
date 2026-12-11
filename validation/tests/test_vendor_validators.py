@@ -122,6 +122,16 @@ def core_schema() -> dict:
     return json.loads(schema_path.read_text())
 
 
+def test_json_vendor_receives_a_number_and_a_quoted_string(tmp_path, core_schema):
+    model = _model()
+    model["nonportable_extensions"] = [_ext("DEMO", {"threshold": 1e-7, "label": "1e-7"})]
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(model))
+    received = []
+    assert _VALIDATE.validate_file(path, core_schema, {"DEMO": lambda data, site: received.append(data)})
+    assert received == [{"threshold": 1e-7, "label": "1e-7"}]
+
+
 def _register(monkeypatch: pytest.MonkeyPatch, **validators: object) -> None:
     """Make one entry point per vendor visible under the vendor validator group."""
     points = []

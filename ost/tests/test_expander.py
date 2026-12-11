@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import duckdb
 import pytest
 
 from ossie_ost.expander import Catalog, expand
@@ -330,3 +331,18 @@ datasets:
     )
     result = expand("SELECT AGG(weekend_sal) AS weekend_sal FROM m.staff", catalog)
     assert "EXTRACT(ISODOW FROM hiredate) IN (6, 7)" in result
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute("CREATE TABLE scott.emp(hiredate DATE, sal INTEGER)")
+        db.execute("INSERT INTO scott.emp VALUES ('2026-12-05', 40), ('2026-12-06', 100), ('2026-12-07', 1)")
+        assert db.execute(result).fetchone() == (140,)
+
+
+def test_extract_dayofweek_preserves_other_duckdb_weekday_spellings() -> None:
+    day = "DATE '2026-12-06'"
+    result = expand(
+        f"SELECT EXTRACT(DAYOFWEEK FROM {day}), DATE_PART('dayofweek', {day}), EXTRACT(DOW FROM {day}), DAYOFWEEK({day})",
+        Catalog(),
+    )
+    with duckdb.connect() as db:
+        assert db.execute(result).fetchone() == (7, 7, 0, 0)

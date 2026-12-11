@@ -522,3 +522,19 @@ def test_annotations_must_be_json(annotations: str, message: str) -> None:
 
     with pytest.raises(ValueError, match=message):
         OssieOntologyModel.from_ossie_yaml(text)
+
+
+def test_embedded_relationship_requires_the_document_key(ontology_data: dict) -> None:
+    model = ontology_data["ontology_mappings"][0]["semantic_model"]
+    model["relationships"] = [
+        {
+            "name": "related",
+            "from_dataset": "events",
+            "to": "events",
+            "from_columns": ["occurred_at"],
+            "to_columns": ["occurred_at"],
+        }
+    ]
+    with pytest.raises(ValidationError, match="from_dataset") as exc:
+        OssieOntologyModel.from_ossie_json(json.dumps(ontology_data))
+    assert exc.value.errors()[0]["loc"] == ("ontology_mappings", 0, "semantic_model", "relationships", 0)

@@ -52,6 +52,36 @@ def core_schema() -> dict:
     return json.loads(schema_path.read_text())
 
 
+@pytest.mark.parametrize("number", ["1e3", "1E+3", "1.0e3"])
+def test_json_numeric_name_fails_the_string_check(tmp_path, core_schema, capsys, number):
+    path = tmp_path / "model.json"
+    model = {"version": "0.3.0.dev0", "name": number, "datasets": [{"name": "orders", "source": "orders"}]}
+    text = json.dumps(model)
+    path.write_text(text)
+    assert _VALIDATE.validate_file(path, core_schema)
+
+    path.write_text(text.replace(json.dumps(number), number))
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert "is not of type 'string'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("content", ['{"name":"a","name":"b"}', '{"name":NaN}', '{"name":"a",}'])
+def test_invalid_json_reports_the_file_without_falling_back_to_yaml(tmp_path, core_schema, capsys, content):
+    path = tmp_path / "model.json"
+    path.write_text(content)
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert f"Invalid JSON: {path}" in capsys.readouterr().out
+
+
+def test_referenced_json_keeps_exponent_numbers(tmp_path):
+    path = tmp_path / "model.json"
+    path.write_text('{"name":"sales","threshold":1e-7}')
+    reference = {"name": "sales", "iri": path.name}
+    document, errors = _VALIDATE.resolve_document_reference(reference, tmp_path, "semantic_model_ref")
+    assert not errors
+    assert document["threshold"] == 1e-7
+
+
 @pytest.mark.parametrize(
     ("content", "error_path"),
     [
@@ -725,6 +755,26 @@ def test_extension_data_rejects_dates_and_non_finite_floats(core_schema: dict, l
         f"{prefix} -> nested -> when: timestamp is not a JSON value",
         f"{prefix} -> missing: non-finite float is not a JSON value",
     ]
+
+
+def test_extension_data_walk_stops_at_a_recursive_yaml_alias() -> None:
+    # A YAML anchor can make a container hold itself through a key the schema
+    # does not allow. validate_extension_data runs even when the schema fails,
+    # so it must stop at an object it is already reading instead of recursing.
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets: &datasets
+  - name: orders
+    source: db.s.orders
+    datasets: *datasets
+""",
+        "model.yaml",
+    )
+
+    assert document["datasets"][0]["datasets"] is document["datasets"]
+    assert _VALIDATE.validate_extension_data(document) == []
 
 
 def test_yaml_date_under_data_fails_before_it_can_be_dumped(core_schema: dict) -> None:
@@ -2088,6 +2138,23 @@ def test_deeply_nested_sql_reports_a_diagnostic_instead_of_crashing() -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_recursion_error_reads_the_same_raised_bare_or_as_a_parse_error(monkeypatch: pytest.MonkeyPatch, wrapped: bool) -> None:
+    # Older sqlglot lets RecursionError escape the parser; newer sqlglot raises
+    # a ParseError from it. Either way the validator reports one message.
+    def parse_one(*args: object, **kwargs: object) -> object:
+        if wrapped:
+            raise _VALIDATE.ParseError("Maximum recursion depth exceeded while parsing") from RecursionError()
+        raise RecursionError()
+
+    monkeypatch.setattr(_VALIDATE.sqlglot, "parse_one", parse_one)
+
+    result = _VALIDATE.validate_sql_expression("((1))", "ANSI_SQL", "ctx")
+
+    assert result == "[SQL] ctx: expression is too deeply nested to parse"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_non_string_expression_surfaces_instead_of_being_reported_valid() -> None:
     # Only RecursionError is caught, so a genuine bug -- a non-string expression
     # reaching the parser -- raises loudly rather than being masked as valid SQL
@@ -3365,8 +3432,9 @@ def test_cli_reads_the_schema_from_ossie_schema_env(tmp_path, monkeypatch, capsy
     assert "Validation PASSED: model.json" in output
 
 
-def test_cli_schema_option_wins_over_the_env(tmp_path, monkeypatch, capsys, offline):
-    monkeypatch.setenv("OSSIE_SCHEMA", str(tmp_path / "nowhere.json"))
+@pytest.mark.parametrize("env", ["nowhere.json", ""])
+def test_cli_schema_option_wins_over_the_env(tmp_path, monkeypatch, capsys, offline, env):
+    monkeypatch.setenv("OSSIE_SCHEMA", str(tmp_path / env) if env else "")
     schema = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
     only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
 
@@ -3386,12 +3454,69 @@ def test_cli_missing_default_schema_names_both_overrides(tmp_path, monkeypatch, 
     assert "--schema" in output and "OSSIE_SCHEMA" in output
 
 
+def test_cli_rejects_an_empty_ossie_schema_env(tmp_path, monkeypatch, capsys, offline):
+    monkeypatch.setenv("OSSIE_SCHEMA", "")
+    only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, only)
+
+    assert code == 1
+    assert output.strip() == (
+        "Error: OSSIE_SCHEMA is set but empty. Unset it to use the default schema, or set it to a schema file."
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--schema", "--report", "model.json"],
+        ["model.json", "--schema", "--vendor", "ACME"],
+        ["model.json", "--schema", "--"],
+        ["--schema", "-schema.json", "model.json"],
+    ],
+)
+def test_cli_rejects_a_flag_as_the_schema(monkeypatch, capsys, argv):
+    code, output = _run_cli(monkeypatch, capsys, *argv)
+
+    assert code == 1
+    assert output.strip() == _VALIDATE.USAGE
+
+
+def test_cli_reads_a_schema_named_with_a_dash_through_a_relative_path(tmp_path, monkeypatch, capsys, offline, core_schema):
+    (tmp_path / "-schema.json").write_text(json.dumps(core_schema))
+    only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+    monkeypatch.chdir(tmp_path)
+
+    code, output = _run_cli(monkeypatch, capsys, "--schema", "./-schema.json", only)
+
+    assert code == 0
+    assert "Validation PASSED: model.json" in output
+
+
 @pytest.mark.parametrize("argv", [["--schema"], ["--verbose", "x.yaml"], ["--schema", "s.json"], ["--"]])
 def test_cli_rejects_malformed_arguments(monkeypatch, capsys, argv):
     code, output = _run_cli(monkeypatch, capsys, *argv)
 
     assert code == 1
     assert output.startswith("Usage:")
+
+
+@pytest.mark.parametrize("schema_first", [True, False])
+@pytest.mark.parametrize("env_schema", [False, True])
+def test_cli_rejects_empty_schema(tmp_path, monkeypatch, capsys, offline, schema_first, env_schema):
+    only = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+    if env_schema:
+        schema = tmp_path / "schema.json"
+        schema.write_text("false")
+        monkeypatch.setenv("OSSIE_SCHEMA", str(schema))
+    else:
+        monkeypatch.delenv("OSSIE_SCHEMA", raising=False)
+    args = ["--schema", "", only] if schema_first else [only, "--schema", ""]
+
+    code, output = _run_cli(monkeypatch, capsys, *args)
+
+    assert code == 1
+    assert output.strip() == _VALIDATE.USAGE
 
 
 def test_cli_help_exits_zero(monkeypatch, capsys):
@@ -3406,6 +3531,12 @@ def test_cli_version_exits_zero(monkeypatch, capsys):
 
     assert code == 0
     assert output.strip() == f"Ossie Semantic Model Validator {_VALIDATE.VERSION}"
+
+
+def test_version_matches_the_core_schema_const(core_schema):
+    # Read from the schema rather than restated, so bumping the spec version there
+    # fails here instead of leaving --version on the old one.
+    assert core_schema["properties"]["version"]["const"] == _VALIDATE.VERSION
 
 
 def test_validate_document_stops_at_schema_errors(core_schema, offline):
@@ -4551,6 +4682,61 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(amount) FILTER (WHERE region <> 'EU')",
             ["ANSI_SQL=[\"NULLSAFENEQ(region,'EU')\"]", "SNOWFLAKE=[\"NEQ(region,'EU')\"]"],
         ),
+        # Nor under a NOT above a connective, where the row with a NULL region
+        # is kept by one side only ...
+        (
+            "SUM(amount) FILTER (WHERE NOT (region IS NOT DISTINCT FROM 'EU' OR is_active))",
+            "SUM(amount) FILTER (WHERE NOT (region = 'EU' OR is_active))",
+            ["ANSI_SQL=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"EQ(region,'EU')\"]"],
+        ),
+        (
+            "SUM(CASE WHEN NOT (region IS NOT DISTINCT FROM 'EU' AND is_active) THEN amount END)",
+            "SUM(CASE WHEN NOT (region = 'EU' AND is_active) THEN amount END)",
+            ["ANSI_SQL=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"EQ(region,'EU')\"]"],
+        ),
+        # ... nor as a value, where one side is FALSE and the other NULL: in a
+        # call, as a result of a CASE, IF or DECODE, or as the whole expression.
+        (
+            "COUNT(region IS NOT DISTINCT FROM 'EU')",
+            "COUNT(region = 'EU')",
+            ["ANSI_SQL=[\"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=[\"EQ(region,'EU')\"]"],
+        ),
+        (
+            "SUM(amount) FILTER (WHERE COALESCE(region IS NOT DISTINCT FROM 'EU', TRUE))",
+            "SUM(amount) FILTER (WHERE COALESCE(region = 'EU', TRUE))",
+            ["ANSI_SQL=[\"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=[\"EQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(CASE WHEN is_active THEN region IS NOT DISTINCT FROM 'EU' END)",
+            "MAX(CASE WHEN is_active THEN region = 'EU' END)",
+            ["ANSI_SQL=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"EQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(CASE WHEN is_active THEN TRUE ELSE region = 'EU' END)",
+            "MAX(IFF(is_active, TRUE, EQUAL_NULL(region, 'EU')))",
+            ["ANSI_SQL=['EQ(is_active,1)', \"EQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(CASE WHEN is_active THEN region = 'EU' END)",
+            "MAX(DECODE(TRUE, is_active, EQUAL_NULL(region, 'EU')))",
+            ["ANSI_SQL=['EQ(is_active,1)', \"EQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(region) IS NOT DISTINCT FROM 'EU'",
+            "MAX(region) = 'EU'",
+            ["ANSI_SQL=[\"NULLSAFEEQ(max(region),'EU')\"]", "SNOWFLAKE=[\"EQ(max(region),'EU')\"]"],
+        ),
+        # The value a simple CASE or a DECODE compares to its operand is one too.
+        (
+            "SUM(CASE is_active WHEN region IS NOT DISTINCT FROM 'EU' THEN amount END)",
+            "SUM(CASE is_active WHEN region = 'EU' THEN amount END)",
+            ["\"NULLSAFEEQ(region,'EU')\"], SNOWFLAKE=", "\"EQ(region,'EU')\"])"],
+        ),
+        (
+            "SUM(CASE is_active WHEN region = 'EU' THEN amount END)",
+            "SUM(DECODE(is_active, EQUAL_NULL(region, 'EU'), amount))",
+            ["\"EQ(region,'EU')\"], SNOWFLAKE=", "\"NULLSAFEEQ(region,'EU')\"])"],
+        ),
         # Unquoting a column in a call keeps its qualifier.
         (
             "SUM(amount) FILTER (WHERE STARTSWITH(orders.status, 'A'))",
@@ -4717,11 +4903,25 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("POSTGRES", "SUM(amt) FILTER (WHERE region = 'EU')"),
         ],
         [
+            # So it does under AND and OR, which leave a filter's condition a
+            # condition, and as a search value of DECODE(TRUE, ...).
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE (region IS NOT DISTINCT FROM 'EU' AND is_active) OR status = 'A')"),
+            ("DATABRICKS", "SUM(CASE WHEN (is_active AND region <=> 'EU') OR status = 'A' THEN amt END)"),
+            ("SNOWFLAKE", "SUM(DECODE(TRUE, (EQUAL_NULL(region, 'EU') AND is_active) OR status = 'A', amt))"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE (region = 'EU' AND is_active) OR status = 'A')"),
+        ],
+        [
             # Against NULL it is IS NULL ...
             ("ANSI_SQL", "SUM(CASE WHEN region IS NULL THEN amt END)"),
             ("DATABRICKS", "SUM(CASE WHEN region <=> NULL THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, NULL) THEN amt END)"),
             ("REDSHIFT", "SUM(DECODE(region, CAST(NULL AS VARCHAR), amt))"),
+        ],
+        [
+            # ... as a value too ...
+            ("ANSI_SQL", "MAX(region) IS NOT DISTINCT FROM NULL"),
+            ("DATABRICKS", "MAX(region) <=> NULL"),
+            ("SNOWFLAKE", "MAX(region) IS NULL"),
         ],
         [
             # ... and IS NOT NULL when negated, however it is spelled.
@@ -6601,6 +6801,57 @@ def test_an_emptiness_check_leaves_no_parser_warning() -> None:
         empty = _VALIDATE.expression_is_empty("drop * 2")
 
     assert empty is False
+    assert [record.getMessage() for record in records] == []
+
+
+# Predicates that sqlglot's default dialect cannot write as they are. The drift
+# check writes an operand in that dialect to compare it, and sqlglot then warns:
+# about the format of TO_CHAR, and from 30.32.0 about a lambda in EXISTS.
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialect", "predicate"),
+    [
+        ("SNOWFLAKE", "TO_CHAR(d, 'YYYY') = '2024'"),
+        ("DATABRICKS", "EXISTS(tags, t -> STARTSWITH(t, 'x'))"),
+    ],
+)
+def test_the_drift_check_leaves_no_warning_from_the_default_dialect(core_schema, offline, dialect, predicate) -> None:
+    with _sqlglot_log() as control:
+        _VALIDATE.sqlglot.parse_one(predicate, read=dialect.lower()).sql()
+    if not control:
+        # Otherwise the assertion below would hold with nothing to hold back.
+        pytest.skip("this sqlglot writes the predicate in its default dialect without a warning")
+    dialects = [
+        (dialect, f"SUM(amt) FILTER (WHERE {predicate})"),
+        ("ANSI_SQL", "SUM(amt) FILTER (WHERE status = 'A')"),
+    ]
+
+    with _sqlglot_log() as records:
+        errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert any("[Drift]" in error for error in _warning_text(errors))
+    assert [record.getMessage() for record in records] == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_drift_check_holds_back_a_warning_from_writing_an_operand(core_schema, offline, monkeypatch) -> None:
+    # The same, whichever constructs the installed sqlglot warns about.
+    comparison_operand = _VALIDATE._comparison_operand
+
+    def warn_then_write(node):
+        logging.getLogger("sqlglot").warning("the default dialect has no such construct")
+        return comparison_operand(node)
+
+    monkeypatch.setattr(_VALIDATE, "_comparison_operand", warn_then_write)
+    dialects = [
+        ("ANSI_SQL", "SUM(amt) FILTER (WHERE status = 'A')"),
+        ("SNOWFLAKE", "SUM(amt) FILTER (WHERE status = 'B')"),
+    ]
+
+    with _sqlglot_log() as records:
+        errors = _VALIDATE.validate_document(_metric_model("revenue", dialects), core_schema)
+
+    assert any("[Drift]" in error for error in _warning_text(errors))
     assert [record.getMessage() for record in records] == []
 
 

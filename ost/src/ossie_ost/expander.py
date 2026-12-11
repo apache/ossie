@@ -68,6 +68,10 @@ def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> st
     return generator.anonymous_sql(expression)
 
 
+class _UnaryPlus(exp.Unary):
+    """A unary plus that must remain distinct from a GROUP BY position."""
+
+
 class Sql(DuckDB):
     """DuckDB SQL, as the expander reads and writes it.
 
@@ -83,7 +87,29 @@ class Sql(DuckDB):
     """
 
     class Parser(DuckDB.Parser):
-        """Records whether an ORDER BY key says ``NULLS FIRST`` or ``NULLS LAST``."""
+        """Preserve unary plus on integers and explicit NULL ordering."""
+
+        # Keep EXTRACT(DAYOFWEEK ...) as an Extract for the ISO rewrite below.
+        # SQLGlot 30.36 added a DuckDB-specific parser for this date part.
+        EXTRACT_FUNCTIONS = {
+            part: build for part, build in getattr(DuckDB.Parser, "EXTRACT_FUNCTIONS", {}).items() if part != "DAYOFWEEK"
+        }
+
+        UNARY_PARSERS = {
+            **DuckDB.Parser.UNARY_PARSERS,
+            sqlglot.tokens.TokenType.PLUS: lambda self: self._parse_unary_plus(),
+        }
+
+        def _parse_unary_plus(self) -> exp.Expression | None:
+            operand = self._parse_unary()
+            if operand is None:
+                return None
+            value = operand.unnest()
+            if isinstance(value, exp.Neg):
+                value = value.this.unnest()
+            if isinstance(value, exp.Literal) and value.is_int:
+                return self.expression(_UnaryPlus(this=operand))
+            return operand
 
         def _parse_ordered(self, parse_method=None):
             ordered = super()._parse_ordered(parse_method)
@@ -104,6 +130,7 @@ class Sql(DuckDB):
             **DuckDB.Generator.TRANSFORMS,
             exp.Extract: _extract_sql,
             exp.Anonymous: _anonymous_sql,
+            _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
         }
 
         def ordered_sql(self, expression: exp.Ordered) -> str:
@@ -624,12 +651,14 @@ def _expand_join(
                 key = items.get(key.name.lower(), key)
             keys.append(key)
     names: list[str] = []
+    taken: set[str] = set()
     for i, key in enumerate(keys):
         item = next((x for x in select.expressions if x.unalias() == key), None)
         name = item.alias_or_name if item is not None else ""
-        if not name or name.lower() in (n.lower() for n in names):
-            name = f"g{i + 1}"
+        if not name or name.lower() in taken:
+            name = find_new_name(taken, f"g{i + 1}")
         names.append(name)
+        taken.add(name.lower())
 
     joined_name = find_new_name(ctes, "joined")
 
@@ -639,7 +668,6 @@ def _expand_join(
     # The name in "joined" of each column, by relation alias and column.
     # A name that a grouping key or another column has taken gets a suffix.
     projected: dict[tuple[str, str], str] = {}
-    taken = {n.lower() for n in names}
 
     def project(alias: str, column: str, name: str | None = None) -> str:
         key = (alias, column.lower())

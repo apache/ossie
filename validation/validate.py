@@ -143,8 +143,9 @@ if _LOADER_PATH.is_file():
     _loader_module = importlib.util.module_from_spec(_loader_spec)
     _loader_spec.loader.exec_module(_loader_module)
     UniqueKeyLoader = _loader_module.UniqueKeyLoader
+    unique_json_object = _loader_module.unique_json_object
 else:
-    from ossie._loading import UniqueKeyLoader
+    from ossie._loading import UniqueKeyLoader, unique_json_object
 
 try:
     import sqlglot
@@ -525,6 +526,17 @@ def load_yaml_named(text: str, name: str):
         loader.dispose()
 
 
+def _reject_json_constant(value: str):
+    raise ValueError(f"{value} is not a JSON number")
+
+
+def _load_document(text: str, path: Path):
+    """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers."""
+    if path.suffix.lower() == ".json":
+        return json.loads(text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+    return load_yaml_named(text, str(path))
+
+
 # Ossie schemas reference one another by raw GitHub URL or canonical $id.
 # Resolve those URLs onto files in this checkout only when a reference needs
 # them. The decorator parses and caches each retrieved schema across calls.
@@ -583,13 +595,20 @@ def validate_extension_data(data: object) -> list[str]:
     integer (``yes``, ``NO``, ``true``, ``false``, ``010``, ``1e3``).
     """
     errors: list[str] = []
-    _collect_extension_data(data, "", errors)
+    _collect_extension_data(data, "", errors, ())
     return errors
 
 
-def _collect_extension_data(node: object, path: str, errors: list[str]) -> None:
-    if not isinstance(node, dict):
+def _collect_extension_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
+    """Walk the containers that can carry nonportable_extensions under node.
+
+    active is the objects on this branch. A YAML alias can make a container hold
+    itself, and the schema rejects that shape as an extra property but this walk
+    would follow it until Python stops it.
+    """
+    if not isinstance(node, dict) or id(node) in active:
         return
+    active = (*active, id(node))
     prefix = f"{path} -> " if path else ""
     extensions = node.get("nonportable_extensions")
     if isinstance(extensions, list):
@@ -612,7 +631,7 @@ def _collect_extension_data(node: object, path: str, errors: list[str]) -> None:
         if not isinstance(children, list):
             continue
         for index, child in enumerate(children):
-            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors)
+            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors, active)
 
 
 def _non_json_value_errors(
@@ -1668,6 +1687,10 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         try:
             wrapped = sqlglot.parse_one(f"SELECT {expr}", dialect=sqlglot_dialect)
         except (ParseError, TokenError) as e:
+            # Newer sqlglot (seen on 30.39.0) catches its own RecursionError and
+            # raises a ParseError from it, so both forms get the one message.
+            if isinstance(e.__cause__, RecursionError):
+                return None, f"[SQL] {context}: expression is too deeply nested to parse"
             return None, f"[SQL] {context}: {str(e).split(chr(10))[0]}"
         except RecursionError:
             return None, (f"[SQL] {context}: expression is too deeply nested to parse")
@@ -2271,26 +2294,34 @@ _AGGREGATE_ALIASES = {
 }
 
 
-def _predicate_token(node) -> str:
-    """Normalise one comparison so operand order and IN-list order do not matter."""
+def _predicate_token(node, is_condition: bool = False) -> str:
+    """Normalise one comparison so operand order and IN-list order do not matter.
+
+    *is_condition* marks a comparison that is the condition of a filter but
+    has no place in the tree to show it, as one built from a ``DECODE`` search
+    value is (``_decode_comparisons``).
+    """
     negated = _is_negated(node, bool(node.args.get("negate") or node.args.get("is_not")))
-    plain = _null_safe_as_plain(node, negated)
+    plain = _null_safe_as_plain(node, negated, is_condition)
     if plain is not None:
         node, negated = plain
     token = _comparison_token(node)
     return f"NOT({token})" if negated else token
 
 
-def _null_safe_as_plain(node, negated: bool):
+def _null_safe_as_plain(node, negated: bool, is_condition: bool = False):
     """Return the plain comparison a null-safe one filters as, with its negation.
 
     ``x IS NOT DISTINCT FROM NULL`` is ``x IS NULL``, and ``x IS DISTINCT FROM
     NULL`` is ``x IS NOT NULL``. Against any other literal, ``x IS NOT DISTINCT
     FROM 'EU'`` keeps the rows ``x = 'EU'`` keeps, as ``DECODE(x, 'EU', ...)``
-    does (``_decode_comparisons``). Under a ``NOT`` the two differ, since only
-    the null-safe one keeps a row where ``x`` is NULL, so a negated one is left
-    as it is, and so is ``x IS DISTINCT FROM 'EU'``. Return ``None`` for any
-    other comparison.
+    does (``_decode_comparisons``), but only as the condition of a filter
+    (*is_condition*, or ``_is_filter_condition``): where ``x`` is NULL the first
+    is FALSE and the second NULL, and a filter drops the row either way. Under
+    a ``NOT`` the two differ, since only the null-safe one keeps that row, and
+    so do they as a value, as in ``COUNT(x IS NOT DISTINCT FROM 'EU')``. There
+    the comparison is left as it is, and so is ``x IS DISTINCT FROM 'EU'``.
+    Return ``None`` for any other comparison.
     """
     if not isinstance(node, (exp.NullSafeEQ, exp.NullSafeNEQ, exp.EqualNull)):
         return None
@@ -2304,10 +2335,30 @@ def _null_safe_as_plain(node, negated: bool):
             continue
         if isinstance(literal, exp.Null):
             return exp.Is(this=other.copy(), expression=exp.Null()), negated != (not equal)
-        if equal and not negated:
+        if equal and not negated and (is_condition or _is_filter_condition(node)):
             return exp.EQ(this=other.copy(), expression=operand.copy()), False
         return None
     return None
+
+
+def _is_filter_condition(node) -> bool:
+    """Whether *node* is a condition of a filter, under ``AND`` and ``OR`` at most.
+
+    A filter is a ``WHERE``, the condition of a searched ``CASE WHEN`` or
+    ``IF``, or a search value of ``DECODE(TRUE, ...)``: the slots
+    ``_boolean_tests`` reads. The walk up stops at anything but parentheses,
+    ``AND`` and ``OR``, so a comparison under a ``NOT``, inside any other
+    call, or at the top of the expression, where it is the value the
+    expression returns, is not one.
+    """
+    child, parent = node, node.parent
+    while isinstance(parent, (exp.Paren, exp.And, exp.Or)):
+        child, parent = parent, parent.parent
+    if isinstance(parent, exp.Where):
+        return True
+    if isinstance(parent, exp.DecodeCase):
+        return _is_searched_decode(parent) and any(child is search for search in _decode_search_values(parent))
+    return isinstance(parent, exp.If) and child.arg_key == "this" and not _is_simple_case_branch(parent)
 
 
 def _comparison_token(node) -> str:
@@ -2473,6 +2524,7 @@ def _boolean_test_token(test) -> str:
     return token
 
 
+@_quiet_sqlglot()
 def _expression_signature(tree, dialect: str) -> tuple:
     """Aggregate class, columns, arithmetic constants, and filter predicates.
 
@@ -2495,6 +2547,13 @@ def _expression_signature(tree, dialect: str) -> tuple:
     This is a heuristic for GitHub issue #279, not a proof that two expressions
     are equivalent: logical combinations like ``AND`` versus ``OR`` over the same
     comparisons are a known blind spot that is invisible here.
+
+    An operand that is not a column or a literal is written in sqlglot's
+    default dialect, whatever dialect it was parsed in, and sqlglot warns when
+    the default cannot write a construct. Those warnings are held back, as the
+    parsers' are: they are sqlglot's, not findings. Where the default drops
+    what it cannot write, as it does the format of ``TO_CHAR(d, 'YYYY')``, two
+    operands that differ only there compare equal, which is another blind spot.
     """
     aggregates = []
     aliases = _AGGREGATE_ALIASES.get(dialect, {})
@@ -2522,7 +2581,7 @@ def _expression_signature(tree, dialect: str) -> tuple:
     predicates = frozenset(
         [_predicate_token(node) for node in tree.find_all(*_COMPARISONS)]
         + [_predicate_token(comparison) for comparison in _simple_case_comparisons(tree)]
-        + [_predicate_token(comparison) for comparison in _decode_comparisons(tree)]
+        + [_predicate_token(comparison, is_condition=True) for comparison in _decode_comparisons(tree)]
         + [_boolean_test_token(test) for test in _boolean_tests(tree)]
     )
     return tuple(sorted(aggregates)), columns, frozenset(constants), predicates
@@ -3500,7 +3559,9 @@ def resolve_document_reference(reference: dict, base: Path | None, label: str) -
         # in words that vary across Python versions.
         return None, [f"[Reference] {label} iri '{iri}' does not resolve: embedded null byte"]
     try:
-        document = load_yaml_named(text, str(path))
+        document = _load_document(text, path)
+    except ValueError as e:
+        return None, [f"[Reference] {label} iri '{iri}' is not valid JSON: {e}"]
     except yaml.YAMLError as e:
         return None, [f"[Reference] {label} iri '{iri}' is not valid YAML: {str(e).split(chr(10))[0]}"]
     except RecursionError:
@@ -4375,13 +4436,17 @@ def validate_file(
     if model_text is None:
         return False
     try:
-        data = load_yaml_named(model_text, str(yaml_path))
+        data = _load_document(model_text, yaml_path)
+    except ValueError as e:
+        print(f"Error: Invalid JSON: {yaml_path}: {e}")
+        return False
     except yaml.YAMLError as e:
         print(f"Error: Invalid YAML: {e}")
         return False
     except RecursionError:
         # Deeply nested input surfaces as RecursionError, not YAMLError.
-        print("Error: Invalid YAML: input is too deeply nested to parse")
+        kind = "JSON" if yaml_path.suffix.lower() == ".json" else "YAML"
+        print(f"Error: Invalid {kind}: input is too deeply nested to parse")
         return False
 
     try:
@@ -4453,7 +4518,7 @@ def main():
             print(f"Ossie Semantic Model Validator {VERSION}")
             sys.exit(0)
         elif arg == "--schema":
-            if not args or schema_arg is not None:
+            if not args or not args[0] or args[0].startswith("-") or schema_arg is not None:
                 print(USAGE)
                 sys.exit(1)
             schema_arg = args.pop(0)
@@ -4474,6 +4539,12 @@ def main():
             paths.append(Path(arg))
     if not paths:
         print(USAGE)
+        sys.exit(1)
+
+    # An empty OSSIE_SCHEMA is usually an unset variable in a script, so it is an
+    # error rather than a silent fallback to the default schema, as for --schema "".
+    if schema_arg is None and os.environ.get("OSSIE_SCHEMA") == "":
+        print("Error: OSSIE_SCHEMA is set but empty. Unset it to use the default schema, or set it to a schema file.")
         sys.exit(1)
 
     schema_path = Path(schema_arg) if schema_arg else default_schema_path()
