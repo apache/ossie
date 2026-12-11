@@ -145,9 +145,11 @@
         "Time",
         "DateTime",
         "DateTimeTz",
+        "Geometry",
+        "Geography",
         "Opaque"
       ],
-      "description": "Logical data type for fields and metrics, independent of role (e.g. dimension vs fact) and physical representation. `Decimal` is exact base-10 with unspecified precision and scale; `Float` is approximate. `DateTime` has no timezone or offset, while `DateTimeTz` identifies an instant using offset or timezone context but does not guarantee preservation of a named timezone. Omit `datatype` when unknown. `Opaque` means the type is outside the portable vocabulary. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type."
+      "description": "Logical data type for fields and metrics, independent of role (e.g. dimension vs fact) and physical representation. `Decimal` is exact base-10 with unspecified precision and scale; `Float` is approximate. `DateTime` has no timezone or offset, while `DateTimeTz` identifies an instant using offset or timezone context but does not guarantee preservation of a named timezone. `Geometry` is a planar spatial value and `Geography` a spatial value on the ellipsoid; the coordinate reference system and the shape are declared in `dimension.spatial`. Omit `datatype` when unknown. `Opaque` means the type is outside the portable vocabulary. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type."
     },
     "DesiredDirection": {
       "type": "string",
@@ -216,7 +218,73 @@
         "is_time": {
           "type": "boolean",
           "description": "Temporal-role marker. When true, consumers that distinguish time dimensions (e.g. for time-series analysis or temporal filtering) should treat this field as a time dimension. This is a *role* flag, independent of the field's data type: a field with `is_time: true` may carry any `datatype` (e.g. `Integer` for a year grain, `String` for a month name, as well as temporal data types). When `is_time` is unset, it defaults to `true` if `datatype` is one of `Date`, `Time`, `DateTime`, or `DateTimeTz`, and `false` otherwise. Set `is_time: false` explicitly to opt a temporal-typed column (such as an audit timestamp) out of time-dimension treatment."
+        },
+        "spatial": {
+          "$ref": "#/$defs/Spatial"
         }
+      },
+      "additionalProperties": false
+    },
+    "SpatialIndex": {
+      "type": "object",
+      "description": "The discrete global grid that the cell identifiers of a `spatial_index` field belong to, such as H3 or Quadbin.",
+      "properties": {
+        "system": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Free-form name of the grid system. Well-known names are listed in `extensions/spatial_indexes.md` (e.g. `H3`, `QUADBIN`, `S2`)."
+        },
+        "resolution": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Resolution or zoom level of the cells, in the units of the grid system. Omit when the field holds cells of more than one resolution or the resolution is unknown."
+        }
+      },
+      "required": [
+        "system"
+      ],
+      "additionalProperties": false
+    },
+    "Spatial": {
+      "type": "object",
+      "description": "Spatial-role metadata. Its presence marks the field as a spatial dimension. This is a *role*, independent of the field's data type: `datatype` says how the value is stored and `type` says what it represents. A field is a geometry (`point`, `line`, `polygon`), which may declare a coordinate reference system with `srid` or `crs`, or a cell of a spatial index (`spatial_index`), which declares `index`.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "point",
+            "line",
+            "polygon",
+            "spatial_index"
+          ],
+          "description": "What the field represents. `point`, `line` and `polygon` are geometries, single-part or multi-part. `spatial_index` is the identifier of a cell in a discrete global grid, described in `index`."
+        },
+        "srid": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Coordinate reference system of a geometry, as an EPSG code (e.g. `4326`). Not combined with `crs`."
+        },
+        "crs": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Coordinate reference system of a geometry, as `<authority>:<identifier>` (e.g. `OGC:CRS84`), for a system that has no EPSG code. Not combined with `srid`."
+        },
+        "index": {
+          "$ref": "#/$defs/SpatialIndex"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "not": { "required": ["srid", "crs"] },
+      "if": { "required": ["type"], "properties": { "type": { "const": "spatial_index" } } },
+      "then": {
+        "required": ["index"],
+        "not": { "anyOf": [ { "required": ["srid"] }, { "required": ["crs"] } ] }
+      },
+      "else": {
+        "if": { "required": ["type"], "properties": { "type": { "enum": ["point", "line", "polygon"] } } },
+        "then": { "not": { "required": ["index"] } }
       },
       "additionalProperties": false
     },

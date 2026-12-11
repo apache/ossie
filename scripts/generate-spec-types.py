@@ -65,6 +65,8 @@ SECTIONS = [
             "Time": "Time of day without a date or timezone",
             "DateTime": "Date and time without a timezone or offset",
             "DateTimeTz": "Instant identified using offset or timezone context",
+            "Geometry": "Planar spatial value; see dimension.spatial",
+            "Geography": "Spatial value on the ellipsoid; see dimension.spatial",
             "Opaque": "Known type outside the portable vocabulary",
         },
     },

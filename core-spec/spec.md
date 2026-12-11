@@ -70,7 +70,8 @@ For a non-normative catalog of dialects, see
 
 `DataType` declares the logical value type of a field or metric independently
 of its role and physical representation. The shared names align with the
-ontology specification's built-in value types; `Time`, `DateTimeTz`, and
+ontology specification's built-in value types; `Time`, `DateTimeTz`,
+`Geometry`, `Geography`, and
 `Opaque` are additional core data types.
 
 | DataType | Description |
@@ -84,6 +85,8 @@ ontology specification's built-in value types; `Time`, `DateTimeTz`, and
 | `Time` | Time-of-day with no date or timezone. |
 | `DateTime` | Local/civil date and time with no timezone or offset. |
 | `DateTimeTz` | Date and time with sufficient offset or timezone context to identify an instant. Preservation of a named timezone identifier is not guaranteed. |
+| `Geometry` | Spatial value in a planar coordinate system; edges between vertices are straight lines. The shape and the coordinate reference system are declared in `dimension.spatial`. See [Spatial fields](#spatial-fields). |
+| `Geography` | Spatial value on the ellipsoid; edges between vertices follow the surface of the Earth. See [Spatial fields](#spatial-fields). |
 | `Opaque` | Known type outside the portable vocabulary. Omit `datatype` when the type is unknown or unspecified. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type. |
 
 ## Semantic Model
@@ -348,6 +351,7 @@ expression:
 | Field | Type | Description |
 |-------|------|-------------|
 | `is_time` | boolean | Temporal-role marker. When `true`, consumers that distinguish time dimensions (e.g. for time-series analysis or temporal filtering) should treat this field as a time dimension. This is a *role* flag, independent of the field's data type. See [DataType and `is_time`: type vs. role](#datatype-and-is_time-type-vs-role). |
+| `spatial` | object | Spatial-role metadata. Its presence marks the field as a spatial dimension: a geometry or a cell of a spatial index. This is a *role*, independent of the field's data type. See [Spatial fields](#spatial-fields). |
 
 ### Examples
 
@@ -431,6 +435,63 @@ Common combinations:
 
 - For *data-type* questions (casting, serialization, downstream type inference): prefer `datatype` when present. If only `is_time: true` is set, do not infer a specific scalar type from it.
 - For *role* questions (classifying time dimensions in a query UI, generating time-series output sections, choosing time-aware aggregations): treat the field as a time dimension when `is_time` resolves to `true`, whether explicitly set or defaulted from a temporal `datatype`.
+
+### Spatial fields
+
+A field is spatial when its `dimension` carries a `spatial` object. Like `is_time`, `spatial` is a *role* and is independent of `datatype`: `datatype` says how the value is stored, and `spatial.type` says what it represents.
+
+| The column holds | `datatype` | `spatial.type` |
+|------------------|------------|----------------|
+| A native geography column of polygons | `Geography` | `polygon` |
+| A native geometry column of points | `Geometry` | `point` |
+| H3 cell identifiers held as text | `String` | `spatial_index` |
+| Quadbin cell identifiers held as numbers | `Integer` | `spatial_index` |
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `type` | string (enum) | Yes | What the field represents: `point`, `line`, `polygon`, or `spatial_index`. `point`, `line`, and `polygon` are geometries, single-part or multi-part. `spatial_index` is the identifier of a cell in a discrete global grid. |
+| `srid` | integer | No | Coordinate reference system of a geometry, as an EPSG code, for example `4326`. |
+| `crs` | string | No | Coordinate reference system of a geometry, as `<authority>:<identifier>`, for example `OGC:CRS84`. For a system that has no EPSG code. |
+| `index` | object | When `type` is `spatial_index` | The grid that the cells belong to. `system` (required) is a free-form string naming the grid; `resolution` (optional, integer) is the resolution or zoom level of the cells, in the units of that grid. |
+
+**Rules:**
+
+- `point`, `line`, and `polygon` MAY declare `srid` or `crs`, and MUST NOT declare both. They MUST NOT declare `index`. When neither is declared, the model does not state the coordinate reference system.
+- `spatial_index` MUST declare `index` and MUST NOT declare `srid` or `crs`.
+- `srid` and `crs` name a coordinate reference system; they do not carry its definition. A system that has an EPSG code SHOULD be written with `srid`. Consumers SHOULD read `crs: "EPSG:<code>"` as `srid: <code>`.
+- `datatype` and `spatial.type` are declared separately, and a document is not rejected when they disagree. Producers SHOULD pair `point`, `line`, and `polygon` with `Geometry` or `Geography`, and `spatial_index` with `String` or `Integer`. A field with `datatype: Geometry` or `Geography` and no `spatial` object states neither its shape nor its coordinate reference system.
+- `spatial` belongs to fields. A metric MAY have `datatype: Geometry` or `Geography`, and has no place to declare a coordinate reference system.
+- `index.system` is not a closed list, and consumers MUST tolerate values they do not know. For a non-normative catalog of well-known names, see [extensions/spatial_indexes.md](../extensions/spatial_indexes.md).
+- Omit `index.resolution` when the field holds cells of more than one resolution.
+- `spatial` describes the data. It defines no spatial functions: `OSSIE_SQL_2026` has none, and an expression that needs one is written under `nonportable_dialects`.
+
+**Examples:**
+
+```yaml
+# A native geography column of polygons
+- name: boundary
+  expression:
+    sql: boundary
+  datatype: Geography
+  dimension:
+    spatial:
+      type: polygon
+      srid: 4326
+
+# An H3 cell held as text: the data type is String, the role is spatial
+- name: cell
+  expression:
+    sql: h3
+  datatype: String
+  dimension:
+    spatial:
+      type: spatial_index
+      index:
+        system: H3
+        resolution: 8
+```
+
+A complete model is in [`examples/spatial.yaml`](../examples/spatial.yaml).
 
 ---
 
@@ -1070,6 +1131,7 @@ including rationale and migration impact for consumers, see the
   - Dataset-scoped metric expressions may evaluate a measure of the dataset's `source` with `AGG(source.measure)` when the `source` is a measure relation. A field expression must not refer to a measure column. See [Metric Scoping](#metric-scoping).
   - Relationships may declare `cardinality`: `ManyToOne` (the default), `OneToMany`, or `OneToOne`. Consumers that assume that `from` is the many side must read it. See [Cardinality](#cardinality).
   - Fields and metrics may carry `display_name` and an `extended_metadata` object: `group_labels` and `hidden`, plus `desired_direction` on metrics and `default_aggregation` and `default_time_granularity` on fields. Neither changes query results. See [Extended Metadata](#extended-metadata).
+  - Fields may declare a spatial role in `dimension.spatial`: a `type` (`point`, `line`, `polygon`, or `spatial_index`), a coordinate reference system (`srid` or `crs`), and a spatial index (`index`). `Geometry` and `Geography` are added to the data types. Existing documents need no change. See [Spatial fields](#spatial-fields).
 - **0.1.1** (2025-12-11): Initial release
   - Core semantic model structure
   - Support for datasets, relationships, fields, and metrics
