@@ -552,8 +552,11 @@ that are deterministic:
   The expander does not support, yet: fields whose expression is
   other than their name; in a join, measures of a subquery, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
-  and a query that passes measures through a join without
-  evaluating them.
+  a query that passes measures through a join without
+  evaluating them; and DuckDB's numeric epoch form of
+  `TO_TIMESTAMP` in expanded queries. The expander supports
+  the OSSIE_SQL_2026 string form of `TO_TIMESTAMP`. Queries
+  executed without expansion retain DuckDB's native behavior.
 
 `executeExpand(sql)`
 : Expands the query *sql*, as `expand` does, and executes the
