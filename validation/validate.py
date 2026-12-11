@@ -474,10 +474,12 @@ BUILT_IN_CONCEPT_KINDS = {
     "Boolean": "ValueType",
     "Date": "ValueType",
     "DateTime": "ValueType",
+    "DateTimeTz": "ValueType",
     "Decimal": "ValueType",
     "Float": "ValueType",
     "Integer": "ValueType",
     "String": "ValueType",
+    "Time": "ValueType",
 }
 BUILT_IN_CONCEPTS = set(BUILT_IN_CONCEPT_KINDS)
 BUILT_IN_VALUE_TYPES = frozenset(name for name, kind in BUILT_IN_CONCEPT_KINDS.items() if kind == "ValueType")

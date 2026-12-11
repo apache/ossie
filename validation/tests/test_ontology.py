@@ -734,6 +734,20 @@ def test_mapping_cross_checks_accept_resolving_references(offline, mapping_schem
     assert _cross_check(tmp_path, mapping_schema, mapping) == []
 
 
+@pytest.mark.parametrize("datatype", ["Time", "DateTimeTz"])
+def test_temporal_built_in_accepts_expression_only_mapping(offline, mapping_schema, tmp_path, datatype):
+    model = _sales_model()
+    model["datasets"][0]["fields"].append(
+        {"name": "event_time", "datatype": datatype, "expression": {"sql": "event_time"}}
+    )
+    mapping = _write_mapping_set(tmp_path, model=model)
+    mapping["concept_mappings"] = [
+        {"concept": datatype, "object_mappings": [{"expression": "orders.event_time"}]}
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
 @pytest.mark.parametrize(
     "identify_by",
     [[], ["nr", "customer"], ["customer"], ["active"]],
