@@ -78,6 +78,13 @@ def _is_week_unit(unit: exp.Expression | None) -> bool:
     return bool(unit.name) and unit.name.upper() in ("WEEK", "ISOWEEK")
 
 
+def _is_week_trunc(node: exp.Expression | None) -> bool:
+    """Whether *node* is already ``DATE_TRUNC('WEEK', ...)`` or ``TIMESTAMP_TRUNC(..., WEEK)``."""
+    if not isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
+        return False
+    return _is_week_unit(node.args.get("unit"))
+
+
 def _datediff_sql(generator: DuckDB.Generator, expression: exp.DateDiff) -> str:
     """Count Monday week boundaries, as Date Difference in OSSIE_SQL_2026 requires.
 
@@ -85,9 +92,14 @@ def _datediff_sql(generator: DuckDB.Generator, expression: exp.DateDiff) -> str:
     start on Monday, the same as ``DATE_TRUNC('week', ...)``. sqlglot's DuckDB
     generator already emits ``DATE_TRUNC`` around both arguments when
     ``date_part_boundary`` is set, which Snowflake and BigQuery ``WEEK`` do;
-    OSSIE ``DATEDIFF(week, ...)`` does not set it.
+    OSSIE ``DATEDIFF(week, ...)`` does not set it. A second expansion of that
+    SQL already has the truncations, so they are left as written.
     """
-    if _is_week_unit(expression.unit) and not expression.args.get("date_part_boundary"):
+    if (
+        _is_week_unit(expression.unit)
+        and not expression.args.get("date_part_boundary")
+        and not (_is_week_trunc(expression.this) and _is_week_trunc(expression.expression))
+    ):
         expression = expression.copy()
         expression.set("date_part_boundary", True)
     return _DUCKDB_DATE_DIFF_SQL(generator, expression)

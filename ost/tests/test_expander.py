@@ -331,6 +331,7 @@ def test_datediff_week_counts_monday_boundaries(expression: str, expected: str) 
     # DuckDB's DATE_DIFF('WEEK', ...) counts whole 7-day spans.
     result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
     assert f"  {expected} AS x\n" in result
+    assert expand(result, staff_catalog()) == result
 
 
 @pytest.mark.parametrize(
