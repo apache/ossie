@@ -4381,8 +4381,8 @@ def load_schema_or_report(schema_path: Path) -> dict | None:
     if schema_text is None:
         return None
     try:
-        schema = json.loads(schema_text)
-    except json.JSONDecodeError as e:
+        schema = json.loads(schema_text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+    except ValueError as e:
         print(f"Error: Invalid JSON in schema {schema_path}: {e}")
         return None
 
