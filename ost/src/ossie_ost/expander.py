@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import map_date_part
 from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope
@@ -52,9 +53,16 @@ DIALECTS = (OssieDialect.ANSI_SQL,)
 
 
 def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
-    """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``."""
+    """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``.
+
+    sqlglot writes DuckDB's ``DOW`` and ``DW`` parts as ``DAYOFWEEK``,
+    which this dialect would read back as the ISO day number, so this
+    writes them as ``DOW``.
+    """
     if expression.name.upper() == "DAYOFWEEK":
         return f"EXTRACT(ISODOW FROM {generator.sql(expression, 'expression')})"
+    if map_date_part(expression.this, generator.dialect).name.upper() == "DAYOFWEEK":
+        return f"EXTRACT(DOW FROM {generator.sql(expression, 'expression')})"
     return generator.extract_sql(expression)
 
 
@@ -83,11 +91,13 @@ class Sql(DuckDB):
     The ``DAYOFWEEK`` part of ``EXTRACT`` and ``DATE_PART`` is the ISO
     8601 day number of OSSIE_SQL_2026 (Monday is 1, Sunday is 7), so
     this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
-    ``DAYOFWEEK`` numbers Sunday as 0.
+    ``DAYOFWEEK`` numbers Sunday as 0. DuckDB's other spellings, such
+    as the ``DOW`` and ``DW`` parts, ``DATEPART`` and the ``DAYOFWEEK``
+    function, keep DuckDB's numbering.
     """
 
     class Parser(DuckDB.Parser):
-        """Preserve unary plus on integers and explicit NULL ordering."""
+        """Preserve unary plus on integers, explicit NULL ordering, and ``EXTRACT(DAYOFWEEK ...)``."""
 
         # Keep EXTRACT(DAYOFWEEK ...) as an Extract for the ISO rewrite below.
         # SQLGlot 30.36 added a DuckDB-specific parser for this date part.
