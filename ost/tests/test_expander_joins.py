@@ -220,6 +220,22 @@ def test_measure_join_avoids_user_cte_names(cte, group_by, catalog, connection):
 
 
 @pytest.mark.parametrize(
+    ("table", "group_by"),
+    [("joined", ""), ("JOINED", " GROUP BY e.deptno"), ("spine", " GROUP BY e.deptno")],
+)
+def test_measure_join_avoids_physical_table_names(table, group_by, catalog, connection):
+    connection.execute(f"CREATE TABLE {table} AS SELECT 10 AS deptno")
+    order_by = " ORDER BY e.deptno" if group_by else ""
+    query = (
+        f"SELECT AGG(e.sum_sal), (SELECT COUNT(*) FROM {table}) FROM scott_model.emp e "
+        f"JOIN scott_model.dept d ON e.deptno = d.deptno{group_by}{order_by}"
+    )
+
+    expected = [(29025, 1)] if not group_by else [(8750, 1), (10875, 1), (9400, 1)]
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize(
     ("query", "reference"),
     [
         (
