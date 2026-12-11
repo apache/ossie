@@ -526,8 +526,24 @@ that are deterministic:
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
-  A `SELECT DISTINCT` that passes a measure through is an error, as
-  the specification requires.
+
+  Passing through and `AGG` are the only things a query may do with a
+  measure, so one that reads a measure as a value is an error, as the
+  specification requires: a measure as the operand of a scalar
+  operator or function, as the argument of a standard aggregate such
+  as `SUM`, or in a join condition, `WHERE`, `GROUP BY`, `HAVING`,
+  `QUALIFY` or `ORDER BY`, by its own name, by the output name it
+  passes through under, or by sort position; a subquery that reads a
+  measure of the relation its enclosing query reads; a
+  `SELECT DISTINCT`, `UNION`, `UNION ALL`, `INTERSECT` or `EXCEPT`
+  that an unevaluated measure reaches, since these compare or append
+  whole rows; and a measure that passes through a query that
+  aggregates, which has nothing to group it by, whether the select
+  list names it or a `*` carries it. The same operators are valid
+  over fields alone, or over a measure that `AGG` has evaluated.
+  `AGG` itself is an aggregate, so it is an error in `WHERE` or
+  `GROUP BY`, where a standard aggregate would be; in a scalar
+  subquery of either, it belongs to the subquery.
 
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
