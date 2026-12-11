@@ -4662,6 +4662,61 @@ def _warning_text(errors: list) -> list[str]:
             "SUM(amount) FILTER (WHERE region <> 'EU')",
             ["ANSI_SQL=[\"NULLSAFENEQ(region,'EU')\"]", "SNOWFLAKE=[\"NEQ(region,'EU')\"]"],
         ),
+        # Nor under a NOT above a connective, where the row with a NULL region
+        # is kept by one side only ...
+        (
+            "SUM(amount) FILTER (WHERE NOT (region IS NOT DISTINCT FROM 'EU' OR is_active))",
+            "SUM(amount) FILTER (WHERE NOT (region = 'EU' OR is_active))",
+            ["ANSI_SQL=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"EQ(region,'EU')\"]"],
+        ),
+        (
+            "SUM(CASE WHEN NOT (region IS NOT DISTINCT FROM 'EU' AND is_active) THEN amount END)",
+            "SUM(CASE WHEN NOT (region = 'EU' AND is_active) THEN amount END)",
+            ["ANSI_SQL=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"EQ(region,'EU')\"]"],
+        ),
+        # ... nor as a value, where one side is FALSE and the other NULL: in a
+        # call, as a result of a CASE, IF or DECODE, or as the whole expression.
+        (
+            "COUNT(region IS NOT DISTINCT FROM 'EU')",
+            "COUNT(region = 'EU')",
+            ["ANSI_SQL=[\"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=[\"EQ(region,'EU')\"]"],
+        ),
+        (
+            "SUM(amount) FILTER (WHERE COALESCE(region IS NOT DISTINCT FROM 'EU', TRUE))",
+            "SUM(amount) FILTER (WHERE COALESCE(region = 'EU', TRUE))",
+            ["ANSI_SQL=[\"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=[\"EQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(CASE WHEN is_active THEN region IS NOT DISTINCT FROM 'EU' END)",
+            "MAX(CASE WHEN is_active THEN region = 'EU' END)",
+            ["ANSI_SQL=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"EQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(CASE WHEN is_active THEN TRUE ELSE region = 'EU' END)",
+            "MAX(IFF(is_active, TRUE, EQUAL_NULL(region, 'EU')))",
+            ["ANSI_SQL=['EQ(is_active,1)', \"EQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(CASE WHEN is_active THEN region = 'EU' END)",
+            "MAX(DECODE(TRUE, is_active, EQUAL_NULL(region, 'EU')))",
+            ["ANSI_SQL=['EQ(is_active,1)', \"EQ(region,'EU')\"]", "SNOWFLAKE=['EQ(is_active,1)', \"NULLSAFEEQ(region,'EU')\"]"],
+        ),
+        (
+            "MAX(region) IS NOT DISTINCT FROM 'EU'",
+            "MAX(region) = 'EU'",
+            ["ANSI_SQL=[\"NULLSAFEEQ(max(region),'EU')\"]", "SNOWFLAKE=[\"EQ(max(region),'EU')\"]"],
+        ),
+        # The value a simple CASE or a DECODE compares to its operand is one too.
+        (
+            "SUM(CASE is_active WHEN region IS NOT DISTINCT FROM 'EU' THEN amount END)",
+            "SUM(CASE is_active WHEN region = 'EU' THEN amount END)",
+            ["\"NULLSAFEEQ(region,'EU')\"], SNOWFLAKE=", "\"EQ(region,'EU')\"])"],
+        ),
+        (
+            "SUM(CASE is_active WHEN region = 'EU' THEN amount END)",
+            "SUM(DECODE(is_active, EQUAL_NULL(region, 'EU'), amount))",
+            ["\"EQ(region,'EU')\"], SNOWFLAKE=", "\"NULLSAFEEQ(region,'EU')\"])"],
+        ),
         # Unquoting a column in a call keeps its qualifier.
         (
             "SUM(amount) FILTER (WHERE STARTSWITH(orders.status, 'A'))",
@@ -4828,11 +4883,25 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
             ("POSTGRES", "SUM(amt) FILTER (WHERE region = 'EU')"),
         ],
         [
+            # So it does under AND and OR, which leave a filter's condition a
+            # condition, and as a search value of DECODE(TRUE, ...).
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE (region IS NOT DISTINCT FROM 'EU' AND is_active) OR status = 'A')"),
+            ("DATABRICKS", "SUM(CASE WHEN (is_active AND region <=> 'EU') OR status = 'A' THEN amt END)"),
+            ("SNOWFLAKE", "SUM(DECODE(TRUE, (EQUAL_NULL(region, 'EU') AND is_active) OR status = 'A', amt))"),
+            ("POSTGRES", "SUM(amt) FILTER (WHERE (region = 'EU' AND is_active) OR status = 'A')"),
+        ],
+        [
             # Against NULL it is IS NULL ...
             ("ANSI_SQL", "SUM(CASE WHEN region IS NULL THEN amt END)"),
             ("DATABRICKS", "SUM(CASE WHEN region <=> NULL THEN amt END)"),
             ("SNOWFLAKE", "SUM(CASE WHEN EQUAL_NULL(region, NULL) THEN amt END)"),
             ("REDSHIFT", "SUM(DECODE(region, CAST(NULL AS VARCHAR), amt))"),
+        ],
+        [
+            # ... as a value too ...
+            ("ANSI_SQL", "MAX(region) IS NOT DISTINCT FROM NULL"),
+            ("DATABRICKS", "MAX(region) <=> NULL"),
+            ("SNOWFLAKE", "MAX(region) IS NULL"),
         ],
         [
             # ... and IS NOT NULL when negated, however it is spelled.

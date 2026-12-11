@@ -2287,26 +2287,34 @@ _AGGREGATE_ALIASES = {
 }
 
 
-def _predicate_token(node) -> str:
-    """Normalise one comparison so operand order and IN-list order do not matter."""
+def _predicate_token(node, is_condition: bool = False) -> str:
+    """Normalise one comparison so operand order and IN-list order do not matter.
+
+    *is_condition* marks a comparison that is the condition of a filter but
+    has no place in the tree to show it, as one built from a ``DECODE`` search
+    value is (``_decode_comparisons``).
+    """
     negated = _is_negated(node, bool(node.args.get("negate") or node.args.get("is_not")))
-    plain = _null_safe_as_plain(node, negated)
+    plain = _null_safe_as_plain(node, negated, is_condition)
     if plain is not None:
         node, negated = plain
     token = _comparison_token(node)
     return f"NOT({token})" if negated else token
 
 
-def _null_safe_as_plain(node, negated: bool):
+def _null_safe_as_plain(node, negated: bool, is_condition: bool = False):
     """Return the plain comparison a null-safe one filters as, with its negation.
 
     ``x IS NOT DISTINCT FROM NULL`` is ``x IS NULL``, and ``x IS DISTINCT FROM
     NULL`` is ``x IS NOT NULL``. Against any other literal, ``x IS NOT DISTINCT
     FROM 'EU'`` keeps the rows ``x = 'EU'`` keeps, as ``DECODE(x, 'EU', ...)``
-    does (``_decode_comparisons``). Under a ``NOT`` the two differ, since only
-    the null-safe one keeps a row where ``x`` is NULL, so a negated one is left
-    as it is, and so is ``x IS DISTINCT FROM 'EU'``. Return ``None`` for any
-    other comparison.
+    does (``_decode_comparisons``), but only as the condition of a filter
+    (*is_condition*, or ``_is_filter_condition``): where ``x`` is NULL the first
+    is FALSE and the second NULL, and a filter drops the row either way. Under
+    a ``NOT`` the two differ, since only the null-safe one keeps that row, and
+    so do they as a value, as in ``COUNT(x IS NOT DISTINCT FROM 'EU')``. There
+    the comparison is left as it is, and so is ``x IS DISTINCT FROM 'EU'``.
+    Return ``None`` for any other comparison.
     """
     if not isinstance(node, (exp.NullSafeEQ, exp.NullSafeNEQ, exp.EqualNull)):
         return None
@@ -2320,10 +2328,30 @@ def _null_safe_as_plain(node, negated: bool):
             continue
         if isinstance(literal, exp.Null):
             return exp.Is(this=other.copy(), expression=exp.Null()), negated != (not equal)
-        if equal and not negated:
+        if equal and not negated and (is_condition or _is_filter_condition(node)):
             return exp.EQ(this=other.copy(), expression=operand.copy()), False
         return None
     return None
+
+
+def _is_filter_condition(node) -> bool:
+    """Whether *node* is a condition of a filter, under ``AND`` and ``OR`` at most.
+
+    A filter is a ``WHERE``, the condition of a searched ``CASE WHEN`` or
+    ``IF``, or a search value of ``DECODE(TRUE, ...)``: the slots
+    ``_boolean_tests`` reads. The walk up stops at anything but parentheses,
+    ``AND`` and ``OR``, so a comparison under a ``NOT``, inside any other
+    call, or at the top of the expression, where it is the value the
+    expression returns, is not one.
+    """
+    child, parent = node, node.parent
+    while isinstance(parent, (exp.Paren, exp.And, exp.Or)):
+        child, parent = parent, parent.parent
+    if isinstance(parent, exp.Where):
+        return True
+    if isinstance(parent, exp.DecodeCase):
+        return _is_searched_decode(parent) and any(child is search for search in _decode_search_values(parent))
+    return isinstance(parent, exp.If) and child.arg_key == "this" and not _is_simple_case_branch(parent)
 
 
 def _comparison_token(node) -> str:
@@ -2546,7 +2574,7 @@ def _expression_signature(tree, dialect: str) -> tuple:
     predicates = frozenset(
         [_predicate_token(node) for node in tree.find_all(*_COMPARISONS)]
         + [_predicate_token(comparison) for comparison in _simple_case_comparisons(tree)]
-        + [_predicate_token(comparison) for comparison in _decode_comparisons(tree)]
+        + [_predicate_token(comparison, is_condition=True) for comparison in _decode_comparisons(tree)]
         + [_boolean_test_token(test) for test in _boolean_tests(tree)]
     )
     return tuple(sorted(aggregates)), columns, frozenset(constants), predicates
