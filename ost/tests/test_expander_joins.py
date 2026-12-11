@@ -431,7 +431,7 @@ def test_natural_join_keeps_explicit_logical_field_keys(key, expected, implicit_
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
 
 
-@pytest.mark.parametrize("position", [-1, 0, 3])
+@pytest.mark.parametrize("position", ["-1", "0", "3", "(0)", "(3)", "-(1)", "(-1)"])
 def test_measure_join_rejects_out_of_range_group_by_positions(position, catalog):
     query = (
         "SELECT AGG(e.sum_sal) AS total, e.deptno "
@@ -496,6 +496,22 @@ def test_measure_join_keeps_valid_group_by_positions(select, position, expected,
         f"SELECT {select} FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno "
         f"GROUP BY {position} ORDER BY {position}"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize(
+    ("select", "key", "expected"),
+    [
+        ("e.deptno, AGG(e.sum_sal) AS total", "(1)", [(10, 8750), (20, 10875), (30, 9400)]),
+        ("AGG(e.sum_sal) AS total, e.deptno", "((2))", [(8750, 10), (10875, 20), (9400, 30)]),
+        ("e.deptno, AGG(e.sum_sal) AS total", "(e.deptno)", [(10, 8750), (20, 10875), (30, 9400)]),
+    ],
+)
+def test_measure_join_reads_group_by_keys_in_parentheses(select, key, expected, catalog, connection):
+    query = (
+        f"SELECT {select} FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY {key} ORDER BY e.deptno"
     )
 
     assert connection.execute(expand(query, catalog)).fetchall() == expected
