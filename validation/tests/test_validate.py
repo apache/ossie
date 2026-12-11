@@ -4576,6 +4576,70 @@ def test_expression_context_names_the_declaring_element(kind, dataset_name, expe
     assert expr.context("m") == expected
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "db.s.orders",
+        "SELECT * FROM o",
+        '"my.table"',
+        {"kind": "table", "identifier": ["orders"]},
+        {"kind": "table", "identifier": ["db", "s", "orders"]},
+        {"kind": "table", "identifier": ["prod", "sales", "eu.orders"]},
+        {"kind": "table", "identifier": ["donn\u00e9es", "my table", '"quoted"']},
+        {"kind": "table", "identifier": ["prod", "sales", "eu", "deeper", "orders"]},
+    ],
+)
+def test_schema_accepts_each_source_form(core_schema: dict, source: object) -> None:
+    dataset = {**_ORDERS, "source": source}
+
+    assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "",
+        42,
+        ["db", "s", "orders"],
+        {"identifier": ["db", "s", "orders"]},
+        {"kind": "table"},
+        {"kind": "table", "identifier": "db.s.orders"},
+        {"kind": "table", "identifier": []},
+        {"kind": "table", "identifier": ["db", ""]},
+        {"kind": "table", "identifier": ["db", 2024]},
+        {"kind": "table", "identifier": ["db", None]},
+        {"kind": "table", "identifier": [{"name": "t", "level": "table"}]},
+        {"kind": "table", "identifier": ["db", "t"], "connection": "prod"},
+    ],
+)
+def test_schema_rejects_malformed_sources(core_schema: dict, source: object) -> None:
+    dataset = {**_ORDERS, "source": source}
+
+    assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) != []
+
+
+@pytest.mark.parametrize("kind", ["view", "query", "file", "TABLE"])
+def test_schema_rejects_unknown_kinds_by_name(core_schema: dict, kind: str) -> None:
+    dataset = {**_ORDERS, "source": {"kind": kind, "identifier": ["db", "t"]}}
+
+    errors = _VALIDATE.validate_schema(_document([dataset], []), core_schema)
+
+    assert any("source -> kind" in e and repr(kind) in e and "'table'" in e for e in errors)
+
+
+@pytest.mark.parametrize("source", ["SELECT * FROM db.s.orders", '"my.table"', "db..t"])
+def test_string_sources_keep_their_meaning_without_diagnostics(core_schema: dict, source: str) -> None:
+    dataset = {**_ORDERS, "source": source}
+
+    assert _VALIDATE.validate_document(_document([dataset], []), core_schema) == []
+
+
+def test_dataset_sources_example_is_valid(core_schema: dict) -> None:
+    example = Path(__file__).parents[2] / "examples" / "dataset_sources.yaml"
+
+    assert _VALIDATE.validate_document(yaml.safe_load(example.read_text()), core_schema) == []
+
+
 # ---------------------------------------------------------------------------
 # Issue #279: cross-dialect metric drift and expression purity.
 # Diagnostics come from validate_document, which runs the shipped checker.

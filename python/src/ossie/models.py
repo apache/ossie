@@ -437,6 +437,21 @@ class OssieMetric(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
+class OssieTableSource(BaseModel):
+    """A table or view, named by its parts, outermost first."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["table"]
+    identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+# Only `table` is defined; later kinds join this alias as a discriminated union.
+OssieStructuredSource = OssieTableSource
+# A string keeps its consumer-specific meaning: a table reference or a query.
+OssieSource = Annotated[str, Field(min_length=1)] | OssieStructuredSource
+
+
 def _distinct(names: list[str]) -> list[str]:
     """Mirror the schema's `uniqueItems`, which `Field` cannot express.
 
@@ -459,7 +474,7 @@ class OssieDataset(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(..., min_length=1)
-    source: str = Field(..., min_length=1)
+    source: OssieSource
     # The schema gives both `minItems: 1`, as it does the relationship column arrays.
     # An empty key names nothing, and `Field` mirrors minItems as `min_length` here.
     # Each key is also `uniqueItems`: one that names a field twice declares fewer

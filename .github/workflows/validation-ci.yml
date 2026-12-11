@@ -33,6 +33,7 @@ on:
       - "examples/people*.yaml"
       - "examples/tpcds_semantic_model.yaml"
       - "examples/renamed_fields.yaml"
+      - "examples/dataset_sources.yaml"
       - "examples/minimal.yaml"
       - "examples/minimal.json"
       - "examples/foaf_owl_import.yaml"
@@ -105,6 +106,9 @@ jobs:
 
       - name: Validate renamed-fields example
         run: uv run validation/validate.py examples/renamed_fields.yaml
+
+      - name: Validate dataset sources example
+        run: uv run validation/validate.py examples/dataset_sources.yaml
 
       - name: Validate minimal examples
         run: |

@@ -169,7 +169,7 @@ Logical datasets represent business entities or concepts (fact and dimension tab
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the dataset |
-| `source` | string | Yes | Reference to underlying physical table/view (e.g., `database.schema.table`) or query |
+| `source` | string/object | Yes | The table or view that holds the dataset's rows. See [Source](#source). |
 | `primary_key` | array | No | Dataset fields that uniquely identify rows, each named once |
 | `unique_keys` | array of arrays | No | Array of unique key definitions, each a list of dataset fields naming each field once |
 | `description` | string | No | Human-readable description |
@@ -177,6 +177,24 @@ Logical datasets represent business entities or concepts (fact and dimension tab
 | `fields` | array | No | Row-level attributes for grouping, filtering, and metric expressions |
 | `metrics` | array | No | Dataset-scoped metrics that semantically belong to this dataset; expressions reference its declared fields by single-part name and its source columns as `source.column`, and resolve entirely within it. When the `source` is a measure relation, they may evaluate its measures with `AGG(source.measure)`. See [Metric Scoping](#metric-scoping). |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
+
+### Source
+
+`source` is a string or an object with a `kind`.
+
+```yaml
+# A string: a table reference or a query
+source: sales.public.orders
+
+# A table, named by its parts
+source:
+  kind: table
+  identifier: [sales, public, orders]
+```
+
+- A string `source` names a table or view, or holds a query, as in earlier versions. Its interpretation is consumer-specific and often tied to vendor-specific extensions. Telling a table reference from a query, or splitting a name into parts, can require knowledge of the underlying database.
+- `kind: table` names one table or view explicitly. `identifier` is an ordered list of non-empty strings, outermost first, and the last part names the table or view. Each part is one name as stored, so a part may contain `.` and is not quoted. This specification does not assign levels such as catalog or schema to the parts.
+- This version defines one kind, `table`. Later versions may add others. A consumer MUST reject a source whose `kind` it does not support.
 
 ### Primary Key Examples
 
@@ -1056,6 +1074,7 @@ including rationale and migration impact for consumers, see the
 
 - **0.3.0.dev0** (Unreleased): In-development next minor release. Schema is mutable; do not depend on this version in production.
   - Replaces `0.2.0.dev0`: there is no 0.2.0 release. Documents that declare `version: 0.2.0.dev0` must declare `0.3.0.dev0`.
+  - `source` may also be an object with `kind: table` and an `identifier` list of name parts. String sources are unchanged. Consumers reject a `kind` they do not support. See [Source](#source).
   - Breaking: `custom_extensions` is renamed to `nonportable_extensions`. The old name is not accepted. `data` is an object, not a JSON-encoded string. A date, a timestamp, or a non-finite float under `data` is a schema error. See [Non-portable Extensions](#non-portable-extensions).
   - Breaking: the `dialects` key of an expression is renamed to `nonportable_dialects`. The old name is not accepted. Only the key changes; its entries and the rules for `sql` are the same. See [Expression Object](#expression-object).
   - Breaking: an `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque like any other entry. The top-level `sql` is the only portable form, and the rule that it is authoritative over such an entry is removed. A document whose portable form was such an entry moves its text into `sql`. See [Expression Object](#expression-object).
