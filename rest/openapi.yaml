@@ -144,7 +144,7 @@ paths:
       operationId: createModel
       summary: Create a semantic model
       requestBody:
-        $ref: "#/components/requestBodies/OssieDocument"
+        $ref: "#/components/requestBodies/ModelDocument"
       responses:
         "201":
           description: Model created.
@@ -153,7 +153,7 @@ paths:
             Ossie-Entity-Version: { $ref: "#/components/headers/EntityVersion" }
             Location: { schema: { type: string, format: uri-reference } }
           content:
-            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/OssieDocument" } }
+            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -183,7 +183,7 @@ paths:
             ETag: { $ref: "#/components/headers/ETag" }
             Ossie-Entity-Version: { $ref: "#/components/headers/EntityVersion" }
           content:
-            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/OssieDocument" } }
+            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
         "304": { description: "Not modified." }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -223,7 +223,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/EntityVersion"
       requestBody:
-        $ref: "#/components/requestBodies/OssieDocument"
+        $ref: "#/components/requestBodies/ModelDocument"
       responses:
         "200":
           description: Model replaced.
@@ -231,7 +231,7 @@ paths:
             ETag: { $ref: "#/components/headers/ETag" }
             Ossie-Entity-Version: { $ref: "#/components/headers/EntityVersion" }
           content:
-            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/OssieDocument" } }
+            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -264,6 +264,11 @@ paths:
       tags: [Validation]
       operationId: validateModel
       summary: Validate a document without storing it
+      description: |
+        Validates the document against the Ossie core specification only, so it
+        accepts any `name` the core specification accepts. A valid document can
+        still be rejected by `POST /v1/models` when its `name` does not match
+        `^[A-Za-z0-9_-]+$`.
       requestBody:
         $ref: "#/components/requestBodies/OssieDocument"
       responses:
@@ -314,10 +319,12 @@ components:
     EntityVersion:
       name: Ossie-Entity-Version
       in: header
-      required: true
       description: |
-        Entity version of the model the client last received. A value that is
-        not the model's current entity version is answered with `409`.
+        Entity version of the model the client last received. Clients MUST send
+        it: a missing header is answered with `428`, and a value that is not the
+        model's current entity version with `409`. It is not marked `required`
+        so that a server validating requests against this document still
+        answers a missing header with `428`.
       schema: { type: string }
     IfNoneMatch:
       name: If-None-Match
@@ -339,6 +346,10 @@ components:
       required: true
       content:
         application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/OssieDocument" } }
+    ModelDocument:
+      required: true
+      content:
+        application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
 
   schemas:
     OssieDocument:
@@ -353,7 +364,7 @@ components:
           description: Ossie specification version of the document (must be in `ServerConfig.spec_versions`).
         name:
           type: string
-          pattern: "^[A-Za-z0-9_-]+$"
+          minLength: 1
           description: Case-sensitive model name.
         description:
           type: string
@@ -373,6 +384,17 @@ components:
         nonportable_extensions:
           type: array
           items: { type: object }
+
+    ModelDocument:
+      description: |
+        An Ossie document stored as a model. Its `name` is also the model's path
+        segment, so it must match `^[A-Za-z0-9_-]+$`, which is stricter than the
+        core specification; a name that does not match is answered with `400`.
+      allOf:
+        - $ref: "#/components/schemas/OssieDocument"
+        - type: object
+          properties:
+            name: { type: string, pattern: "^[A-Za-z0-9_-]+$" }
 
     ModelSummary:
       type: object
@@ -453,9 +475,8 @@ components:
             Kind of finding. The set is open: clients MUST accept codes they do not
             know. Defined warning codes:
 
-            * `no_portable_expression`: an expression has neither `sql` nor an
-              `OSSIE_SQL_2026` entry in `nonportable_dialects`, so only tools that
-              know one of its vendor dialects can use it.
+            * `no_portable_expression`: an expression has no top-level `sql`, so
+              only tools that know one of its `nonportable_dialects` can use it.
             * `not_checked`: the server did not validate this dialect expression or
               `nonportable_extensions` entry, so a valid result says nothing about it.
           examples: [no_portable_expression, not_checked]
