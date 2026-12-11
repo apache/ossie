@@ -148,6 +148,8 @@ datasets:
     metrics:
       - name: sum_sal
         expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: SUM(sal)}]}
+      - name: double_sal
+        expression: {sql: SUM(sal + sal)}
       - name: ansi_count
         expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: COUNT(*)}]}
       - name: max_sal
@@ -383,6 +385,36 @@ FROM (
   FROM scott.emp AS staff
 )
 |_} : string
+
+# The generated input alias for a measure must not replace an alias the
+# query already uses. Alias matching is case-insensitive, and a measure
+# that uses its input twice must still project that input only once.
+executeExpand(
+  select agg(double_sal) as result
+  from (
+    select 0 as sal,
+      1 as "double_sal$sal",
+      2 as "DOUBLE_SAL$SAL2",
+      double_sal
+    from m.staff
+  ) t);
+> {_|
+SELECT
+  SUM("double_sal$sal3" + "double_sal$sal3") AS result
+FROM (
+  SELECT
+    0 AS sal,
+    1 AS "double_sal$sal",
+    2 AS "DOUBLE_SAL$SAL2",
+    sal AS "double_sal$sal3"
+  FROM scott.emp AS staff
+) AS t
+|_} : string
++----------+
+| result   |
++----------+
+| 58050.00 |
++----------+
 expand(with t as (select ansi_count as c from m.staff) select agg(c) from t);
 > {_|
 WITH t AS (

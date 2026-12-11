@@ -856,24 +856,33 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
     # Project each column that a measure needs, under its own name if
     # the SELECT does not use that name for something else.
     projected = {item.alias_or_name.lower(): item for item in items}
+    aliases: dict[str, str] = {}
     for name, expression in output.items():
         if isinstance(expression, ValueError):
             continue
         expression = expression.copy()
         for column in list(expression.find_all(exp.Column)):
-            existing = projected.get(column.name.lower())
-            if isinstance(existing, exp.Column) and existing.name.lower() == column.name.lower():
+            key = column.name.lower()
+            existing = projected.get(key)
+            if isinstance(existing, exp.Column):
                 continue
-            new_name = column.name
-            if existing is not None:
-                new_name = f"{name}${column.name}"
-            if new_name.lower() not in projected:
+            if existing is None:
                 item = exp.column(column.name)
-                if new_name != column.name:
-                    item = exp.alias_(item, new_name, quoted=True)
+                items.append(item)
+                projected[key] = item
+                column.replace(item.copy())
+                continue
+            if key not in aliases:
+                base = new_name = f"{name}${column.name}"
+                i = 1
+                while new_name.lower() in projected:
+                    i += 1
+                    new_name = f"{base}{i}"
+                item = exp.alias_(exp.column(column.name), new_name, quoted=True)
                 items.append(item)
                 projected[new_name.lower()] = item
-            column.replace(exp.column(exp.to_identifier(new_name, quoted=new_name != column.name)))
+                aliases[key] = new_name
+            column.replace(exp.column(exp.to_identifier(aliases[key], quoted=True)))
         output[name] = expression
     select.set("expressions", items or [exp.Star()])
     return output
