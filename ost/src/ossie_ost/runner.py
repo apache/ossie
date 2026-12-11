@@ -36,7 +36,7 @@ import struct
 import threading
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
@@ -555,7 +555,7 @@ class Function:
 
 def _connect(session: Session, name: str) -> None:
     session.connect(name)
-    session.catalog = Catalog()
+    session.catalog = replace(session.catalog, models={}, views={})
 
 
 def _set(session: Session, name: str, value: object) -> None:
@@ -606,7 +606,7 @@ def _lower_sql(session: Session, model: str, query: str) -> str:
 def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table | Error | None]:
     lowering = _lower(session, model, query)
     # Expand over the model with the measures that the lowering added.
-    catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
+    catalog = replace(session.catalog, models={**session.catalog.models, model.lower(): lowering.model})
     try:
         expanded = expand(lowering.sql, catalog)
         table = session.query(expanded, False)
@@ -685,7 +685,7 @@ class Session:
         self.script_dir = Path(script_dir).resolve() if script_dir is not None else None
         self.functions = {**BUILTINS, **(extra or {})}
         self.properties: dict[str, object] = dict(PROPERTIES)
-        self.catalog = Catalog()
+        self.catalog = Catalog(table_columns=self._table_columns)
         self.fatal_errors: list[tuple[int, str]] = []
         # Fatal errors of scripts that the current command ran with the
         # ost function.
@@ -701,6 +701,12 @@ class Session:
         if self._connection is None:
             self.connect("empty")
         return self._connection
+
+    def _table_columns(self, name: str) -> list[str] | None:
+        try:
+            return self.connection.table(name).columns
+        except duckdb.CatalogException:
+            return None
 
     def connect(self, name: str) -> None:
         if name == "empty":
