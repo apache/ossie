@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterator
 from enum import Enum
 from typing import Annotated, Any, Literal, Self
@@ -533,6 +534,24 @@ class OssieRelationship(BaseModel):
 OssieVersion = Literal["0.3.0.dev0"]
 
 
+# PyYAML leaves some YAML 1.2 Core numbers plain when writing strings,
+# e.g. 1e3, 08 and 0o77. A 1.2 reader then changes their type, even as keys.
+_YAML_12_NUMBER = re.compile(r"0o[0-7]+|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+
+
+class _DocumentDumper(yaml.SafeDumper):
+    """Preserve string keys and values across YAML readers."""
+
+    def represent_scalar(self, tag: str, value: str, style: str | None = None) -> yaml.ScalarNode:
+        if tag == "tag:yaml.org,2002:str":
+            if "\x85" in value:
+                # A literal NEXT LINE is folded into whitespace by YAML 1.1 readers.
+                style = '"'
+            elif _YAML_12_NUMBER.fullmatch(value):
+                style = "'"
+        return super().represent_scalar(tag, value, style)
+
+
 class OssieDocument(BaseModel):
     """The root of an Ossie file: the `version` it declares and how it is read and written.
 
@@ -563,7 +582,7 @@ class OssieDocument(BaseModel):
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
         data = self.model_dump(mode="json", **kwargs)
-        return yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        return yaml.dump(data, Dumper=_DocumentDumper, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def to_ossie_json(self, **kwargs: Any) -> str:
         """Serialize to Ossie JSON using aliases and omitting optional fields set to None.
