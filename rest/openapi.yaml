@@ -1,0 +1,532 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+openapi: 3.1.0
+info:
+  title: Apache Ossie REST API
+  version: 0.1.0
+  description: |
+    > **Beta**: This specification is in beta and may change in a backward-incompatible way.
+
+    Standard REST API to produce, consume and orchestrate Apache Ossie semantic
+    models. It is meant to be implemented by metadata and data catalogs, and
+    consumed by query engines, BI tools and AI agents, so that clients can use
+    Ossie without knowing the server implementation.
+
+    ## Versioning
+
+    Operations live under an API version prefix (`/v1/...`). `GET /config` is
+    unversioned and stays at the same path as the API evolves, so a client can
+    discover which API versions a server implements before calling any of them.
+
+    ## Media types
+
+    A semantic model document (see `core-spec/ossie-schema.json`) is exchanged as
+    `application/vnd.ossie+json`. YAML remains the authoring format; clients
+    convert locally before calling the API.
+
+    The media type takes a `version` parameter naming a spec line, for example
+    `application/vnd.ossie+json; version="0.3"` meaning any `0.3.x` document.
+    Servers MUST include it in the `Content-Type` of every response that carries
+    a model document. Clients MAY send it in `Accept` and `Content-Type` as a
+    hint; the required `version` field of the document body is authoritative.
+
+    A server that cannot serve the line requested in `Accept` answers `406`. A
+    request document whose `version` is a string not in `ServerConfig.spec_versions`
+    is answered with `415`, so a client can tell a document the server cannot
+    read from one that does not conform (`422` on `/v1/models`, `valid: false`
+    on `/v1/validate`).
+
+    Clients SHOULD send an `Accept` header on every request (`application/vnd.ossie+json`
+    for model documents, `application/json` for metadata and validation endpoints).
+
+    ## Optimistic concurrency
+
+    Every model has an entity version: an opaque string the server assigns when
+    the model is created and changes on every successful replace. It identifies
+    the model revision, not its encoding, so it is the same for every
+    representation and content encoding. Servers MUST NOT reuse an entity version
+    for the same model name, even after the model is deleted and created again.
+
+    Servers return the entity version in the `Ossie-Entity-Version` header of
+    every model response and in `ModelSummary.entity_version`. `PUT` and `DELETE`
+    on `/v1/models/{name}` MUST send `Ossie-Entity-Version` with the entity version
+    the client last received. A missing header is answered with `428`; a value
+    that is not the model's current entity version is answered with `409`.
+    Gateways and reverse proxies MUST forward `Ossie-Entity-Version` unchanged.
+
+    ## Caching
+
+    Model responses also carry an `ETag` (RFC 9110). A `GET` or `HEAD` with
+    `If-None-Match` is answered with `304` when the representation has not
+    changed. ETags are for caching only, not for concurrency control: an
+    intermediary that re-compresses a response may weaken or change them.
+
+    ## Extensibility
+
+    Servers MAY add vendor-specific response fields and custom operations on
+    paths that do not overlap with standard Ossie paths (custom paths follow
+    their own versioning). Clients MUST ignore response fields they do not know.
+servers:
+  - url: "{base_url}"
+    variables:
+      base_url:
+        default: http://localhost:8080
+        description: Base URL where the catalog mounts the Ossie REST API.
+security:
+  - bearerAuth: []
+tags:
+  - name: Models
+    description: Create, read, update and delete semantic models.
+  - name: Validation
+    description: Validate a document against the Ossie core specification.
+  - name: Discovery
+    description: Server capabilities.
+
+paths:
+  /config:
+    get:
+      tags: [Discovery]
+      operationId: getConfig
+      summary: Describe what this server supports
+      description: |
+        Unversioned so that clients can discover the API versions a server
+        implements. A later API version MAY add a `/vN/config` endpoint for
+        settings specific to that version.
+      security:
+        - {}
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Server capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerConfig"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "5XX": { $ref: "#/components/responses/ServerError" }
+
+  /v1/models:
+    get:
+      tags: [Models]
+      operationId: listModels
+      summary: List semantic models
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+        - name: name_contains
+          in: query
+          description: Return only models whose name contains this text.
+          schema: { type: string }
+      responses:
+        "200":
+          description: A page of model summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListModelsResponse"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "5XX": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Models]
+      operationId: createModel
+      summary: Create a semantic model
+      requestBody:
+        $ref: "#/components/requestBodies/ModelDocument"
+      responses:
+        "201":
+          description: Model created.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+            Ossie-Entity-Version: { $ref: "#/components/headers/EntityVersion" }
+            Location: { schema: { type: string, format: uri-reference } }
+          content:
+            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "406": { $ref: "#/components/responses/NotAcceptable" }
+        "409": { $ref: "#/components/responses/ModelExists" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidModel" }
+        "5XX": { $ref: "#/components/responses/ServerError" }
+
+  /v1/models/{name}:
+    parameters:
+      - $ref: "#/components/parameters/ModelName"
+    get:
+      tags: [Models]
+      operationId: getModel
+      summary: Get a semantic model
+      description: |
+        The representation is chosen from `Accept`. Without an `Accept` header the
+        server returns `application/vnd.ossie+json`.
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The model.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+            Ossie-Entity-Version: { $ref: "#/components/headers/EntityVersion" }
+          content:
+            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
+        "304": { description: "Not modified." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "406": { $ref: "#/components/responses/NotAcceptable" }
+        "5XX": { $ref: "#/components/responses/ServerError" }
+    head:
+      tags: [Models]
+      operationId: headModel
+      summary: Get a semantic model's metadata without its body
+      description: |
+        Same as `GET` without a response body, so a client can poll the current
+        `Ossie-Entity-Version` and `ETag` cheaply.
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The model exists.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+            Ossie-Entity-Version: { $ref: "#/components/headers/EntityVersion" }
+        "304": { description: "Not modified." }
+        "400": { description: "Invalid model name." }
+        "401": { description: "Missing or invalid credentials." }
+        "403": { description: "Authenticated principal is not authorized to perform this operation." }
+        "404": { description: "Model not found." }
+        "406": { description: "No representation matches Accept." }
+        "5XX": { description: "Server error." }
+    put:
+      tags: [Models]
+      operationId: replaceModel
+      summary: Replace a semantic model
+      description: |
+        The path `{name}` MUST match the `name` field in the document body
+        (case-sensitive); a mismatch is answered with `400`.
+      parameters:
+        - $ref: "#/components/parameters/EntityVersion"
+      requestBody:
+        $ref: "#/components/requestBodies/ModelDocument"
+      responses:
+        "200":
+          description: Model replaced.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+            Ossie-Entity-Version: { $ref: "#/components/headers/EntityVersion" }
+          content:
+            application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "406": { $ref: "#/components/responses/NotAcceptable" }
+        "409": { $ref: "#/components/responses/StaleEntityVersion" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidModel" }
+        "428": { $ref: "#/components/responses/EntityVersionRequired" }
+        "5XX": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Models]
+      operationId: deleteModel
+      summary: Delete a semantic model
+      parameters:
+        - $ref: "#/components/parameters/EntityVersion"
+      responses:
+        "204": { description: "Model deleted." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/StaleEntityVersion" }
+        "428": { $ref: "#/components/responses/EntityVersionRequired" }
+        "5XX": { $ref: "#/components/responses/ServerError" }
+
+  /v1/validate:
+    post:
+      tags: [Validation]
+      operationId: validateModel
+      summary: Validate a document without storing it
+      description: |
+        Validates the document against the Ossie core specification only. The
+        request body can be any JSON object, so a document that does not conform
+        (for example one without `datasets`, or without a string `version`) is
+        answered with `200`, `valid: false` and its diagnostics, instead of being
+        rejected by request validation. A body that is not a JSON object is
+        answered with `400`.
+
+        A document whose `version` is a string not in `ServerConfig.spec_versions`
+        is answered with `415`, not `valid: false`: a server that only reads 0.3
+        cannot tell whether a 0.4 document conforms.
+
+        A valid document can still be rejected by `POST /v1/models` when its
+        `name` does not match `^[A-Za-z0-9_-]+$`.
+      requestBody:
+        required: true
+        content:
+          application/vnd.ossie+json:
+            schema:
+              type: object
+              description: |
+                The document to validate, expected to be an `OssieDocument`. Only
+                being a JSON object is enforced here; conformance to the core
+                specification is reported in the `ValidationResult`.
+      responses:
+        "200":
+          description: Validation outcome; `valid` is false when the document does not conform.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "5XX": { $ref: "#/components/responses/ServerError" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: OAuth2 access token or equivalent. Servers MAY support other schemes.
+
+  headers:
+    ETag:
+      description: |
+        RFC 9110 entity-tag of this representation, for caching with
+        `If-None-Match`. Not a concurrency token: use `Ossie-Entity-Version`.
+      schema: { type: string }
+    EntityVersion:
+      description: |
+        Current entity version of the model: opaque, the same for every
+        representation, and changed on every successful replace.
+      schema: { type: string }
+
+  parameters:
+    ModelName:
+      name: name
+      in: path
+      required: true
+      description: |
+        Case-sensitive model name. Must match `^[A-Za-z0-9_-]+$`; a name that
+        does not match is answered with `400`. On `PUT`, a path `name` that
+        differs from the document body's `name` is answered with `400`.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]+$"
+    EntityVersion:
+      name: Ossie-Entity-Version
+      in: header
+      description: |
+        Entity version of the model the client last received. Clients MUST send
+        it: a missing header is answered with `428`, and a value that is not the
+        model's current entity version with `409`. It is not marked `required`
+        so that a server validating requests against this document still
+        answers a missing header with `428`.
+      schema: { type: string }
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      description: ETags of cached representations; `304` when one of them is still current.
+      schema: { type: string }
+    PageSize:
+      name: page_size
+      in: query
+      description: Maximum number of items to return. Servers MAY return fewer items per page.
+      schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+    PageToken:
+      name: page_token
+      in: query
+      schema: { type: string }
+
+  requestBodies:
+    ModelDocument:
+      required: true
+      content:
+        application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/ModelDocument" } }
+
+  schemas:
+    OssieDocument:
+      description: |
+        A semantic model document conforming to the Ossie core specification
+        (`core-spec/ossie-schema.json`) for the document's `version`.
+      type: object
+      required: [version, name, datasets]
+      properties:
+        version:
+          type: string
+          description: |
+            Ossie specification version of the document. A version not in
+            `ServerConfig.spec_versions` is answered with `415`.
+        name:
+          type: string
+          minLength: 1
+          description: Case-sensitive model name.
+        description:
+          type: string
+        ai_context:
+          oneOf:
+            - type: string
+            - type: object
+        datasets:
+          type: array
+          items: { type: object }
+        relationships:
+          type: array
+          items: { type: object }
+        metrics:
+          type: array
+          items: { type: object }
+        nonportable_extensions:
+          type: array
+          items: { type: object }
+
+    ModelDocument:
+      description: |
+        An Ossie document stored as a model. Its `name` is also the model's path
+        segment, so it must match `^[A-Za-z0-9_-]+$`, which is stricter than the
+        core specification; a name that does not match is answered with `400`.
+      allOf:
+        - $ref: "#/components/schemas/OssieDocument"
+        - type: object
+          properties:
+            name: { type: string, pattern: "^[A-Za-z0-9_-]+$" }
+
+    ModelSummary:
+      type: object
+      required: [name, version, entity_version]
+      properties:
+        name: { type: string, pattern: "^[A-Za-z0-9_-]+$" }
+        description: { type: string }
+        version:
+          type: string
+          description: Ossie specification version of the document. Not a model revision; see `entity_version`.
+        entity_version:
+          type: string
+          description: Current entity version of the model, as returned in the `Ossie-Entity-Version` header.
+        updated_at:
+          type: string
+          format: date-time
+          description: When the current entity version was written.
+
+    ListModelsResponse:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          items: { $ref: "#/components/schemas/ModelSummary" }
+        next_page_token:
+          type: [string, "null"]
+
+    ServerConfig:
+      type: object
+      required: [api_versions, spec_versions, media_types]
+      properties:
+        api_versions:
+          type: array
+          items: { type: string }
+          description: |
+            Versions of this REST API the server implements. Each one is the
+            path prefix of its operations (`v1` serves `/v1/...`).
+          examples: [["v1"]]
+        spec_versions:
+          type: array
+          items: { type: string }
+          description: Ossie spec versions the server can read and write.
+          examples: [["0.3.0.dev0"]]
+        media_types:
+          type: array
+          items: { type: string }
+          examples: [["application/vnd.ossie+json"]]
+        features:
+          type: array
+          items: { type: string }
+          description: |
+            Optional server capabilities. The set is open: clients MUST accept
+            feature names they do not know. Defined values: `models`, `validate`.
+          examples: [["models", "validate"]]
+
+    ValidationResult:
+      type: object
+      required: [valid, errors, warnings]
+      properties:
+        valid: { type: boolean, description: False when `errors` is not empty. Warnings do not affect it. }
+        errors:
+          type: array
+          items: { $ref: "#/components/schemas/Diagnostic" }
+        warnings:
+          type: array
+          items: { $ref: "#/components/schemas/Diagnostic" }
+
+    Diagnostic:
+      description: A validation error or warning finding about an Ossie document.
+      type: object
+      required: [code, message]
+      properties:
+        path: { type: string, description: "JSON Pointer into the document, when the finding has a location in it." }
+        code:
+          type: string
+          description: |
+            Kind of finding. The set is open: clients MUST accept codes they do not
+            know. Defined warning codes:
+
+            * `no_portable_expression`: an expression has no top-level `sql`, so
+              only tools that know one of its `nonportable_dialects` can use it.
+            * `not_checked`: the server did not validate this dialect expression or
+              `nonportable_extensions` entry, so a valid result says nothing about it.
+          examples: [no_portable_expression, not_checked]
+        message: { type: string }
+
+    Error:
+      description: RFC 9457 problem details.
+      type: object
+      required: [title, status]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        errors:
+          type: array
+          description: Validation diagnostics when `status` is `422`.
+          items: { $ref: "#/components/schemas/Diagnostic" }
+
+  responses:
+    BadRequest: { description: "Malformed request, invalid model name, or path name does not match document name.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Unauthorized: { description: "Missing or invalid credentials.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Forbidden: { description: "Authenticated principal is not authorized to perform this operation.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    NotFound: { description: "Resource not found.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    NotAcceptable: { description: "No representation matches Accept, for example when its version parameter names a spec line the server cannot serve.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    ModelExists: { description: "A model with the document's name already exists.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    StaleEntityVersion: { description: "Ossie-Entity-Version is not the model's current entity version.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    ContentTooLarge: { description: "Request body exceeds the server's size limit.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    UnsupportedMediaType: { description: "Content-Type not supported, or the request document's version is not in ServerConfig.spec_versions.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    InvalidModel: { description: "Well-formed and in a supported version, but does not conform to the Ossie specification.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    EntityVersionRequired: { description: "Ossie-Entity-Version header is required.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    ServerError: { description: "Server error, such as an internal failure (500) or temporary unavailability (503).", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
