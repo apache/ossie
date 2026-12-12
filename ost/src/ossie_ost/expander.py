@@ -394,6 +394,7 @@ def _expand_select(
         evaluated = True
     if evaluated:
         return {}
+    _expand_shadowed_star(select, relation, ctes, outputs)
     output = _project_measures(select, alias, measures)
     if output and select.args.get("distinct"):
         raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
@@ -522,6 +523,21 @@ def _expand_implicit_joins(
             left_columns = None if left_columns is None or right_columns is None else left_columns | right_columns
 
 
+def _query_output(
+    relation: exp.Expression,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> tuple[_QueryOutput | None, list[str]]:
+    """Return a subquery or CTE's original output and any column-list aliases."""
+    aliases = relation.alias_column_names
+    query = relation.this if isinstance(relation, exp.Subquery) else None
+    if isinstance(relation, exp.Table) and not relation.db:
+        query = ctes.get(relation.name.lower())
+        if query is not None and isinstance(query.parent, exp.CTE):
+            aliases = aliases or query.parent.alias_column_names
+    return outputs.get(id(query)), aliases
+
+
 def _relation_columns(
     relation: exp.Expression,
     catalog: Catalog,
@@ -529,19 +545,14 @@ def _relation_columns(
     outputs: dict[int, _QueryOutput],
 ) -> set[str] | None:
     """Return known model/query output names, or None if the schema is unknown."""
-    aliases = relation.alias_column_names
     names: list[str | None]
     if isinstance(relation, exp.Table) and (dataset := catalog.dataset(relation)) is not None:
+        aliases = relation.alias_column_names
         if dataset.fields is None:
             return None
         names = [field.name for field in dataset.fields] + [metric.name for metric in dataset.metrics or []]
     else:
-        query = relation.this if isinstance(relation, exp.Subquery) else None
-        if isinstance(relation, exp.Table) and not relation.db:
-            query = ctes.get(relation.name.lower())
-            if query is not None and isinstance(query.parent, exp.CTE):
-                aliases = aliases or query.parent.alias_column_names
-        output = outputs.get(id(query))
+        output, aliases = _query_output(relation, ctes, outputs)
         if output is None or "*" in output.columns:
             return None
         names = output.columns
@@ -839,6 +850,50 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     if alias is not None:
         source.set("alias", alias.copy())
     return source
+
+
+def _expand_shadowed_star(
+    select: exp.Select,
+    relation: exp.Expression,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> None:
+    """Expand a plain star if a SELECT alias would shadow a hidden measure input."""
+    aliases = {item.alias.lower() for item in select.expressions if item.alias}
+    if not aliases or not any(item.is_star for item in select.expressions):
+        return
+    output, column_aliases = _query_output(relation, ctes, outputs)
+    if output is None or column_aliases or "*" in output.columns:
+        return
+    names = [name for name in output.columns if name is not None]
+    visible = {name.lower() for name in names}
+    if len(visible) != len(output.columns):
+        return  # Unknown or duplicate names cannot be expanded unambiguously.
+
+    # For example, (SELECT sum_sal FROM emp) projects sal for SUM(sal).
+    # In SELECT 0 AS sal, t.*, only sum_sal belongs to the logical star.
+    hidden = aliases - visible
+    if not any(
+        column.name.lower() in hidden
+        for measure in output.measures.values()
+        if not isinstance(measure, ValueError)
+        for column in measure.find_all(exp.Column)
+    ):
+        return
+
+    # Let _project_measures allocate aliases as it would for an explicit list.
+    items = []
+    for item in select.expressions:
+        star = item.this if isinstance(item, exp.Column) else item
+        if (
+            isinstance(star, exp.Star)
+            and not any(star.args.values())
+            and (not isinstance(item, exp.Column) or item.table.lower() == relation.alias_or_name.lower())
+        ):
+            items.extend(exp.column(name, quoted=True) for name in names)
+        else:
+            items.append(item)
+    select.set("expressions", items)
 
 
 def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Measures:

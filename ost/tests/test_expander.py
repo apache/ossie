@@ -98,6 +98,41 @@ datasets:
     return catalog
 
 
+@pytest.fixture
+def staff_connection():
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute("CREATE TABLE scott.emp AS SELECT * FROM (VALUES (10, 10), (10, 20), (20, 40)) t(deptno, sal)")
+        yield db
+
+
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal", "0 AS sal, *", "*, 0 AS sal", "0 AS sal, sum_sal"])
+@pytest.mark.parametrize("cte", [False, True])
+def test_star_keeps_a_hidden_measure_input_separate(items, cte, staff_connection):
+    source = "SELECT sum_sal FROM m.staff"
+    prefix = f"WITH t AS ({source}) " if cte else ""
+    relation = "t" if cte else f"({source}) t"
+    query = f"{prefix}SELECT SUM(sal), AGG(sum_sal) FROM (SELECT {items} FROM {relation}) u"
+
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(0, 70)]
+
+
+@pytest.mark.parametrize(
+    ("items", "outer", "expected"),
+    [
+        ('0 AS "SAL", t.*', "deptno, SUM(sal), AGG(s)", [(10, 0, 30), (20, 0, 40)]),
+        ('0 AS sal, 1 AS "S$SAL", t.*', 'deptno, SUM("S$SAL"), AGG(s)', [(10, 2, 30), (20, 1, 40)]),
+        ("1 AS label, t.*", "deptno, SUM(label), AGG(s)", [(10, 2, 30), (20, 1, 40)]),
+        ("t.*", "deptno, AGG(s)", [(10, 30), (20, 40)]),
+        ("0 AS sal, deptno, s", "deptno, SUM(sal), AGG(s)", [(10, 0, 30), (20, 0, 40)]),
+    ],
+)
+def test_star_retains_fields_and_renamed_measures(items, outer, expected, staff_connection):
+    query = f"SELECT {outer} FROM (SELECT {items} FROM (SELECT deptno, sum_sal AS s FROM m.staff) t) u GROUP BY deptno ORDER BY 1"
+
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == expected
+
+
 @pytest.mark.parametrize(
     "sql",
     [
