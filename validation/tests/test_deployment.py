@@ -331,6 +331,20 @@ def test_deployment_does_not_warn_when_a_dataset_has_nonportable_forms(offline, 
     assert _cross_check(tmp_path, deployment, model) == []
 
 
+def test_deployment_does_not_warn_when_a_dataset_has_an_opaque_portable_dialect_entry(offline, tmp_path):
+    # An OSSIE_SQL_2026 entry in nonportable_dialects is opaque and treated
+    # like any other dialect (spec_changes.md, #868), so its dependencies are
+    # unknown here too and the interface cannot be derived.
+    model = _semantic_model()
+    model["datasets"][0]["fields"][1]["expression"]["nonportable_dialects"] = [
+        {"dialect": "OSSIE_SQL_2026", "expression": "gross_amount - discount_amount - tax_amount"}
+    ]
+    deployment = _deployment()
+    deployment["sources"][0]["columns"]["TAX_AMOUNT"] = "tax_usd"
+
+    assert _cross_check(tmp_path, deployment, model) == []
+
+
 def _model_with_derived(query: str) -> dict:
     model = _semantic_model()
     model["datasets"].append(
