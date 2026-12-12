@@ -737,6 +737,10 @@ def _expand_join(
             if child is None:
                 continue
             new = child.transform(replace_keys, copy=False)
+            # A SELECT item that is a grouping key keeps its output name,
+            # such as customer_id rather than g2.
+            if arg == "expressions" and isinstance(child, exp.Column) and new.alias_or_name != child.alias_or_name:
+                new = exp.alias_(new, child.this.copy())
             if new is not child:
                 child.replace(new)
     for node, subquery in subqueries:

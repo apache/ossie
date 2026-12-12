@@ -580,8 +580,8 @@ that are deterministic:
 
 `lower(model, query)`
 : Returns the lowering of *query*, a query of the Wide Table Query
-  Interface (Layer 3) over the model *model*, in the JSON binding of
-  Section 3.7 of `core-spec/wide_table_semantics.md`. The lowering is
+  Interface (Layer 3) over the model *model*, in the JSON query
+  representation of Section 3.7 of `core-spec/wide_table_semantics.md`. The lowering is
   the Layer 2 query of Section 5 of that specification: a `SELECT`
   over the relations of *model*, with a `LEFT JOIN` for each step of
   each path, that evaluates each metric with `AGG()`. A query whose
