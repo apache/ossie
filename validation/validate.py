@@ -44,9 +44,10 @@ Ontology documents (--schema ontology/ontology.json) are checked for unique
 concept and relationship names, valid namespace-prefix IRIs, and for extends,
 identify_by, roles and QName prefixes that resolve to something declared, and
 for EntityType / ValueType extends rules and the arity each relationship
-multiplicity needs (ontology.md). Each ontology_mappings semantic model gets
-the same core checks as a standalone model, with the mapping path on every
-diagnostic.
+multiplicity needs (ontology.md). The derived_by and requires expressions are
+not parsed, and a document that has any gets a warning that counts them. Each
+ontology_mappings semantic model gets the same core checks as a standalone
+model, with the mapping path on every diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
@@ -3280,6 +3281,29 @@ def validate_semantic_model(data: dict) -> list[str]:
     return errors
 
 
+def _unparsed_rules_warning(data: dict, components: list[dict]) -> ValidationWarning | None:
+    """Say how many derived_by and requires expressions of an ontology are not parsed.
+
+    The schema holds each to a non-empty string that is listed once. Nothing
+    parses the text: ontology.md shows these expressions by example and gives no
+    grammar to parse them by. They are counted on the ontology, on each concept
+    and on each relationship, and one warning carries the count, so that a
+    document does not pass as if their syntax had been checked.
+    """
+    count = len(as_list(data.get("requires")))
+    for component in components:
+        relationships = [r for r in as_list(component.get("relationships")) if isinstance(r, dict)]
+        for declaration in (component, *relationships):
+            count += len(as_list(declaration.get("derived_by"))) + len(as_list(declaration.get("requires")))
+    if not count:
+        return None
+    plural = "s" if count != 1 else ""
+    return ValidationWarning(
+        f"[Reference] Warning: this validator has no parser for derived_by and requires; "
+        f"{count} expression{plural} not syntax-checked"
+    )
+
+
 def validate_ontology(data: dict) -> list[str]:
     """Validate the concepts and relationships of an ontology document.
 
@@ -3294,6 +3318,8 @@ def validate_ontology(data: dict) -> list[str]:
     A multiplicity must fit its relationship's arity (ontology.md,
     Multiplicities): ManyToOne needs at least one entry in roles, and OneToOne
     exactly one.
+    The derived_by and requires expressions are not parsed
+    (_unparsed_rules_warning).
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
@@ -3442,6 +3468,10 @@ def validate_ontology(data: dict) -> list[str]:
 
     for cycle in cycles:
         errors.append(f"[Reference] Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}")
+
+    unparsed = _unparsed_rules_warning(data, components)
+    if unparsed:
+        errors.append(unparsed)
 
     for path, model in embedded_semantic_models(data):
         errors.extend(_path_prefix_errors(validate_semantic_model(model), path))
