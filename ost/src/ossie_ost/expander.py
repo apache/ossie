@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import map_date_part
 from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope
@@ -52,9 +53,16 @@ DIALECTS = (OssieDialect.ANSI_SQL,)
 
 
 def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
-    """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``."""
+    """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``.
+
+    sqlglot writes DuckDB's ``DOW`` and ``DW`` parts as ``DAYOFWEEK``,
+    which this dialect would read back as the ISO day number, so this
+    writes them as ``DOW``.
+    """
     if expression.name.upper() == "DAYOFWEEK":
         return f"EXTRACT(ISODOW FROM {generator.sql(expression, 'expression')})"
+    if map_date_part(expression.this, generator.dialect).name.upper() == "DAYOFWEEK":
+        return f"EXTRACT(DOW FROM {generator.sql(expression, 'expression')})"
     return generator.extract_sql(expression)
 
 
@@ -83,11 +91,19 @@ class Sql(DuckDB):
     The ``DAYOFWEEK`` part of ``EXTRACT`` and ``DATE_PART`` is the ISO
     8601 day number of OSSIE_SQL_2026 (Monday is 1, Sunday is 7), so
     this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
-    ``DAYOFWEEK`` numbers Sunday as 0.
+    ``DAYOFWEEK`` numbers Sunday as 0. DuckDB's other spellings, such
+    as the ``DOW`` and ``DW`` parts, ``DATEPART`` and the ``DAYOFWEEK``
+    function, keep DuckDB's numbering.
     """
 
     class Parser(DuckDB.Parser):
-        """Preserve unary plus on integers and explicit NULL ordering."""
+        """Preserve unary plus on integers, explicit NULL ordering, and ``EXTRACT(DAYOFWEEK ...)``."""
+
+        # Keep EXTRACT(DAYOFWEEK ...) as an Extract for the ISO rewrite below.
+        # SQLGlot 30.36 added a DuckDB-specific parser for this date part.
+        EXTRACT_FUNCTIONS = {
+            part: build for part, build in getattr(DuckDB.Parser, "EXTRACT_FUNCTIONS", {}).items() if part != "DAYOFWEEK"
+        }
 
         UNARY_PARSERS = {
             **DuckDB.Parser.UNARY_PARSERS,
@@ -721,6 +737,10 @@ def _expand_join(
             if child is None:
                 continue
             new = child.transform(replace_keys, copy=False)
+            # A SELECT item that is a grouping key keeps its output name,
+            # such as customer_id rather than g2.
+            if arg == "expressions" and isinstance(child, exp.Column) and new.alias_or_name != child.alias_or_name:
+                new = exp.alias_(new, child.this.copy())
             if new is not child:
                 child.replace(new)
     for node, subquery in subqueries:
@@ -850,24 +870,33 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
     # Project each column that a measure needs, under its own name if
     # the SELECT does not use that name for something else.
     projected = {item.alias_or_name.lower(): item for item in items}
+    aliases: dict[str, str] = {}
     for name, expression in output.items():
         if isinstance(expression, ValueError):
             continue
         expression = expression.copy()
         for column in list(expression.find_all(exp.Column)):
-            existing = projected.get(column.name.lower())
-            if isinstance(existing, exp.Column) and existing.name.lower() == column.name.lower():
+            key = column.name.lower()
+            existing = projected.get(key)
+            if isinstance(existing, exp.Column):
                 continue
-            new_name = column.name
-            if existing is not None:
-                new_name = f"{name}${column.name}"
-            if new_name.lower() not in projected:
+            if existing is None:
                 item = exp.column(column.name)
-                if new_name != column.name:
-                    item = exp.alias_(item, new_name, quoted=True)
+                items.append(item)
+                projected[key] = item
+                column.replace(item.copy())
+                continue
+            if key not in aliases:
+                base = new_name = f"{name}${column.name}"
+                i = 1
+                while new_name.lower() in projected:
+                    i += 1
+                    new_name = f"{base}{i}"
+                item = exp.alias_(exp.column(column.name), new_name, quoted=True)
                 items.append(item)
                 projected[new_name.lower()] = item
-            column.replace(exp.column(exp.to_identifier(new_name, quoted=new_name != column.name)))
+                aliases[key] = new_name
+            column.replace(exp.column(exp.to_identifier(aliases[key], quoted=True)))
         output[name] = expression
     select.set("expressions", items or [exp.Star()])
     return output
