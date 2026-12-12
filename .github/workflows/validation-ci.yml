@@ -107,9 +107,7 @@ jobs:
         run: uv run validation/validate.py examples/renamed_fields.yaml
 
       - name: Validate minimal examples
-        run: |
-          uv run validation/validate.py examples/minimal.yaml
-          uv run validation/validate.py examples/minimal.json
+        run: uv run validation/validate.py examples/minimal.yaml examples/minimal.json
 
       - name: Validate FOAF example
         run: uv run validation/validate.py examples/foaf_owl_import.yaml --schema ontology/ontology.json

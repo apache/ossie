@@ -3420,6 +3420,66 @@ def test_cli_accepts_schema_option_before_the_files(tmp_path, monkeypatch, capsy
     assert "Validation PASSED: model.json" in output
 
 
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (r'{"properties":{"name":{"type":"number"}},"propert\u0069es":{"name":{"type":"string"}}}', "duplicate key 'properties'"),
+        ('{"properties":{"name":{"type":"number","type":"string"}}}', "duplicate key 'type'"),
+        ('{"examples":[{"unit":"USD","unit":"USD"}]}', "duplicate key 'unit'"),
+        *[(f'{{"examples":[{token}]}}', f"{token} is not a JSON number") for token in ("NaN", "Infinity", "-Infinity")],
+    ],
+)
+def test_cli_rejects_invalid_json_in_custom_schema(tmp_path, monkeypatch, capsys, offline, text, message):
+    schema = tmp_path / "rules.json"
+    schema.write_text(text)
+    model = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, "--schema", schema, model)
+
+    assert code == 1
+    assert f"Invalid JSON in schema {schema}: " in output
+    assert message in output
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('{"properties":{},"properties":{}}', "duplicate key 'properties'"),
+        ('{"examples":[NaN]}', "NaN is not a JSON number"),
+    ],
+)
+def test_cli_rejects_invalid_env_schema_before_processing_files(tmp_path, monkeypatch, capsys, offline, text, message):
+    schema = tmp_path / "vendor.json"
+    schema.write_text(text)
+    monkeypatch.setenv("OSSIE_SCHEMA", str(schema))
+
+    code, output = _run_cli(monkeypatch, capsys, tmp_path / "first.json", tmp_path / "second.json")
+
+    assert code == 1
+    assert f"Invalid JSON in schema {schema}: " in output
+    assert message in output
+    assert "first.json" not in output
+    assert "second.json" not in output
+
+
+def test_cli_accepts_repeated_keys_in_separate_objects_and_quoted_constants(tmp_path, monkeypatch, capsys, offline):
+    schema = _write_document(
+        tmp_path,
+        "rules.json",
+        {"properties": {"name": {"type": "string"}, "description": {"type": "string", "enum": ["NaN", "Infinity"]}}},
+    )
+    model = _document([_CUSTOMERS], [])
+    good = _write_document(tmp_path, "good.json", {**model, "description": "NaN"})
+    bad = _write_document(tmp_path, "bad.json", {**model, "description": "other"})
+
+    code, output = _run_cli(monkeypatch, capsys, "--schema", schema, good, bad)
+
+    assert code == 1
+    assert "Validation PASSED: good.json" in output
+    assert "[Schema] description" in output
+    assert "1 of 2 file(s) passed" in output
+
+
 def test_cli_reads_the_schema_from_ossie_schema_env(tmp_path, monkeypatch, capsys, offline, core_schema):
     copied = tmp_path / "vendored-schema.json"
     copied.write_text(json.dumps(core_schema))
@@ -3990,35 +4050,92 @@ def test_ossie_sql_2026_dialect_entry_is_not_scope_checked() -> None:
     assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
-def _orders_metric(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
-    """Return the model with one dataset-scoped metric on orders, in this dialect."""
+def _orders_metric(sql: str, dialect: str = "OSSIE_SQL_2026", fields: tuple[str, ...] = ("amount",)) -> dict:
+    """Return the model with one dataset-scoped metric on orders, in this dialect.
+
+    orders declares each of `fields` as its same-named source column.
+    """
     return _orders_with(
-        fields=[{"name": "amount", "expression": _ds_expr("amount", dialect)}],
+        fields=[{"name": name, "expression": _ds_expr(name, dialect)} for name in fields],
         metrics=[{"name": "total", "expression": _ds_expr(sql, dialect)}],
     )
 
 
+# Every dialect the validator parses but OSSIE_SQL_2026: each is opaque to the
+# specification (spec.md, Dialects).
+_OPAQUE_SQL_DIALECTS = [d for d in _VALIDATE.SQLGLOT_DIALECTS if d != _VALIDATE.PORTABLE_DIALECT]
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS", "BIGQUERY", "TRINO", "CLICKHOUSE"])
+@pytest.mark.parametrize("dialect", _OPAQUE_SQL_DIALECTS)
 @pytest.mark.parametrize(
-    "sql",
+    ("sql", "field"),
     [
-        pytest.param("SUM(address.city)", id="struct-column"),
-        pytest.param("SUM(items.price)", id="nested-column"),
-        pytest.param("SUM(payload.items)", id="row-column"),
-        pytest.param("COUNT(address.*)", id="qualified-star"),
-        pytest.param("SUM(db.customers.id)", id="three-part-vendor-path"),
+        pytest.param("SUM(address.city)", "address", id="struct-column"),
+        pytest.param("SUM(items.price)", "items", id="nested-column"),
+        pytest.param("SUM(payload.items)", "payload", id="row-column"),
+        pytest.param("COUNT(address.*)", "address", id="qualified-star"),
+        pytest.param("SUM(ADDRESS.city)", "address", id="field-in-other-case"),
+        pytest.param("SUM(customers.id)", "customers", id="field-named-like-a-dataset"),
     ],
 )
-def test_a_vendor_dialect_metric_qualifier_that_names_no_dataset_is_left_alone(sql: str, dialect: str) -> None:
+def test_a_vendor_dialect_metric_may_read_into_a_declared_field(sql: str, field: str, dialect: str) -> None:
     # Every dialect but OSSIE_SQL_2026 is opaque to the specification, where
-    # this parse is also a struct, row or nested column; a name the document
-    # does not declare as a dataset is left to the dialect.
+    # this parse is also a struct, row or nested column. Read through a field
+    # the dataset declares, it is one the metric may use, even when the field
+    # carries a dataset's name.
+    assert _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect, fields=("amount", field))) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", _OPAQUE_SQL_DIALECTS)
+@pytest.mark.parametrize(
+    ("sql", "qualifier"),
+    [
+        pytest.param("SUM(custmers.id)", "'custmers'", id="misspelled-dataset"),
+        pytest.param("SUM(address.city)", "'address'", id="undeclared-struct-column"),
+        pytest.param("COUNT(address.*)", "'address'", id="qualified-star"),
+        pytest.param("SUM(db.customers.id)", "'db'", id="three-part-path"),
+    ],
+)
+def test_a_vendor_dialect_metric_qualifier_that_names_nothing_declared_is_a_warning(
+    sql: str, qualifier: str, dialect: str
+) -> None:
+    # A dataset-scoped metric reaches a struct, row or nested column only
+    # through a declared field or as source.column, so a qualifier that is
+    # neither, nor a dataset, is a misspelling or a source column written
+    # without source. The dialect is opaque, so it is a warning.
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect))
+
+    assert len(errors) == 1, errors
+    assert isinstance(errors[0], _VALIDATE.ValidationWarning)
+    assert errors[0].startswith("[Scope] Warning: Dataset-scoped metric 'orders.total'")
+    assert (
+        f"uses qualified reference(s) {qualifier}, which name neither a declared field of dataset "
+        f"'orders' nor a dataset this model declares." in errors[0]
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", _OPAQUE_SQL_DIALECTS)
+@pytest.mark.parametrize("sql", ["SUM(source.address.city)", "SUM(SOURCE.address.city)"])
+def test_a_vendor_dialect_metric_may_read_into_a_source_column(sql: str, dialect: str) -> None:
+    # A struct, row or nested column of the source is read as source.column.
     assert _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect)) == []
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE", "DATABRICKS", "BIGQUERY"])
+@pytest.mark.parametrize("dialect", ["POSTGRES", "REDSHIFT"])
+@pytest.mark.parametrize("schema", ["public", "customers"], ids=["schema", "schema-named-like-a-dataset"])
+def test_a_collation_name_is_not_a_reference(schema: str, dialect: str) -> None:
+    # The parser reads a schema-qualified collation as a qualified column.
+    sql = f"COUNT(DISTINCT amount COLLATE {schema}.case_insensitive)"
+
+    assert _VALIDATE.validate_metric_scoping(_orders_metric(sql, dialect)) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("dialect", _OPAQUE_SQL_DIALECTS)
 @pytest.mark.parametrize(
     ("sql", "qualifier"),
     [
@@ -4048,6 +4165,8 @@ def test_a_vendor_dialect_metric_qualifier_that_names_a_dataset_is_a_warning(sql
         pytest.param("SUM(orders.amount)", id="own-dataset"),
         pytest.param("SUM(address.city)", id="names-no-dataset"),
         pytest.param("SUM(db.orders.amount)", id="three-part"),
+        pytest.param("SUM(amount.city)", id="declared-field"),
+        pytest.param("SUM(source.address.city)", id="longer-source-path"),
     ],
 )
 def test_the_portable_dialect_metric_qualifier_is_still_an_error(sql: str) -> None:
@@ -4062,8 +4181,9 @@ def test_the_portable_dialect_metric_qualifier_is_still_an_error(sql: str) -> No
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-def test_a_vendor_dialect_metric_qualifier_does_not_fail_the_document(core_schema: dict, offline) -> None:
-    document = _orders_metric("SUM(customers.id)", "DATABRICKS")
+@pytest.mark.parametrize("sql", ["SUM(customers.id)", "SUM(custmers.id)"], ids=["names-a-dataset", "names-nothing"])
+def test_a_vendor_dialect_metric_qualifier_does_not_fail_the_document(sql: str, core_schema: dict, offline) -> None:
+    document = _orders_metric(sql, "DATABRICKS")
 
     findings = _VALIDATE.validate_document(document, core_schema)
 
@@ -4131,8 +4251,8 @@ def test_spellings_of_one_undeclared_field_are_named_once() -> None:
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_source_and_declared_fields_are_untouched_in_a_vendor_dialect() -> None:
-    # The source qualifier and an unqualified declared field read as before in
-    # every dialect; only a dataset-named qualifier changed.
+    # The source qualifier and an unqualified declared field read the same in
+    # every dialect.
     assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(source.revenue)", "DATABRICKS")) == []
     assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(amount)", "DATABRICKS")) == []
 

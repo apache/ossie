@@ -97,3 +97,103 @@ order by x, y desc;
 |   |   |
 |   | 1 |
 +---+---+
+
+# A query on a model is expanded before it is executed, and the expansion
+# writes an ORDER BY item as the query did, so an item without a NULLS
+# clause gets the placement of the session.
+connect("scott");
+modelInline("m", {_|
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [empno]
+    metrics:
+      - name: sum_comm
+        expression: {sql: SUM(comm)}
+|_});
+
+# BLAKE and JAMES have no commission, so they are the first two rows that
+# a window over comm DESC numbers.
+executeExpand(
+  select ename, comm, row_number() over (order by comm desc, empno) as rn
+  from m.staff
+  where deptno = 30
+  order by rn);
+> {_|
+SELECT
+  ename,
+  comm,
+  ROW_NUMBER() OVER (ORDER BY comm DESC, empno) AS rn
+FROM scott.emp AS staff
+WHERE
+  deptno = 30
+ORDER BY
+  rn
+|_} : string
++--------+---------+----+
+| ename  | comm    | rn |
++--------+---------+----+
+| BLAKE  |         |  1 |
+| JAMES  |         |  2 |
+| MARTIN | 1400.00 |  3 |
+| WARD   |  500.00 |  4 |
+| ALLEN  |  300.00 |  5 |
+| TURNER |    0.00 |  6 |
++--------+---------+----+
+
+# A metric is NULL for a department in which no employee has a commission,
+# so those departments come first in DESC.
+executeExpand(
+  select deptno, agg(sum_comm) as c
+  from m.staff
+  group by deptno
+  order by c desc, deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(comm) AS c
+FROM scott.emp AS staff
+GROUP BY
+  deptno
+ORDER BY
+  c DESC,
+  deptno
+|_} : string
++--------+---------+
+| deptno | c       |
++--------+---------+
+|     10 |         |
+|     20 |         |
+|     30 | 2200.00 |
++--------+---------+
+
+# The expansion keeps an explicit NULLS LAST, so the employees with no
+# commission are numbered last.
+executeExpand(
+  select ename, comm, row_number() over (order by comm desc nulls last, empno) as rn
+  from m.staff
+  where deptno = 30
+  order by rn);
+> {_|
+SELECT
+  ename,
+  comm,
+  ROW_NUMBER() OVER (ORDER BY comm DESC NULLS LAST, empno) AS rn
+FROM scott.emp AS staff
+WHERE
+  deptno = 30
+ORDER BY
+  rn
+|_} : string
++--------+---------+----+
+| ename  | comm    | rn |
++--------+---------+----+
+| MARTIN | 1400.00 |  1 |
+| WARD   |  500.00 |  2 |
+| ALLEN  |  300.00 |  3 |
+| TURNER |    0.00 |  4 |
+| BLAKE  |         |  5 |
+| JAMES  |         |  6 |
++--------+---------+----+

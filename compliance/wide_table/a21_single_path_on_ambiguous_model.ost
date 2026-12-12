@@ -20,7 +20,8 @@
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
-# executeLower is the query under test, in the JSON binding of Section 3.7.
+# executeLower is the query under test, in the JSON query representation of
+# Section 3.7.
 # executeLower lowers it to a Layer 2 query (Section 5), expands that query
 # with the view expander (apache/ossie#502), and executes the expansion. The
 # table that follows is the expected result. README.md gives the rules for
@@ -43,7 +44,7 @@ modelFile("stores_ambiguous_model", "stores/stores_ambiguous_model.ossie.yaml");
 # store_returns reaches date_dim only through return_date_id. store_sales has
 # two paths to date_dim, but this query does not join store_sales or store, so
 # it is valid. E_AMBIGUOUS_PATH applies only to paths between datasets that
-# the lowering joins (Section 8, row 18).
+# the lowering joins (Section 8, row 17).
 # Spec: 4, 5.4, 8, B.3
 # ----------------------------------------------------------------------------
 # The view expander cannot expand this lowering yet. The output is the
