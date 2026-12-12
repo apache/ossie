@@ -2392,7 +2392,7 @@ def test_ontology_cli_validates_embedded_documents_offline(run_validator, offlin
         "version": "0.3.0.dev0",
         "name": "sales",
         "ai_context": {"instructions": "Use for sales analysis"},
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "concepts": [{"name": "Order", "type": "EntityType"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
     }
 
@@ -2410,7 +2410,7 @@ def _ontology_with_embedded_model(model: dict) -> dict:
         "version": "0.3.0.dev0",
         "name": "sales",
         "ai_context": {"instructions": "Use for sales analysis"},
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "concepts": [{"name": "Order", "type": "EntityType"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
     }
 
@@ -2700,11 +2700,11 @@ _ONTOLOGY_SCHEMA = Path(__file__).parents[2] / "ontology/ontology.json"
 
 
 def _ontology(components: list[dict], **extra) -> dict:
-    return {"version": "0.3.0.dev0", "name": "o", "ontology": components, **extra}
+    return {"version": "0.3.0.dev0", "name": "o", "concepts": components, **extra}
 
 
 def _concept(name: str, **fields) -> dict:
-    return {"concept": name, "type": "EntityType", **fields}
+    return {"name": name, "type": "EntityType", **fields}
 
 
 def _ontology_relationship(name: str, role: str, **fields) -> dict:
@@ -2722,7 +2722,7 @@ def test_ontology_checks_accept_the_flights_example() -> None:
     assert validate_ontology(flights) == []
 
 
-@pytest.mark.parametrize("data", [None, [], {}, {"datasets": []}, {"ontology": {"concept": "A"}}])
+@pytest.mark.parametrize("data", [None, [], {}, {"datasets": []}, {"concepts": {"name": "A"}}])
 def test_ontology_checks_skip_non_ontology_payloads(data: object) -> None:
     assert validate_ontology(data) == []
 
@@ -2784,7 +2784,7 @@ def test_dangling_ontology_references_are_reported(component: dict, expected: st
 
 
 def test_built_in_concepts_resolve_without_being_declared() -> None:
-    amount = {"concept": "Amount", "type": "ValueType", "extends": ["Decimal"]}
+    amount = {"name": "Amount", "type": "ValueType", "extends": ["Decimal"]}
     order = _concept(
         "Order",
         extends=["Any"],
@@ -2801,7 +2801,7 @@ def test_entity_type_cannot_extend_a_value_type() -> None:
 
 
 def test_value_type_without_extends_is_reported() -> None:
-    floating = {"concept": "Floating", "type": "ValueType"}
+    floating = {"name": "Floating", "type": "ValueType"}
 
     errors = validate_ontology(_ontology([floating]))
 
@@ -2810,7 +2810,7 @@ def test_value_type_without_extends_is_reported() -> None:
 
 def test_value_type_cannot_extend_an_entity_type() -> None:
     person = _concept("Person")
-    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Person"]}
+    bad = {"name": "BadVT", "type": "ValueType", "extends": ["Person"]}
 
     errors = validate_ontology(_ontology([person, bad]))
 
@@ -2821,8 +2821,8 @@ def test_value_type_cannot_extend_an_entity_type() -> None:
 
 
 def test_value_type_may_extend_another_value_type_that_reaches_a_builtin() -> None:
-    money = {"concept": "Money", "type": "ValueType", "extends": ["Decimal"]}
-    salary = {"concept": "Salary", "type": "ValueType", "extends": ["Money"]}
+    money = {"name": "Money", "type": "ValueType", "extends": ["Decimal"]}
+    salary = {"name": "Salary", "type": "ValueType", "extends": ["Money"]}
 
     assert validate_ontology(_ontology([money, salary])) == []
 
@@ -2832,7 +2832,7 @@ def test_entity_type_without_extends_is_accepted() -> None:
 
 
 def test_entity_type_cannot_extend_a_declared_value_type() -> None:
-    amount = {"concept": "Amount", "type": "ValueType", "extends": ["Decimal"]}
+    amount = {"name": "Amount", "type": "ValueType", "extends": ["Decimal"]}
     order = _concept("Order", extends=["Amount"])
 
     errors = validate_ontology(_ontology([amount, order]))
@@ -2841,8 +2841,8 @@ def test_entity_type_cannot_extend_a_declared_value_type() -> None:
 
 
 def test_value_type_cycle_without_built_in_root_terminates() -> None:
-    a = {"concept": "A", "type": "ValueType", "extends": ["B"]}
-    b = {"concept": "B", "type": "ValueType", "extends": ["A"]}
+    a = {"name": "A", "type": "ValueType", "extends": ["B"]}
+    b = {"name": "B", "type": "ValueType", "extends": ["A"]}
 
     errors = validate_ontology(_ontology([a, b]))
 
@@ -2854,7 +2854,7 @@ def test_value_type_cycle_without_built_in_root_terminates() -> None:
 
 
 def test_value_type_cannot_extend_any() -> None:
-    bad = {"concept": "BadVT", "type": "ValueType", "extends": ["Any"]}
+    bad = {"name": "BadVT", "type": "ValueType", "extends": ["Any"]}
 
     errors = validate_ontology(_ontology([bad]))
 
@@ -2865,7 +2865,7 @@ def test_value_type_cannot_extend_any() -> None:
 
 
 def test_value_type_with_empty_extends_is_reported() -> None:
-    floating = {"concept": "Floating", "type": "ValueType", "extends": []}
+    floating = {"name": "Floating", "type": "ValueType", "extends": []}
 
     errors = validate_ontology(_ontology([floating]))
 
@@ -2873,14 +2873,14 @@ def test_value_type_with_empty_extends_is_reported() -> None:
 
 
 def test_long_value_type_chain_reaches_built_in() -> None:
-    components = [{"concept": f"VT{i}", "type": "ValueType", "extends": [f"VT{i + 1}"]} for i in range(_LONG_CHAIN)]
-    components.append({"concept": f"VT{_LONG_CHAIN}", "type": "ValueType", "extends": ["Decimal"]})
+    components = [{"name": f"VT{i}", "type": "ValueType", "extends": [f"VT{i + 1}"]} for i in range(_LONG_CHAIN)]
+    components.append({"name": f"VT{_LONG_CHAIN}", "type": "ValueType", "extends": ["Decimal"]})
 
     assert validate_ontology(_ontology(components)) == []
 
 
 def _value_type(name: str, **fields) -> dict:
-    return {"concept": name, "type": "ValueType", **fields}
+    return {"name": name, "type": "ValueType", **fields}
 
 
 def test_unknown_supertype_is_not_also_reported_as_a_missing_built_in() -> None:
@@ -3052,7 +3052,7 @@ def test_long_extends_chain_does_not_exceed_recursion_limit() -> None:
 
 def test_cycle_closing_a_long_extends_chain_is_reported_once() -> None:
     ontology = _long_ontology_chain(_LONG_CHAIN)
-    ontology["ontology"][-1]["extends"] = ["Concept0"]
+    ontology["concepts"][-1]["extends"] = ["Concept0"]
     cycle = [f"Concept{i}" for i in range(_LONG_CHAIN + 1)] + ["Concept0"]
 
     assert validate_ontology(ontology) == [f"[Reference] Concept 'Concept0' extends itself: {' -> '.join(cycle)}"]
@@ -3240,7 +3240,7 @@ def test_ontology_cli_reports_dangling_references(run_validator, offline) -> Non
 
 
 def test_ontology_cli_skips_semantic_checks_when_the_schema_fails(run_validator, offline) -> None:
-    document = _ontology([{"concept": "Order", "extends": ["Ghost"]}])  # missing required type
+    document = _ontology([{"name": "Order", "extends": ["Ghost"]}])  # missing required type
 
     exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
 

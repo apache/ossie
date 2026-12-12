@@ -3261,20 +3261,20 @@ def validate_ontology(data: dict) -> list[str]:
     Each ontology_mappings semantic_model gets those core checks too, with
     ontology_mappings -> i -> semantic_model on every diagnostic.
     """
-    if not isinstance(data, dict) or not isinstance(data.get("ontology"), list):
+    if not isinstance(data, dict) or not isinstance(data.get("concepts"), list):
         return []
 
     errors = []
 
     ontology_name = data.get("name", "<unnamed>")
-    components = [c for c in data["ontology"] if isinstance(c, dict)]
+    components = [c for c in data["concepts"] if isinstance(c, dict)]
     prefixes = data.get("prefixes") if isinstance(data.get("prefixes"), dict) else {}
 
     for prefix, iri in prefixes.items():
         if not has_absolute_iri_syntax(iri):
             errors.append(f"[Reference] Prefix '{prefix}' has an invalid IRI value")
 
-    concept_names = [c.get("concept") for c in components if c.get("concept")]
+    concept_names = [c.get("name") for c in components if c.get("name")]
     for dup in find_duplicates(concept_names):
         errors.append(f"[Unique] Duplicate concept '{dup}' in ontology '{ontology_name}'")
 
@@ -3284,7 +3284,7 @@ def validate_ontology(data: dict) -> list[str]:
     supertypes = {}
     relationships = {}
     for component in components:
-        concept = component.get("concept", "<unnamed>")
+        concept = component.get("name", "<unnamed>")
         concept_kind = component.get("type")
         if isinstance(concept, str) and concept_kind in ("EntityType", "ValueType"):
             known_kind = kind_map.setdefault(concept, concept_kind)
@@ -3347,7 +3347,7 @@ def validate_ontology(data: dict) -> list[str]:
     }
 
     for component in components:
-        concept = component.get("concept", "<unnamed>")
+        concept = component.get("name", "<unnamed>")
         concept_kind = component.get("type")
 
         for supertype in as_list(component.get("extends")):
@@ -3663,7 +3663,7 @@ class OntologyRelationships:
         self._value_types = set(BUILT_IN_VALUE_TYPES)
         self._identifiers: dict[str, list[str]] = {}
         for component in components:
-            concept = component["concept"]
+            concept = component["name"]
             self._declared.setdefault(concept, {}).update((r["name"], r) for r in component.get("relationships", []))
             self._supertypes.setdefault(concept, []).extend(component.get("extends", []))
             if component["type"] == "ValueType":
@@ -3756,8 +3756,8 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     concepts = None
     relationships = None
     if ontology is not None:
-        concepts = {c["concept"] for c in ontology["ontology"]} | BUILT_IN_CONCEPTS
-        relationships = OntologyRelationships(ontology["ontology"])
+        concepts = {c["name"] for c in ontology["concepts"]} | BUILT_IN_CONCEPTS
+        relationships = OntologyRelationships(ontology["concepts"])
     # Keyed by the normalized dataset name: the name as first declared and its
     # normalized field names. Datasets whose names differ only in case are one
     # dataset to a regular identifier, so their fields are pooled.
@@ -4439,7 +4439,7 @@ def validate_document(
     # malformed inputs (including legacy arrays) without traversing them.
     if clean() and isinstance(data, dict) and "datasets" in data:
         errors.extend(validate_semantic_model(data))
-    if clean() and isinstance(data, dict) and "ontology" in data:
+    if clean() and isinstance(data, dict) and "concepts" in data:
         errors.extend(validate_ontology(data))
     if clean() and isinstance(data, dict) and "concept_mappings" in data:
         errors.extend(validate_mapping(data, base))

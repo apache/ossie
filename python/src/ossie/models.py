@@ -738,7 +738,7 @@ class OssieConceptComponent(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    concept: NonEmptyStr
+    name: NonEmptyStr
     type: OssieConceptType
     description: str | None = None
     extends: DistinctNames | None = None
@@ -842,7 +842,7 @@ class OssieOntologyModel(OssieDocument):
     description: str | None = None
     ai_context: OssieAIContext | None = None
     requires: DistinctNames | None = None
-    ontology: list[OssieConceptComponent] = Field(..., min_length=1)
+    concepts: list[OssieConceptComponent] = Field(..., min_length=1)
     # Deprecated by the schema; see `OssieOntologyMapping`.
     ontology_mappings: list[OssieOntologyMapping] | None = None
     annotations: dict[str, Any] | None = None
