@@ -4069,8 +4069,8 @@ def _table_source_parts(source) -> tuple[str, ...] | None:
     return None
 
 
-def _ctes_in_scope(table) -> set[str]:
-    """Return the upper-folded names of the CTEs visible to a table reference.
+def _ctes_in_scope(table) -> set[tuple[str, bool]]:
+    """Return (written name, quoted) of the CTEs visible to a table reference.
 
     A CTE binds references in the query it is attached to and, among its
     sibling CTE definitions, in the ones declared after it; under WITH
@@ -4084,7 +4084,7 @@ def _ctes_in_scope(table) -> set[str]:
     reviewable warning instead of a silent read of the original relation.
     """
     exp = sqlglot.exp
-    names: set[str] = set()
+    names: set[tuple[str, bool]] = set()
     child = table
     seen: set[int] = set()
     node = table.parent
@@ -4098,10 +4098,32 @@ def _ctes_in_scope(table) -> set[str]:
                 # it sees only the CTEs declared before its own.
                 index = next((i for i, cte in enumerate(ctes) if cte is child), len(ctes))
                 ctes = ctes[:index]
-            names.update(cte.alias.upper() for cte in ctes if cte.alias)
+            for cte in ctes:
+                alias = cte.args.get("alias")
+                ident = alias.this if isinstance(alias, exp.TableAlias) else None
+                if isinstance(ident, exp.Identifier) and ident.name:
+                    names.add((ident.name, bool(ident.quoted)))
         child = node
         node = node.parent
     return names
+
+
+def _cte_binds(ident, aliases: set[tuple[str, bool]]) -> bool:
+    """Say whether a one-part reference is bound by one of the visible CTEs.
+
+    An unquoted identifier folds to the engine's convention, so unquoted
+    names compare folded to upper case, as the rest of the deployment check
+    compares identifiers. A quoted identifier is exact, so a quoted reference
+    and a quoted CTE name must match as written: folding them would bind a
+    read of the original relation to a CTE the engine keeps distinct.
+    """
+    fold = ident.name.upper()
+    for name, quoted in aliases:
+        if name.upper() != fold:
+            continue
+        if not quoted or not ident.quoted or name == ident.name:
+            return True
+    return False
 
 
 @_quiet_sqlglot()
@@ -4130,7 +4152,7 @@ def _query_relations(query: str) -> frozenset[tuple[str, ...]]:
             if not idents or len(idents) != len(table.parts):
                 continue
             parts = tuple(ident.name.upper() for ident in idents)
-            if len(parts) == 1 and parts[0] in _ctes_in_scope(table):
+            if len(idents) == 1 and _cte_binds(idents[0], _ctes_in_scope(table)):
                 continue
             relations.add(parts)
     return frozenset(relations)
