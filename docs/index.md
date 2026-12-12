@@ -59,7 +59,12 @@ The Ossie core specification (current version: **0.3.0.dev0**, latest released: 
 | **Non-portable Extensions** | Vendor-specific metadata in `nonportable_extensions`. Core semantics do not depend on it. Behavior defined only there is not portable Ossie behavior. |
 | **AI Context** | Optional annotations at every level (model, dataset, field, relationship, metric) to help AI tools understand business meaning — including instructions, synonyms, and example queries. |
 
-An expression carries a primary, portable form in `OSSIE_SQL_2026` and may also carry vendor-specific variants. The `dialect` label is a free-form string, so expressions can be tailored to any platform while maintaining a common model structure.
+An [expression object](../core-spec/spec.md#expression-object) may contain
+portable `sql` in `OSSIE_SQL_2026`, a non-empty list of `nonportable_dialects`
+entries, or both. The `dialect` label is a free-form string, and Ossie does not
+define how to evaluate those entries. A dialect-only expression can therefore
+be valid without being portable. Supply `sql` when the expression must have the
+same defined meaning across Ossie implementations.
 
 For the full specification, see [core-spec/spec.md](../core-spec/spec.md). For validation tooling, see [validation/validate.py](../validation/validate.py). For a complete example, see the [TPC-DS semantic model](../examples/tpcds_semantic_model.yaml).
 
