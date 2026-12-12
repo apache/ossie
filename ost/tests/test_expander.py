@@ -133,6 +133,76 @@ def test_star_retains_fields_and_renamed_measures(items, outer, expected, staff_
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == expected
 
 
+def _positions_catalog():
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+      - name: staff_count
+        expression:
+          sql: COUNT(*)
+      - name: sum_both
+        expression:
+          sql: SUM(sal + deptno)
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    ("items", "relation", "order"),
+    [
+        # The measure's input column moves to the end of the list.
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "3"),
+        ("sum_sal, -deptno AS d", "m.staff", "2"),
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "(3)"),
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "3, 1"),
+        # A measure with no input column, one whose input column the list
+        # already has, and one with two input columns.
+        ("staff_count, sum_sal, -deptno AS d", "m.staff", "3"),
+        ("sum_sal, sal, -deptno AS d", "m.staff", "3"),
+        ("sum_both, sum_sal, -deptno AS d", "m.staff", "3"),
+        # A star that an alias of a hidden measure input expands.
+        ("t.*, -deptno AS sal", "(SELECT deptno, sum_sal FROM m.staff) t", "3"),
+    ],
+)
+def test_order_by_position_names_the_item_as_written(items, relation, order, staff_connection):
+    # Only the row of department 20 sorts first by -deptno.
+    query = f"SELECT AGG(sum_sal) FROM (SELECT {items} FROM {relation} ORDER BY {order} LIMIT 1) u"
+
+    assert staff_connection.execute(expand(query, _positions_catalog())).fetchall() == [(40,)]
+
+
+def test_order_by_position_keeps_its_direction_and_null_order():
+    query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY 3 DESC NULLS FIRST, 1"
+
+    assert "ORDER BY 2 DESC NULLS FIRST, 1" in " ".join(expand(query, _positions_catalog()).split())
+
+
+def test_order_by_unary_plus_is_not_a_position():
+    query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY +3"
+
+    assert "ORDER BY +3" in " ".join(expand(query, _positions_catalog()).split())
+
+
+@pytest.mark.parametrize("order", ["2", "0", "-1", "(-1)"])
+def test_order_by_position_outside_the_select_list_is_rejected(order):
+    # After projection, the list is sal, deptno, so position 2 would sort by deptno.
+    query = f"SELECT sum_both FROM m.staff ORDER BY {order}"
+
+    with pytest.raises(ValueError, match=rf"ORDER BY position {order.strip('()')} is outside the SELECT list"):
+        expand(query, _positions_catalog())
+
+
 @pytest.mark.parametrize(
     "sql",
     [

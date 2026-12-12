@@ -900,13 +900,15 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
     """Return the measures that an unaggregated SELECT projects.
 
     Replaces each measure in the SELECT list with the columns that it
-    needs.
+    needs, and renumbers ORDER BY positions to match.
 
     ``*`` projects every measure, and every column, so the measures'
     expressions are unchanged.
     """
     output: Measures = {}
     items: list[exp.Expression] = []
+    # The SELECT list as the query wrote it, with None for each measure.
+    written: list[exp.Expression | None] = []
     star = False
     for item in select.expressions:
         inner = item.unalias()
@@ -916,8 +918,10 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
             items.append(item)
         elif isinstance(inner, exp.Column) and inner.table.lower() in ("", alias) and inner.name.lower() in measures:
             output[item.alias_or_name.lower()] = measures[inner.name.lower()]
+            written.append(None)
         else:
             items.append(item)
+            written.append(item)
     if star:
         select.set("expressions", items)
         return output
@@ -954,7 +958,45 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
             column.replace(exp.column(exp.to_identifier(aliases[key], quoted=True)))
         output[name] = expression
     select.set("expressions", items or [exp.Star()])
+    _renumber_order_positions(select, written, items)
     return output
+
+
+def _renumber_order_positions(
+    select: exp.Select,
+    written: list[exp.Expression | None],
+    items: list[exp.Expression],
+) -> None:
+    """Point each ORDER BY position at the item it named in the SELECT list as written.
+
+    Projecting measures removes each measure from the SELECT list and
+    appends the columns that it needs, so the items after a measure move.
+    ``written`` is the list as the query wrote it, with None for each
+    measure, and ``items`` the list after projection. A position past the
+    list as written is an error: after projection it could name a
+    measure's input column. A position that names a measure is left as
+    it is.
+
+    DuckDB reads an integer as a position, even if it is negated or in
+    parentheses, but not ``+2``, which the parser keeps as a unary plus.
+    """
+    order = select.args.get("order")
+    if order is None or all(item is not None for item in written):
+        return
+    positions = {id(item): i for i, item in enumerate(items, 1)}
+    for ordered in order.expressions:
+        key = ordered.this.unnest()
+        sign = 1
+        if isinstance(key, exp.Neg):
+            sign, key = -1, key.this.unnest()
+        if not (isinstance(key, exp.Literal) and key.is_int):
+            continue
+        position = sign * int(key.name)
+        if not 1 <= position <= len(written):
+            raise ValueError(f"ORDER BY position {position} is outside the SELECT list")
+        item = written[position - 1]
+        if item is not None and positions[id(item)] != position:
+            ordered.set("this", exp.Literal.number(positions[id(item)]))
 
 
 def _substitute(node: exp.Expression, expression: exp.Expression) -> exp.Expression:
