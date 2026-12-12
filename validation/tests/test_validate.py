@@ -2457,6 +2457,104 @@ def test_embedded_model_core_errors_name_their_mapping_index(run_validator, offl
     assert "Duplicate dataset name 'orders'" in output
 
 
+def _ontology_with_embedded_mappings(*concept_mappings: list[dict]) -> dict:
+    """Return an ontology whose Order is identified by nr, with one embedded mapping per list given."""
+    nr = {"name": "nr", "roles": [{"concept": "Integer"}], "verbalizes": ["{Order} has {Integer}"]}
+    document = _ontology_with_embedded_model(_document([_ORDERS], []))
+    document["concepts"] = [{"name": "Order", "type": "EntityType", "identify_by": ["nr"], "relationships": [nr]}]
+    document["ontology_mappings"] = [
+        {"semantic_model": _document([_ORDERS], []), "concept_mappings": mappings} for mappings in concept_mappings
+    ]
+    return document
+
+
+def _order_by(*expressions: str) -> dict:
+    """Return a concept mapping of Order with one object mapping per nr expression."""
+    return {
+        "concept": "Order",
+        "object_mappings": [{"referent_mappings": [{"relationship": "nr", "expression": e}]} for e in expressions],
+    }
+
+
+def test_embedded_concept_mappings_get_the_mapping_cross_checks() -> None:
+    mappings = [
+        {"concept": "Ghost", "object_mappings": [{"expression": "orders.customer_id"}]},
+        _order_by("orders.customer_id", "orders.no_such_field", "   ", ")) AND AND (("),
+        {
+            "concept": "Order",
+            "object_mappings": [{"referent_mappings": [{"relationship": "ghost", "expression": "orders.product_id"}]}],
+        },
+    ]
+
+    findings = validate_ontology(_ontology_with_embedded_mappings(mappings))
+
+    order = "ontology_mappings -> 0 -> concept_mappings -> 1 -> object_mappings -> {} -> referent_mappings -> 0"
+    assert findings == [
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 0: concept 'Ghost' is not declared in the ontology",
+        f"[Reference] {order.format(1)}: expression names 'orders.no_such_field' "
+        f"but dataset 'orders' declares no field 'no_such_field'",
+        f"[Reference] {order.format(2)}: expression is empty",
+        f"[Reference] Warning: {order.format(3)}: expression does not parse as a SQL expression, "
+        f"so the fields it names are not checked",
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 2 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "relationship 'ghost' is not declared on concept 'Order' or a concept it extends",
+    ]
+    assert isinstance(findings[3], _VALIDATE.ValidationWarning)
+
+
+def test_embedded_concept_mapping_findings_name_their_mapping_index() -> None:
+    document = _ontology_with_embedded_mappings([_order_by("orders.customer_id")], [_order_by("orders.no_such_field")])
+
+    assert validate_ontology(document) == [
+        "[Reference] ontology_mappings -> 1 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression names 'orders.no_such_field' but dataset 'orders' declares no field 'no_such_field'"
+    ]
+
+
+def test_embedded_concept_mappings_check_fields_against_their_own_model() -> None:
+    document = _ontology_with_embedded_mappings([_order_by("orders.customer_id")], [_order_by("orders.customer_id")])
+    # The second model's orders has no customer_id, though the first one's does.
+    document["ontology_mappings"][1]["semantic_model"]["datasets"][0]["fields"] = [_field("product_id")]
+
+    assert validate_ontology(document) == [
+        "[Reference] ontology_mappings -> 1 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression names 'orders.customer_id' but dataset 'orders' declares no field 'customer_id'"
+    ]
+
+
+def test_embedded_concept_mappings_without_sqlglot_warn_once(monkeypatch) -> None:
+    monkeypatch.setattr(_VALIDATE, "SQLGLOT_AVAILABLE", False)
+    document = _ontology_with_embedded_mappings([_order_by("orders.no_such_field")], [_order_by("   ")])
+
+    findings = validate_ontology(document)
+
+    # Only an empty expression is still found; the fields are not checked, and that is said once.
+    missing = (
+        "[Reference] Warning: sqlglot is not installed, so the fields the mapping "
+        "expressions name are not checked. Install with: pip install sqlglot"
+    )
+    assert findings.count(missing) == 1
+    assert [f for f in findings if not isinstance(f, _VALIDATE.ValidationWarning)] == [
+        "[Reference] ontology_mappings -> 1 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression is empty"
+    ]
+
+
+def test_ontology_cli_fails_an_embedded_mapping_that_names_a_missing_field(run_validator, offline) -> None:
+    flights = yaml.safe_load((Path(__file__).parents[2] / "examples/flights.yaml").read_text())
+    flights["ontology_mappings"][0]["concept_mappings"][0]["object_mappings"][0]["referent_mappings"][0]["expression"] = (
+        "RUNWAY.no_such_field"
+    )
+
+    exit_code, output = run_validator(flights, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert (
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression names 'RUNWAY.no_such_field' but dataset 'RUNWAY' declares no field 'no_such_field'"
+    ) in output
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -2722,8 +2820,19 @@ _UNPARSED = "[Reference] Warning: this validator has no parser for derived_by an
 def test_ontology_checks_accept_the_flights_example() -> None:
     flights = yaml.safe_load((Path(__file__).parents[2] / "examples/flights.yaml").read_text())
 
-    # The one finding counts the example's derived_by and requires expressions.
-    assert validate_ontology(flights) == [_UNPARSED.format("20 expressions")]
+    # The first finding counts the example's derived_by and requires expressions.
+    # The embedded mapping gets the two warnings examples/flights.mapping.yaml
+    # gets for the same expressions, which are not SQL.
+    unparsed = "expression does not parse as a SQL expression, so the fields it names are not checked"
+    referent = (
+        "ontology_mappings -> 0 -> concept_mappings -> 8 -> link_mappings -> {} -> object_mapping -> referent_mappings -> 0"
+    )
+    assert validate_ontology(flights) == [
+        _UNPARSED.format("20 expressions"),
+        f"[Reference] Warning: {referent.format(0)}: {unparsed}",
+        f"[Reference] Warning: {referent.format(1)}: {unparsed}",
+    ]
+    assert all(isinstance(finding, _VALIDATE.ValidationWarning) for finding in validate_ontology(flights))
 
 
 def test_derived_by_and_requires_expressions_are_counted_in_one_warning() -> None:
@@ -2776,6 +2885,48 @@ def test_an_ontology_with_errors_still_gets_the_unparsed_warning() -> None:
         "[Reference] Concept 'Order' extends unknown concept 'Ghost'",
         _UNPARSED.format("1 expression"),
     ]
+
+
+@pytest.mark.parametrize("blank", ["   ", "-- todo", ";", "/* later */"], ids=["whitespace", "comment", "semicolon", "block"])
+def test_a_derived_by_or_requires_expression_that_holds_nothing_is_an_error(blank: str) -> None:
+    total = _ontology_relationship("total", "Integer", derived_by=["Order.net", blank])
+    order = _concept("Order", requires=[blank, "Order.total > 0"], relationships=[total])
+    item = _concept("Item", derived_by=[blank])
+
+    findings = validate_ontology(_ontology([order, item], requires=["COUNT[Order] > 0", blank]))
+
+    # Only the three that hold something are counted.
+    assert findings == [
+        "[Reference] Ontology 'o' requires -> 1: expression is empty",
+        "[Reference] Concept 'Order' requires -> 0: expression is empty",
+        "[Reference] Relationship 'Order.total' derived_by -> 1: expression is empty",
+        "[Reference] Concept 'Item' derived_by -> 0: expression is empty",
+        _UNPARSED.format("3 expressions"),
+    ]
+    assert [type(f) for f in findings] == [str] * 4 + [_VALIDATE.ValidationWarning]
+
+
+def test_an_ontology_whose_only_expression_is_blank_gets_no_warning() -> None:
+    assert validate_ontology(_ontology([_concept("Order", requires=["  "])])) == [
+        "[Reference] Concept 'Order' requires -> 0: expression is empty"
+    ]
+
+
+def test_entries_that_are_not_strings_are_not_counted() -> None:
+    total = _ontology_relationship("total", "Integer", derived_by=[None, "Order.net"])
+    order = _concept("Order", requires=[3, "Order.total > 0", {"sql": "x"}], relationships=[total])
+
+    assert validate_ontology(_ontology([order], requires=[["COUNT[Order] > 0"]])) == [_UNPARSED.format("2 expressions")]
+
+
+def test_ontology_cli_fails_a_blank_requires_expression(run_validator, offline) -> None:
+    document = _ontology([_concept("Order", requires=["-- todo", "Order.nr > 0"])])
+
+    exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert f"  {_UNPARSED.format('1 expression')}\n" in output
+    assert "  [Reference] Concept 'Order' requires -> 0: expression is empty\n" in output
 
 
 def test_ontology_cli_passes_an_expression_it_cannot_read_with_the_warning(run_validator, offline) -> None:

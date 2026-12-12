@@ -45,9 +45,11 @@ concept and relationship names, valid namespace-prefix IRIs, and for extends,
 identify_by, roles and QName prefixes that resolve to something declared, and
 for EntityType / ValueType extends rules and the arity each relationship
 multiplicity needs (ontology.md). The derived_by and requires expressions are
-not parsed, and a document that has any gets a warning that counts them. Each
-ontology_mappings semantic model gets the same core checks as a standalone
-model, with the mapping path on every diagnostic.
+not parsed: one that holds nothing is an error, and a document that has any
+others gets a warning that counts them. Each ontology_mappings semantic model
+gets the same core checks as a standalone model, and its concept_mappings the
+cross-checks of a mapping document against the ontology and that model, with
+the mapping path on every diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
@@ -3281,27 +3283,54 @@ def validate_semantic_model(data: dict) -> list[str]:
     return errors
 
 
-def _unparsed_rules_warning(data: dict, components: list[dict]) -> ValidationWarning | None:
-    """Say how many derived_by and requires expressions of an ontology are not parsed.
+_MAPPING_FIELDS_UNCHECKED = ValidationWarning(
+    "[Reference] Warning: sqlglot is not installed, so the fields the mapping "
+    "expressions name are not checked. Install with: pip install sqlglot"
+)
+
+
+def _rule_expression_findings(data: dict, components: list[dict]) -> list[str]:
+    """Report the derived_by and requires expressions of an ontology that hold nothing, and count the rest.
 
     The schema holds each to a non-empty string that is listed once. Nothing
     parses the text: ontology.md shows these expressions by example and gives no
-    grammar to parse them by. They are counted on the ontology, on each concept
-    and on each relationship, and one warning carries the count, so that a
-    document does not pass as if their syntax had been checked.
+    grammar to parse them by. An expression that holds nothing, which
+    expression_is_empty decides as it does for mapping expressions, is an error,
+    since a minLength of 1 lets whitespace or a lone comment through. The others
+    are counted on the ontology, on each concept and on each relationship, and
+    one warning carries the count, so that a document does not pass as if their
+    syntax had been checked. An entry that is not a string already failed the
+    schema and is neither.
     """
-    count = len(as_list(data.get("requires")))
+    # The ontology itself has requires but no derived_by.
+    declarations = [(f"Ontology '{data.get('name', '<unnamed>')}'", data, ("requires",))]
     for component in components:
-        relationships = [r for r in as_list(component.get("relationships")) if isinstance(r, dict)]
-        for declaration in (component, *relationships):
-            count += len(as_list(declaration.get("derived_by"))) + len(as_list(declaration.get("requires")))
-    if not count:
-        return None
-    plural = "s" if count != 1 else ""
-    return ValidationWarning(
-        f"[Reference] Warning: this validator has no parser for derived_by and requires; "
-        f"{count} expression{plural} not syntax-checked"
-    )
+        concept = component.get("name", "<unnamed>")
+        declarations.append((f"Concept '{concept}'", component, ("derived_by", "requires")))
+        for relationship in as_list(component.get("relationships")):
+            if isinstance(relationship, dict):
+                owner = f"Relationship '{concept}.{relationship.get('name', '<unnamed>')}'"
+                declarations.append((owner, relationship, ("derived_by", "requires")))
+    findings: list[str] = []
+    count = 0
+    for owner, declaration, keys in declarations:
+        for key in keys:
+            for index, expression in enumerate(as_list(declaration.get(key))):
+                if not isinstance(expression, str):
+                    continue
+                if expression_is_empty(expression):
+                    findings.append(f"[Reference] {owner} {key} -> {index}: expression is empty")
+                else:
+                    count += 1
+    if count:
+        plural = "s" if count != 1 else ""
+        findings.append(
+            ValidationWarning(
+                f"[Reference] Warning: this validator has no parser for derived_by and requires; "
+                f"{count} expression{plural} not syntax-checked"
+            )
+        )
+    return findings
 
 
 def validate_ontology(data: dict) -> list[str]:
@@ -3318,10 +3347,13 @@ def validate_ontology(data: dict) -> list[str]:
     A multiplicity must fit its relationship's arity (ontology.md,
     Multiplicities): ManyToOne needs at least one entry in roles, and OneToOne
     exactly one.
-    The derived_by and requires expressions are not parsed
-    (_unparsed_rules_warning).
+    The derived_by and requires expressions are not parsed; an empty one is an
+    error and the others are counted in a warning (_rule_expression_findings).
     Each ontology_mappings semantic_model gets those core checks too, with
-    ontology_mappings -> i -> semantic_model on every diagnostic.
+    ontology_mappings -> i -> semantic_model on every diagnostic, and the
+    concept_mappings beside it get validate_concept_mappings against this
+    ontology and that model, under ontology_mappings -> i -> concept_mappings.
+    Those embedded checks expect a document that passed its schema.
     """
     if not isinstance(data, dict) or not isinstance(data.get("concepts"), list):
         return []
@@ -3469,12 +3501,24 @@ def validate_ontology(data: dict) -> list[str]:
     for cycle in cycles:
         errors.append(f"[Reference] Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}")
 
-    unparsed = _unparsed_rules_warning(data, components)
-    if unparsed:
-        errors.append(unparsed)
+    errors.extend(_rule_expression_findings(data, components))
 
     for path, model in embedded_semantic_models(data):
         errors.extend(_path_prefix_errors(validate_semantic_model(model), path))
+
+    # The deprecated embedded mappings get the cross-checks of a mapping
+    # document, against this ontology and the semantic model they carry.
+    mappings = [
+        (index, mapping)
+        for index, mapping in enumerate(as_list(data.get("ontology_mappings")))
+        if isinstance(mapping, dict) and isinstance(mapping.get("semantic_model"), dict)
+    ]
+    # Too old, not missing: validate_document already warned about that.
+    if mappings and not SQLGLOT_AVAILABLE and not SQLGLOT_TOO_OLD:
+        errors.append(_MAPPING_FIELDS_UNCHECKED)
+    for index, mapping in mappings:
+        root = f"ontology_mappings -> {index} -> concept_mappings"
+        errors.extend(validate_concept_mappings(mapping.get("concept_mappings"), data, mapping["semantic_model"], root))
 
     return errors
 
@@ -3817,6 +3861,24 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     )
     errors.extend(diagnostics)
 
+    # Too old, not missing: validate_document already warned about that.
+    if model is not None and not SQLGLOT_AVAILABLE and not SQLGLOT_TOO_OLD:
+        errors.append(_MAPPING_FIELDS_UNCHECKED)
+    errors.extend(validate_concept_mappings(data["concept_mappings"], ontology, model))
+    return errors
+
+
+def validate_concept_mappings(
+    concept_mappings: object, ontology: dict | None, model: dict | None, root: str = "concept_mappings"
+) -> list[str]:
+    """Cross-check concept mappings against an ontology and a semantic model.
+
+    These are the checks validate_mapping describes, once both documents are in
+    hand and have passed their schemas. Either may be None, which turns off its
+    half of the checks; without sqlglot the fields are not checked either, and
+    the caller says so. root starts the path on every diagnostic.
+    """
+    errors = []
     # None means that half of the checks is off: the document was not followed
     # or is not the kind of document the reference promises.
     concepts = None
@@ -3828,16 +3890,7 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     # normalized field names. Datasets whose names differ only in case are one
     # dataset to a regular identifier, so their fields are pooled.
     datasets = None
-    if model is not None and not SQLGLOT_AVAILABLE:
-        # Too old, not missing: validate_document already warned about that.
-        if not SQLGLOT_TOO_OLD:
-            errors.append(
-                ValidationWarning(
-                    "[Reference] Warning: sqlglot is not installed, so the fields the mapping "
-                    "expressions name are not checked. Install with: pip install sqlglot"
-                )
-            )
-    elif model is not None:
+    if model is not None and SQLGLOT_AVAILABLE:
         datasets = {}
         for dataset in model["datasets"]:
             key = declared_name(dataset["name"])
@@ -3881,13 +3934,15 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
             for index, item in enumerate(node):
                 visit(item, f"{path} -> {index}")
 
-    visit(data["concept_mappings"], "concept_mappings")
+    visit(concept_mappings, root)
     if relationships is not None:
-        errors.extend(mapping_relationship_errors(data["concept_mappings"], concepts, relationships))
+        errors.extend(mapping_relationship_errors(concept_mappings, concepts, relationships, root))
     return errors
 
 
-def mapping_relationship_errors(concept_mappings: object, concepts: set, relationships: OntologyRelationships) -> list[str]:
+def mapping_relationship_errors(
+    concept_mappings: object, concepts: set, relationships: OntologyRelationships, root: str = "concept_mappings"
+) -> list[str]:
     """Report the relationships and identifiers of a mapping that do not fit its ontology.
 
     A referent mapping names a relationship of the concept being mapped, and its
@@ -3986,7 +4041,7 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
         # An undeclared concept is reported by the concept check and has nothing to resolve on.
         if not isinstance(concept, str) or concept not in concepts:
             continue
-        path = f"concept_mappings -> {index}"
+        path = f"{root} -> {index}"
         for j, node in enumerate(as_list(concept_mapping.get("object_mappings"))):
             check_object_mapping(node, concept, f"{path} -> object_mappings -> {j}")
         for j, node in enumerate(as_list(concept_mapping.get("link_mappings"))):
