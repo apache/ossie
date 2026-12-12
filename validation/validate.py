@@ -3418,14 +3418,33 @@ def _table_source_parts(source) -> tuple[str, ...] | None:
     return None
 
 
+def _ctes_in_scope(table) -> set[str]:
+    """Return the upper-folded names of the CTEs visible to a table reference.
+
+    A CTE binds references in the query it is attached to and in its sibling
+    CTE definitions, not in unrelated scopes, so only WITH clauses found on
+    the reference's own ancestors count.
+    """
+    exp = sqlglot.exp
+    names: set[str] = set()
+    node = table.parent
+    while node is not None:
+        with_ = node if isinstance(node, exp.With) else (node.args.get("with") or node.args.get("with_"))
+        if isinstance(with_, exp.With):
+            names.update(cte.alias.upper() for cte in with_.expressions if cte.alias)
+        node = node.parent
+    return names
+
+
 @_quiet_sqlglot()
 def _query_relations(query: str) -> frozenset[tuple[str, ...]]:
     """Return the relations a query reads, as upper-folded identifier part tuples.
 
-    A one-part reference that names a CTE of its own statement is bound there,
-    not read from storage. Needs sqlglot; without it, or when the query does
-    not parse, the query reads as no relations, so the check that uses this
-    degrades to silence rather than guessing.
+    A one-part reference that names a CTE visible in its own scope is bound
+    there, not read from storage; a CTE of some other scope does not bind it.
+    Needs sqlglot; without it, or when the query does not parse, the query
+    reads as no relations, so the check that uses this degrades to silence
+    rather than guessing.
     """
     if not SQLGLOT_AVAILABLE:
         return frozenset()
@@ -3438,13 +3457,12 @@ def _query_relations(query: str) -> frozenset[tuple[str, ...]]:
     for tree in statements:
         if tree is None:
             continue
-        ctes = {cte.alias.upper() for cte in tree.find_all(exp.CTE) if cte.alias}
         for table in tree.find_all(exp.Table):
             idents = [part for part in table.parts if isinstance(part, exp.Identifier)]
             if not idents or len(idents) != len(table.parts):
                 continue
             parts = tuple(ident.name.upper() for ident in idents)
-            if len(parts) == 1 and parts[0] in ctes:
+            if len(parts) == 1 and parts[0] in _ctes_in_scope(table):
                 continue
             relations.add(parts)
     return frozenset(relations)
