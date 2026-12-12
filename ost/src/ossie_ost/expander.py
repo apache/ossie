@@ -35,19 +35,49 @@ is replaced with its query, as a subquery.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import map_date_part
 from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
 
-# The dialects whose expressions the expander can read, in order of
-# preference.
-DIALECTS = (OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL)
+# The dialects of nonportable_dialects entries the expander can read when an
+# expression has no sql, in order of preference.
+DIALECTS = (OssieDialect.ANSI_SQL,)
+
+
+def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
+    """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``.
+
+    sqlglot writes DuckDB's ``DOW`` and ``DW`` parts as ``DAYOFWEEK``,
+    which this dialect would read back as the ISO day number, so this
+    writes them as ``DOW``.
+    """
+    if expression.name.upper() == "DAYOFWEEK":
+        return f"EXTRACT(ISODOW FROM {generator.sql(expression, 'expression')})"
+    if map_date_part(expression.this, generator.dialect).name.upper() == "DAYOFWEEK":
+        return f"EXTRACT(DOW FROM {generator.sql(expression, 'expression')})"
+    return generator.extract_sql(expression)
+
+
+def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> str:
+    """Write the ``'dayofweek'`` part of ``DATE_PART`` as ``'isodow'``."""
+    args: list[object] = expression.expressions
+    if expression.name.upper() == "DATE_PART" and len(args) == 2:
+        part = args[0]
+        if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+            return generator.func("DATE_PART", exp.Literal.string("isodow"), args[1])
+    return generator.anonymous_sql(expression)
+
+
+class _UnaryPlus(exp.Unary):
+    """A unary plus that must remain distinct from a GROUP BY position."""
 
 
 class Sql(DuckDB):
@@ -57,10 +87,39 @@ class Sql(DuckDB):
     from DuckDB's default. This dialect writes it if the query did, so
     that the expansion does not rely on the default of the database.
     It also writes ``x IS NOT NULL``, not ``NOT x IS NULL``.
+
+    The ``DAYOFWEEK`` part of ``EXTRACT`` and ``DATE_PART`` is the ISO
+    8601 day number of OSSIE_SQL_2026 (Monday is 1, Sunday is 7), so
+    this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
+    ``DAYOFWEEK`` numbers Sunday as 0. DuckDB's other spellings, such
+    as the ``DOW`` and ``DW`` parts, ``DATEPART`` and the ``DAYOFWEEK``
+    function, keep DuckDB's numbering.
     """
 
     class Parser(DuckDB.Parser):
-        """Records whether an ORDER BY key says ``NULLS FIRST`` or ``NULLS LAST``."""
+        """Preserve unary plus on integers, explicit NULL ordering, and ``EXTRACT(DAYOFWEEK ...)``."""
+
+        # Keep EXTRACT(DAYOFWEEK ...) as an Extract for the ISO rewrite below.
+        # SQLGlot 30.36 added a DuckDB-specific parser for this date part.
+        EXTRACT_FUNCTIONS = {
+            part: build for part, build in getattr(DuckDB.Parser, "EXTRACT_FUNCTIONS", {}).items() if part != "DAYOFWEEK"
+        }
+
+        UNARY_PARSERS = {
+            **DuckDB.Parser.UNARY_PARSERS,
+            sqlglot.tokens.TokenType.PLUS: lambda self: self._parse_unary_plus(),
+        }
+
+        def _parse_unary_plus(self) -> exp.Expression | None:
+            operand = self._parse_unary()
+            if operand is None:
+                return None
+            value = operand.unnest()
+            if isinstance(value, exp.Neg):
+                value = value.this.unnest()
+            if isinstance(value, exp.Literal) and value.is_int:
+                return self.expression(_UnaryPlus(this=operand))
+            return operand
 
         def _parse_ordered(self, parse_method=None):
             ordered = super()._parse_ordered(parse_method)
@@ -75,7 +134,14 @@ class Sql(DuckDB):
             return ordered
 
     class Generator(DuckDB.Generator):
-        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, and ``x IS NOT NULL``."""
+        """Writes ``NULLS FIRST`` or ``NULLS LAST`` if the query did, ``x IS NOT NULL``, and ``DAYOFWEEK`` as ``ISODOW``."""
+
+        TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
+            **DuckDB.Generator.TRANSFORMS,
+            exp.Extract: _extract_sql,
+            exp.Anonymous: _anonymous_sql,
+            _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
+        }
 
         def ordered_sql(self, expression: exp.Ordered) -> str:
             sql = super().ordered_sql(expression)
@@ -164,9 +230,12 @@ Measures = dict[str, exp.Expression | ValueError]
 
 @dataclass
 class _QueryOutput:
-    """Logical column names before expansion, and the measures passed through."""
+    """Logical column names before expansion, and the measures passed through.
 
-    columns: list[str]
+    A column name is None when the name that DuckDB gives it is not known.
+    """
+
+    columns: list[str | None]
     measures: Measures = field(default_factory=dict)
 
 
@@ -182,13 +251,24 @@ def expand(sql: str, catalog: Catalog) -> str:
     # measures of its subqueries and CTEs are known.
     # Keep the logical names separate from backing columns that measure
     # projection may introduce while expanding child queries.
-    outputs = {id(query): _QueryOutput(query.named_selects) for query in tree.find_all(exp.Query)}
+    outputs = {id(query): _QueryOutput(_output_names(query)) for query in tree.find_all(exp.Query)}
     for select in _selects_inner_first(tree):
         outputs[id(select)].measures = _expand_select(select, catalog, _ctes_in_scope(select), outputs)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
     return tree.sql(dialect=Sql, pretty=True)
+
+
+def _output_names(query: exp.Query) -> list[str | None]:
+    """Return the name of each output column of ``query``, or None if it is not known.
+
+    sqlglot's ``named_selects`` skips some expressions without an alias,
+    such as ``(x)``, and names ``x::INT`` as ``x``, while DuckDB names
+    them after their SQL text. Only a column, a star or an alias has a
+    name that is known here.
+    """
+    return [item.output_name if isinstance(item, (exp.Alias, exp.Column, exp.Star)) else None for item in query.selects]
 
 
 def _selects_inner_first(node: exp.Expression) -> list[exp.Select]:
@@ -286,7 +366,7 @@ def _expand_select(
     inputs = [(r, m) for r in relations if (m := _measures(r, catalog, ctes, outputs))]
     if joins:
         _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
-    if not inputs or not _uses_measures(select, inputs):
+    if not inputs or not _uses_measures(select, inputs, _known_columns(relations, catalog, ctes, outputs)):
         for relation in relations:
             _replace_dataset(relation, catalog)
         return {}
@@ -314,21 +394,36 @@ def _expand_select(
         evaluated = True
     if evaluated:
         return {}
+    _expand_shadowed_star(select, relation, ctes, outputs)
     output = _project_measures(select, alias, measures)
     if output and select.args.get("distinct"):
         raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
     return output
 
 
-def _uses_measures(select: exp.Select, inputs: list[tuple[exp.Expression, Measures]]) -> bool:
+def _uses_measures(
+    select: exp.Select,
+    inputs: list[tuple[exp.Expression, Measures]],
+    known: set[str] | None,
+) -> bool:
     """Return whether this SELECT evaluates or reads an input measure.
 
     A relation can declare measures that the query does not use. Such a
     query only needs its sources expanded, whether it reads one or several
     relations. Keep this classification separate from measure evaluation.
+
+    ``known`` holds the column names of the SELECT's relations, or is None
+    if some are unknown. A bare name that is none of them, but is the alias
+    of an input, reads that input's whole row, measures included. So does
+    ``*`` or ``COLUMNS(...)``.
     """
-    if any(True for _ in _measure_calls(select)) or any(isinstance(item, exp.Star) for item in select.expressions):
+    if (
+        any(True for _ in _measure_calls(select))
+        or any(isinstance(item, exp.Star) for item in select.expressions)
+        or any(node.find_ancestor(exp.Select) is select for node in select.find_all(exp.Columns))
+    ):
         return True
+    rows = {relation.alias_or_name.lower() for relation, _ in inputs}
     # Keep local subquery columns separate, but include correlated references
     # back to this SELECT. Output aliases are not input measure references.
     scope = build_scope(select)
@@ -351,6 +446,9 @@ def _uses_measures(select: exp.Select, inputs: list[tuple[exp.Expression, Measur
             clause = column.find_ancestor(exp.Order, exp.Having, exp.Qualify)
             if clause is not None and clause.parent is select:
                 continue
+        name = column.name.lower()
+        if not column.table and name in rows and (known is None or name not in known):
+            return True
         for relation, measures in inputs:
             if column.table and column.table.lower() != relation.alias_or_name.lower():
                 continue
@@ -365,12 +463,15 @@ def _binds_column(scope: Scope, column: exp.Column) -> bool:
     Without schema qualification, sqlglot also lists unqualified local
     columns as external. A known source output, including a column-list
     alias, shadows the outer column with the same name.
+
+    It reads ``references`` rather than ``selected_sources``, which raises
+    when several derived tables have no alias.
     """
-    for name, (_, source) in scope.selected_sources.items():
+    for name, _ in scope.references:
         if column.table:
             if column.table.lower() == name.lower():
                 return True
-        elif isinstance(source, Scope):
+        elif isinstance(source := scope.sources.get(name), Scope):
             names = source.outer_columns + source.expression.named_selects[len(source.outer_columns) :]
             if column.name.lower() in {name.lower() for name in names}:
                 return True
@@ -390,7 +491,8 @@ def _expand_implicit_joins(
     USING and NATURAL keys are not Column nodes. They cannot be measures,
     even when the SELECT evaluates other measures. A resolved NATURAL JOIN
     becomes USING (or ON TRUE), so undeclared physical source columns do
-    not become additional join keys after expansion.
+    not become additional join keys after expansion. For the same reason,
+    a USING key must be a known column of both sides.
     """
     measures = {id(relation): set(names) for relation, names in inputs}
     left_measures = measures.get(id(relations[0]), set())
@@ -407,6 +509,9 @@ def _expand_implicit_joins(
             raise ValueError("view expander cannot resolve NATURAL JOIN keys with measures without known source columns")
         if keys & (left_measures | right_measures):
             raise ValueError("view expander does not support measures as join keys")
+        for side, columns in (("left", left_columns), ("right", right_columns)):
+            if columns is not None and (missing := sorted(keys - columns)):
+                raise ValueError(f"USING column {missing[0]} is not a column of the {side} side of the JOIN")
         if resolved_natural:
             join.set("method", None)
             if keys:
@@ -418,6 +523,21 @@ def _expand_implicit_joins(
             left_columns = None if left_columns is None or right_columns is None else left_columns | right_columns
 
 
+def _query_output(
+    relation: exp.Expression,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> tuple[_QueryOutput | None, list[str]]:
+    """Return a subquery or CTE's original output and any column-list aliases."""
+    aliases = relation.alias_column_names
+    query = relation.this if isinstance(relation, exp.Subquery) else None
+    if isinstance(relation, exp.Table) and not relation.db:
+        query = ctes.get(relation.name.lower())
+        if query is not None and isinstance(query.parent, exp.CTE):
+            aliases = aliases or query.parent.alias_column_names
+    return outputs.get(id(query)), aliases
+
+
 def _relation_columns(
     relation: exp.Expression,
     catalog: Catalog,
@@ -425,23 +545,37 @@ def _relation_columns(
     outputs: dict[int, _QueryOutput],
 ) -> set[str] | None:
     """Return known model/query output names, or None if the schema is unknown."""
-    aliases = relation.alias_column_names
+    names: list[str | None]
     if isinstance(relation, exp.Table) and (dataset := catalog.dataset(relation)) is not None:
+        aliases = relation.alias_column_names
         if dataset.fields is None:
             return None
         names = [field.name for field in dataset.fields] + [metric.name for metric in dataset.metrics or []]
     else:
-        query = relation.this if isinstance(relation, exp.Subquery) else None
-        if isinstance(relation, exp.Table) and not relation.db:
-            query = ctes.get(relation.name.lower())
-            if query is not None and isinstance(query.parent, exp.CTE):
-                aliases = aliases or query.parent.alias_column_names
-        output = outputs.get(id(query))
+        output, aliases = _query_output(relation, ctes, outputs)
         if output is None or "*" in output.columns:
             return None
         names = output.columns
     names = aliases + names[len(aliases) :]
-    return {name.lower() for name in names}
+    if None in names:
+        return None
+    return {name.lower() for name in names if name is not None}
+
+
+def _known_columns(
+    relations: list[exp.Expression],
+    catalog: Catalog,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> set[str] | None:
+    """Return the column names of all ``relations``, or None if some are unknown."""
+    known: set[str] = set()
+    for relation in relations:
+        columns = _relation_columns(relation, catalog, ctes, outputs)
+        if columns is None:
+            return None
+        known |= columns
+    return known
 
 
 def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Expression]]:
@@ -450,6 +584,16 @@ def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Exp
         ref = _measure_ref(node)
         if ref is not None and node.find_ancestor(exp.Select) is select:
             yield node, ref
+
+
+def _grouping_keys(group: exp.Group | exp.Tuple) -> Iterator[exp.Expression]:
+    """Yield the keys in a grouping list. An empty list contributes no keys."""
+    for key in group.expressions:
+        value = key.unnest()
+        if isinstance(value, exp.Tuple):
+            yield from _grouping_keys(value)
+        else:
+            yield key
 
 
 def _expand_join(
@@ -524,19 +668,30 @@ def _expand_join(
         if group.args.get("all") or any(isinstance(e, (exp.Rollup, exp.Cube, exp.GroupingSets)) for e in group.expressions):
             raise ValueError("view expander does not support GROUP BY ALL, ROLLUP, CUBE or GROUPING SETS in a join yet")
         items = {i.alias_or_name.lower(): i.unalias() for i in select.expressions}
-        for key in group.expressions:
+        for key in _grouping_keys(group):
+            position: int | None = None
             if isinstance(key, exp.Literal) and key.is_int:
-                key = select.expressions[int(key.name) - 1].unalias()
+                position = int(key.name)
+            elif isinstance(key, exp.Neg) and isinstance(key.this, exp.Literal) and key.this.is_int:
+                position = -int(key.this.name)
+            if position is not None:
+                if not 1 <= position <= len(select.expressions):
+                    raise ValueError(f"GROUP BY position {position} is outside the SELECT list")
+                key = select.expressions[position - 1].unalias()
             elif isinstance(key, exp.Column) and not key.table:
                 key = items.get(key.name.lower(), key)
             keys.append(key)
     names: list[str] = []
+    taken: set[str] = set()
     for i, key in enumerate(keys):
         item = next((x for x in select.expressions if x.unalias() == key), None)
         name = item.alias_or_name if item is not None else ""
-        if not name or name.lower() in (n.lower() for n in names):
-            name = f"g{i + 1}"
+        if not name or name.lower() in taken:
+            name = find_new_name(taken, f"g{i + 1}")
         names.append(name)
+        taken.add(name.lower())
+
+    joined_name = find_new_name(ctes, "joined")
 
     # Project, in "joined", the key and the columns of each relation
     # whose measures the query evaluates.
@@ -544,7 +699,6 @@ def _expand_join(
     # The name in "joined" of each column, by relation alias and column.
     # A name that a grouping key or another column has taken gets a suffix.
     projected: dict[tuple[str, str], str] = {}
-    taken = {n.lower() for n in names}
 
     def project(alias: str, column: str, name: str | None = None) -> str:
         key = (alias, column.lower())
@@ -580,7 +734,7 @@ def _expand_join(
             )
         inner = (
             exp.select(*inner_items)
-            .from_(exp.alias_(exp.to_table("joined"), "j", table=True))
+            .from_(exp.alias_(exp.to_table(joined_name), "j", table=True))
             .where(condition)
             .group_by(*[exp.column(n, "j") for n in k])
         )
@@ -620,14 +774,15 @@ def _expand_join(
     for arg in ("from_", "joins", "where"):
         joined.set(arg, select.args.get(arg))
         select.set(arg, None)
-    with_ = select.args.get("with_")
-    ctes_ = list(with_.expressions) if with_ else []
-    ctes_.append(exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier("joined"))))
+    # Keep the original WITH clause, including RECURSIVE, when adding the join CTEs.
+    with_ = select.args.get("with_") or exp.With()
+    with_.append("expressions", exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier(joined_name))))
     if keys:
-        spine = exp.select(*[exp.column(n) for n in names]).distinct().from_("joined")
-        ctes_.append(exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier("spine"))))
-        select.set("from_", exp.From(this=exp.alias_(exp.to_table("spine"), "g", table=True)))
-    select.set("with_", exp.With(expressions=ctes_))
+        spine_name = find_new_name(ctes, "spine")
+        spine = exp.select(*[exp.column(n) for n in names]).distinct().from_(joined_name)
+        with_.append("expressions", exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier(spine_name))))
+        select.set("from_", exp.From(this=exp.alias_(exp.to_table(spine_name), "g", table=True)))
+    select.set("with_", with_)
     select.set("group", None)
     having = select.args.get("having")
     select.set("having", None)
@@ -707,6 +862,50 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     return source
 
 
+def _expand_shadowed_star(
+    select: exp.Select,
+    relation: exp.Expression,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> None:
+    """Expand a plain star if a SELECT alias would shadow a hidden measure input."""
+    aliases = {item.alias.lower() for item in select.expressions if item.alias}
+    if not aliases or not any(item.is_star for item in select.expressions):
+        return
+    output, column_aliases = _query_output(relation, ctes, outputs)
+    if output is None or column_aliases or "*" in output.columns:
+        return
+    names = [name for name in output.columns if name is not None]
+    visible = {name.lower() for name in names}
+    if len(visible) != len(output.columns):
+        return  # Unknown or duplicate names cannot be expanded unambiguously.
+
+    # For example, (SELECT sum_sal FROM emp) projects sal for SUM(sal).
+    # In SELECT 0 AS sal, t.*, only sum_sal belongs to the logical star.
+    hidden = aliases - visible
+    if not any(
+        column.name.lower() in hidden
+        for measure in output.measures.values()
+        if not isinstance(measure, ValueError)
+        for column in measure.find_all(exp.Column)
+    ):
+        return
+
+    # Let _project_measures allocate aliases as it would for an explicit list.
+    items = []
+    for item in select.expressions:
+        star = item.this if isinstance(item, exp.Column) else item
+        if (
+            isinstance(star, exp.Star)
+            and not any(star.args.values())
+            and (not isinstance(item, exp.Column) or item.table.lower() == relation.alias_or_name.lower())
+        ):
+            items.extend(exp.column(name, quoted=True) for name in names)
+        else:
+            items.append(item)
+    select.set("expressions", items)
+
+
 def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Measures:
     """Return the measures that an unaggregated SELECT projects.
 
@@ -736,24 +935,33 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
     # Project each column that a measure needs, under its own name if
     # the SELECT does not use that name for something else.
     projected = {item.alias_or_name.lower(): item for item in items}
+    aliases: dict[str, str] = {}
     for name, expression in output.items():
         if isinstance(expression, ValueError):
             continue
         expression = expression.copy()
         for column in list(expression.find_all(exp.Column)):
-            existing = projected.get(column.name.lower())
-            if isinstance(existing, exp.Column) and existing.name.lower() == column.name.lower():
+            key = column.name.lower()
+            existing = projected.get(key)
+            if isinstance(existing, exp.Column):
                 continue
-            new_name = column.name
-            if existing is not None:
-                new_name = f"{name}${column.name}"
-            if new_name.lower() not in projected:
+            if existing is None:
                 item = exp.column(column.name)
-                if new_name != column.name:
-                    item = exp.alias_(item, new_name, quoted=True)
+                items.append(item)
+                projected[key] = item
+                column.replace(item.copy())
+                continue
+            if key not in aliases:
+                base = new_name = f"{name}${column.name}"
+                i = 1
+                while new_name.lower() in projected:
+                    i += 1
+                    new_name = f"{base}{i}"
+                item = exp.alias_(exp.column(column.name), new_name, quoted=True)
                 items.append(item)
                 projected[new_name.lower()] = item
-            column.replace(exp.column(exp.to_identifier(new_name, quoted=new_name != column.name)))
+                aliases[key] = new_name
+            column.replace(exp.column(exp.to_identifier(aliases[key], quoted=True)))
         output[name] = expression
     select.set("expressions", items or [exp.Star()])
     return output
@@ -813,4 +1021,4 @@ def expression_text(expression: OssieExpression) -> str:
     for dialect in DIALECTS:
         if dialect in by_dialect:
             return by_dialect[dialect]
-    raise ValueError("no expression in dialect " + " or ".join(d.value for d in DIALECTS))
+    raise ValueError("no sql and no expression in dialect " + " or ".join(d.value for d in DIALECTS))

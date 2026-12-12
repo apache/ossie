@@ -24,6 +24,7 @@ SHELL = /usr/bin/env bash -o pipefail
 UV ?= uv
 PRECOMMIT ?= $(UV) run --no-project --with pre-commit pre-commit
 PYTHON_DIR := python
+OST_DIR := ost
 ONTOLOGY_SCHEMA := ontology/ontology.json
 MAPPING_SCHEMA := ontology/mapping.json
 DEPENDENCIES ?= uv git
@@ -67,14 +68,14 @@ version: ## Display version information
 setup: python-setup ## Set up the local development environment
 
 .PHONY: clean
-clean: python-clean ## Remove caches, build artifacts, and virtual environments
+clean: python-clean ost-clean ## Remove caches, build artifacts, and virtual environments
 	@echo "--- Removing root caches, virtual environment, and Python bytecode ---"
 	@rm -rf .coverage .hypothesis .mypy_cache .pytest_cache .ruff_cache .venv
-	@find python validation scripts compliance -type d \( -name "__pycache__" -o -name ".pytest_cache" -o -name ".mypy_cache" -o -name ".ruff_cache" \) -prune -exec rm -rf {} +
+	@find python validation scripts compliance ost core-spec/grammar -type d \( -name "__pycache__" -o -name ".pytest_cache" -o -name ".mypy_cache" -o -name ".ruff_cache" \) -prune -exec rm -rf {} +
 	@echo "--- Cleanup complete ---"
 
 .PHONY: test
-test: test-validation test-python test-scripts compliance-test ## Run all test suites
+test: test-validation test-python test-scripts compliance-test ## Run core test suites
 
 .PHONY: check
 check: test validate spec-check compliance-validate ## Run tests, validation, and generated-spec checks
@@ -88,6 +89,8 @@ validate: ## Validate all canonical example documents
 	@echo "--- Validating canonical examples ---"
 	@$(UV) run --no-project validation/validate.py examples/tpcds_semantic_model.yaml
 	@$(UV) run --no-project validation/validate.py examples/renamed_fields.yaml
+	@$(UV) run --no-project validation/validate.py examples/minimal.yaml examples/minimal.json
+	@$(UV) run --no-project validation/validate.py examples/foaf_owl_import.yaml --schema $(ONTOLOGY_SCHEMA)
 	@$(UV) run --no-project validation/validate.py examples/flights.yaml --schema $(ONTOLOGY_SCHEMA)
 	@$(UV) run --no-project validation/validate.py examples/flights.ontology.yaml --schema $(ONTOLOGY_SCHEMA)
 	@$(UV) run --no-project validation/validate.py examples/flights.semantic_model.yaml
@@ -164,6 +167,41 @@ test-scripts: ## Run specification script unit tests
 	@echo "--- Running specification script unit tests ---"
 	@$(UV) run --no-project -m unittest discover -s scripts/tests
 	@echo "--- Specification script unit tests complete ---"
+
+##@ Grammar
+
+.PHONY: test-grammar
+test-grammar: DEPENDENCIES := $(UV) java
+test-grammar: ## Run ANTLR4 expression grammar tests
+	$(call check_deps,$(DEPENDENCIES))
+	@echo "--- Running expression grammar tests ---"
+	@$(UV) run --no-project --with pytest --with pyyaml --with antlr4-python3-runtime==4.13.2 -m pytest core-spec/grammar/tests/
+	@echo "--- Expression grammar tests complete ---"
+
+##@ OST
+
+.PHONY: ost-setup
+ost-setup: DEPENDENCIES := $(UV)
+ost-setup: ## Create and sync the OST virtual environment
+	$(call check_deps,$(DEPENDENCIES))
+	@echo "--- Syncing OST environment ---"
+	@$(UV) sync --directory $(OST_DIR)
+	@echo "--- OST environment ready ---"
+
+.PHONY: test-ost
+test-ost: ost-setup ## Run OST unit tests and packaged scripts
+	@echo "--- Running OST unit tests ---"
+	@$(UV) run --directory $(OST_DIR) pytest
+	@echo "--- Running OST packaged scripts ---"
+	@$(UV) run --directory $(OST_DIR) ost tests/scripts
+	@echo "--- OST tests complete ---"
+
+.PHONY: ost-clean
+ost-clean: ## Remove OST environment and caches
+	@echo "--- Removing OST environment and caches ---"
+	@rm -rf $(OST_DIR)/.mypy_cache $(OST_DIR)/.pytest_cache $(OST_DIR)/.ruff_cache $(OST_DIR)/.venv
+	@find $(OST_DIR) -type d -name "__pycache__" -prune -exec rm -rf {} +
+	@echo "--- OST cleanup complete ---"
 
 ##@ Compliance
 

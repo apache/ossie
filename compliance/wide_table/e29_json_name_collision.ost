@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case e27
+# Wide table compliance case e29
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -30,7 +30,7 @@
 # README.md gives the rules for cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/e27_json_name_collision.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/e29_json_name_collision.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -41,7 +41,7 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# e27. Names in the JSON result binding must be unique.
+# e29. Names in the JSON result binding must be unique.
 # Question: What are the order amount and the return amount by customer
 # region, with the return amount named region?
 # The region dimension and returns.total_amount both have the alias region.
@@ -58,4 +58,4 @@ executeJson("retail_model", {
 });
 > error: E_NAME_COLLISION: columns 1 and 3 are both named region in the JSON result binding
 
-# End e27_json_name_collision.ost
+# End e29_json_name_collision.ost

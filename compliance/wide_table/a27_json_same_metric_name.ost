@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a26
+# Wide table compliance case a27
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -29,7 +29,7 @@
 # README.md gives the rules for cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a26_json_aliases.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a27_json_same_metric_name.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -40,38 +40,34 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a26. An alias names its column in the JSON result binding.
-# Question: What are the order amount, the return amount, and the order amount
-# per customer by customer region?
-# The region dimension and the returns metric have aliases, area and
-# returned, which name their columns in both result bindings. The other
-# columns are named by their references in the spelling of the model, not of
-# the query: orders.total_amount, and the model-scoped metric
-# revenue_per_customer. The columns are in query order.
-# Spec: 3.3, 3.6, 3.8.2
+# a27. Dataset-scoped metrics of the same name need no alias.
+# Question: What are the order amount and the return amount by customer
+# region?
+# orders and returns both declare total_amount. In the JSON result binding,
+# a column without an alias is named by its reference, so the two metric
+# columns are orders.total_amount and returns.total_amount, and the region
+# column is customers.region. Their names in the SQL result binding are
+# region, total_amount, and total_amount. NORTH has no orders, and WEST no
+# returns, so those values are null.
+# Spec: 3.6, 3.8.2
 # ----------------------------------------------------------------------------
 executeJson("retail_model", {
-  "dimensions": [{"field": "customers.region", "alias": "area"}],
-  "metrics": [
-    "ORDERS.Total_Amount",
-    {"metric": "returns.total_amount", "alias": "returned"},
-    "Revenue_Per_Customer"
-  ]
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_amount", "returns.total_amount"]
 });
 > {_|
 {
   "columns": [
-    {"name": "area", "reference": "customers.region", "sql_name": "area"},
-    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "Total_Amount"},
-    {"name": "returned", "reference": "returns.total_amount", "sql_name": "returned"},
-    {"name": "revenue_per_customer", "reference": "revenue_per_customer", "sql_name": "Revenue_Per_Customer"}
+    {"name": "customers.region", "reference": "customers.region", "sql_name": "region"},
+    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
+    {"name": "returns.total_amount", "reference": "returns.total_amount", "sql_name": "total_amount"}
   ],
   "rows": [
-    {"area": "EAST", "orders.total_amount": 350, "returned": 25, "revenue_per_customer": 175.00},
-    {"area": "NORTH", "orders.total_amount": null, "returned": 10, "revenue_per_customer": null},
-    {"area": "WEST", "orders.total_amount": 300, "returned": null, "revenue_per_customer": 300.00}
+    {"customers.region": "EAST", "orders.total_amount": 350, "returns.total_amount": 25},
+    {"customers.region": "NORTH", "orders.total_amount": null, "returns.total_amount": 10},
+    {"customers.region": "WEST", "orders.total_amount": 300, "returns.total_amount": null}
   ]
 }
 |_} : string
 
-# End a26_json_aliases.ost
+# End a27_json_same_metric_name.ost

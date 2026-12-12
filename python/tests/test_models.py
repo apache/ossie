@@ -60,7 +60,9 @@ def test_dialect_is_free_form_in_core_schema() -> None:
     dialect = schema["$defs"]["Dialect"]
     assert "enum" not in dialect
     assert dialect["type"] == "string"
-    assert "OSSIE_SQL_2026" in dialect["examples"]
+    assert "ANSI_SQL" in dialect["examples"]
+    # The portable form is the top-level `sql`, not a dialect token.
+    assert "OSSIE_SQL_2026" not in dialect["examples"]
 
 
 def _registered_tokens(registry: str) -> set[str]:
@@ -85,9 +87,9 @@ def _registry_mismatch(kind: str, code: str, in_code: set[str], in_registry: set
 
 
 def test_registry_mismatch_names_each_side() -> None:
-    assert _registry_mismatch("dialects", "code", {"A", "B"}, {"B", "C"}) == (
-        "code and extensions/dialects.md do not list the same dialects: "
-        "in extensions/dialects.md but not in code: C; in code but not in extensions/dialects.md: A"
+    assert _registry_mismatch("nonportable_dialects", "code", {"A", "B"}, {"B", "C"}) == (
+        "code and extensions/nonportable_dialects.md do not list the same nonportable_dialects: "
+        "in extensions/nonportable_dialects.md but not in code: C; in code but not in extensions/nonportable_dialects.md: A"
     )
     assert _registry_mismatch("vendors", "code", {"a"}, {"a", "b"}) == (
         "code and extensions/vendors.md do not list the same vendors: in extensions/vendors.md but not in code: b"
@@ -96,10 +98,10 @@ def test_registry_mismatch_names_each_side() -> None:
 
 def test_dialect_enum_matches_the_registry() -> None:
     # The field accepts any string; the enum is the well-known values, so it
-    # carries exactly what extensions/dialects.md registers.
+    # carries exactly what extensions/nonportable_dialects.md registers.
     listed = {member.value for member in OssieDialect}
-    registered = _registered_tokens("dialects")
-    assert listed == registered, _registry_mismatch("dialects", "OssieDialect", listed, registered)
+    registered = _registered_tokens("nonportable_dialects")
+    assert listed == registered, _registry_mismatch("nonportable_dialects", "OssieDialect", listed, registered)
 
 
 def test_vendor_enum_matches_the_registry() -> None:

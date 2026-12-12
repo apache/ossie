@@ -71,7 +71,7 @@ The core language is based on **ANSI SQL:2003 Core** (ISO/IEC 9075-2:2003), sele
 
 - Wide adoption across SQL database engines  
 - Well-defined semantics  
-- Support for modern analytical features (window functions, CTEs)
+- Support for modern analytical features (window functions)
 
 The language also requires optional SQL:2003 feature T612, the aggregate `<filter clause>` (`FILTER (WHERE ...)`), which is not part of Core. See [Conditional Aggregations](#conditional-aggregations-required).
 
@@ -165,7 +165,7 @@ Standard SQL operator precedence applies (highest to lowest):
 2. Unary operators: `+`, `-`  
 3. Multiplication/Division: `*`, `/`, `%`  
 4. Addition/Subtraction: `+`, `-`  
-5. Comparison: `=`, `<>`, `<`, `>`, `<=`, `>=`, `LIKE`, `IN`, `BETWEEN`, `IS NULL`  
+5. Comparison: `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `ILIKE`, `IN`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`  
 6. Logical NOT: `NOT`  
 7. Logical AND: `AND`  
 8. Logical OR: `OR`
@@ -299,7 +299,7 @@ Ossie SQL reserves the function name `METRIC` for metric definition, the constru
 
 ### Decomposability Reference
 
-For multi-stage aggregation (see [Ossie Analytical Context Extension](https://docs.google.com/document/d/1MKNySGmEv_C6CzBZ7um9Ym3_mMvmOolpDuwPvRzQ1bo/edit?usp=sharing)):
+For multi-stage aggregation:
 
 | Category | Functions |
 | :---- | :---- |
@@ -353,6 +353,8 @@ Supported date parts for `EXTRACT` and `DATE_PART`:
 - `DAYOFWEEK`, `DAYOFYEAR`  
 - `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND`
 
+`DAYOFWEEK` is the ISO 8601 day number: Monday is `1` and Sunday is `7`, so day `1` is the day `DATE_TRUNC('week', d)` returns. It does not depend on any session setting.
+
 ### Date Truncation (REQUIRED)
 
 | Function | Syntax | Description |
@@ -373,7 +375,7 @@ DATE_TRUNC('week', order_date)     -- First day of week (Monday)
 | Function | Syntax | Description |
 | :---- | :---- | :---- |
 | `DATEADD` | `DATEADD(part, amount, date_expr)` | Add interval to date |
-| `DATEDIFF` | `DATEDIFF(part, start_date, end_date)` | Difference between dates |
+| `DATEDIFF` | `DATEDIFF(part, start_date, end_date)` | Number of `part` boundaries crossed from `start_date` to `end_date` (see [Date Difference](#date-difference)) |
 
 ```sql
 -- Add/subtract intervals
@@ -382,10 +384,39 @@ DATEADD(month, -1, order_date)      -- Subtract 1 month
 DATEADD(year, 1, order_date)        -- Add 1 year
 
 -- Calculate differences
-DATEDIFF(day, start_date, end_date)    -- Days between dates
-DATEDIFF(month, start_date, end_date)  -- Months between dates
-DATEDIFF(year, start_date, end_date)   -- Years between dates
+DATEDIFF(day, start_date, end_date)    -- Day boundaries crossed (days between two dates)
+DATEDIFF(month, start_date, end_date)  -- Month boundaries crossed
+DATEDIFF(year, start_date, end_date)   -- Year boundaries crossed
 ```
+
+### Date Difference
+
+`DATEDIFF(part, start_date, end_date)` counts the boundaries of `part` crossed going from
+`start_date` to `end_date`. It compares the two values truncated to `part`, so components
+smaller than `part` do not count:
+
+- `DATEDIFF(month, DATE '2015-12-31', DATE '2016-01-01')` is `1`, and so is
+  `DATEDIFF(year, DATE '2015-12-31', DATE '2016-01-01')`.
+- `DATEDIFF(month, DATE '2026-01-01', DATE '2026-01-31')` is `0`.
+- `DATEDIFF(day, TIMESTAMP_NTZ '2026-01-01 23:59:59', TIMESTAMP_NTZ '2026-01-02 00:00:01')` is `1`.
+- The result is negative when `end_date` is before `start_date`:
+  `DATEDIFF(month, DATE '2016-01-01', DATE '2015-12-31')` is `-1`.
+
+Equivalently, it is the number of whole `part` units between `DATE_TRUNC(part, start_date)`
+and `DATE_TRUNC(part, end_date)`. Week boundaries are those of `DATE_TRUNC('week', ...)`, so a
+week starts on Monday.
+
+`part` is one of the parts of `DATE_TRUNC`: `year`, `quarter`, `month`, `week`, `day`, `hour`,
+`minute` or `second`. `DATEDIFF` takes it unquoted, as `DATEADD` does (`DATEDIFF(month, ...)`),
+while `DATE_TRUNC` takes it as a string literal (`DATE_TRUNC('month', ...)`).
+
+An expression that needs elapsed time takes it from a smaller part, and is then exact to within
+one unit of that part: `DATEDIFF(second, start_ts, end_ts) / 86400.0` is the elapsed time in
+days, to within a second.
+
+Engines differ in how an unspecified `DATEDIFF` counts. For the equivalent an engine that counts
+whole units elapsed evaluates instead, see the non-normative
+[extensions/function_mappings.md](../extensions/function_mappings.md#date-difference-equivalents).
 
 ### Date/Time Construction (REQUIRED)
 
@@ -456,6 +487,7 @@ is not guaranteed identical across engines.
 
 **Fractional seconds** are available everywhere but the token and precision differ across
 engines; treat sub-second formatting as a dialect extension.
+
 ---
 
 ## String Functions
@@ -677,6 +709,7 @@ ROW_NUMBER() OVER (ORDER BY revenue DESC)  -- NULL, 10, 5
 Frame clause options:
 
 - `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`  
+- `ROWS BETWEEN n PRECEDING AND CURRENT ROW`  
 - `ROWS BETWEEN n PRECEDING AND n FOLLOWING`  
 - `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`
 
@@ -738,6 +771,7 @@ Supported target types:
 - `BOOLEAN`  \- Boolean  
 - `DATE` \- Date  
 - `TIMESTAMP` \- Timestamp  
+- `TIMESTAMP_NTZ` \- Wall-clock timestamp (no time zone)  
 - `TIME` \- Time
 
 ### TRY\_CAST (RECOMMENDED)
@@ -766,7 +800,7 @@ Ossie implementations MAY support additional functions through dialect-specific 
 
 The Ossie dialect should always be supported.  Other dialects MAY be ignored.  There is no guarantee that all different dialects for an expression will act the same, so implementations should be consistent with their dialect handling.  This means that if an Ossie model has an expression written in two dialects, the implementation should deterministically choose which dialect to use.  
 
-The `dialect` field is a free-form string; the core specification does not enumerate a closed set. For a non-normative catalog of dialects well-known tools use, see [extensions/dialects.md](../extensions/dialects.md).
+The `dialect` field is a free-form string; the core specification does not enumerate a closed set. For a non-normative catalog of dialects, see [extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
 
 ### Declaring Dialect-Specific Expressions
 

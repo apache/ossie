@@ -17,7 +17,7 @@
 
 """Lowers a Wide Table (Layer 3) query to a Relational (Layer 2) query.
 
-A Layer 3 query names dimensions, metrics and a filter, in the JSON
+A Layer 3 query names dimensions, metrics and filters, in the JSON
 binding of Section 3.7 of ``core-spec/wide_table_semantics.md``. The
 lowering checks it against the errors of Section 8, in the order of
 that table, and returns the Layer 2 query of Section 5: a branch for
@@ -118,8 +118,21 @@ class Entry:
 class Query:
     dimensions: tuple[Entry, ...]
     metrics: tuple[Entry, ...]
-    filter: exp.Expression | None
-    filter_text: str | None
+    filters: tuple[exp.Expression, ...]
+    filter_texts: tuple[str, ...]
+
+    @property
+    def filter(self) -> exp.Expression | None:
+        """Return the filter, the one entry of ``filters``, if any (Section 3.4).
+
+        The lowering calls this only after it has rejected two or more
+        filters (row 2).
+        """
+        return self.filters[0] if self.filters else None
+
+    @property
+    def filter_text(self) -> str | None:
+        return self.filter_texts[0] if self.filter_texts else None
 
 
 def _invalid(detail: str) -> LoweringError:
@@ -146,23 +159,28 @@ def parse_query(text: str) -> Query:
     if not isinstance(query, dict):
         raise _invalid("a query must be an object")
     for key in query:
-        if key not in ("dimensions", "metrics", "filter"):
+        if key not in ("dimensions", "metrics", "filters"):
             raise _invalid(f"unsupported key {json.dumps(key)}")
     dimensions = _entries(query, "dimensions", "field")
     metrics = _entries(query, "metrics", "metric")
-    filter_ = filter_text = None
-    if "filter" in query:
-        filter_text = query["filter"]
-        if not isinstance(filter_text, str):
-            raise _invalid("filter must be a string")
-        try:
-            statements = [t for t in sqlglot.parse(filter_text, read=Sql) if t is not None]
-        except sqlglot.errors.SqlglotError:
-            statements = []
-        if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
-            raise _invalid(f"filter is not a boolean expression: {filter_text}")
-        filter_ = statements[0]
-    return Query(dimensions, metrics, filter_, filter_text)
+    filter_texts = query.get("filters", [])
+    if not isinstance(filter_texts, list):
+        raise _invalid("filters must be an array")
+    filters = tuple(_filter(text) for text in filter_texts)
+    return Query(dimensions, metrics, filters, tuple(filter_texts))
+
+
+def _filter(text) -> exp.Expression:
+    """Parse an entry of ``filters``; raises E_INVALID_QUERY if it is malformed."""
+    if not isinstance(text, str):
+        raise _invalid(f"a filter must be a string: {json.dumps(text)}")
+    try:
+        statements = [t for t in sqlglot.parse(text, read=Sql) if t is not None]
+    except sqlglot.errors.SqlglotError:
+        statements = []
+    if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
+        raise _invalid(f"filter is not a boolean expression: {text}")
+    return statements[0]
 
 
 def _is_condition(node: exp.Expression) -> bool:
@@ -171,7 +189,7 @@ def _is_condition(node: exp.Expression) -> bool:
         node = node.this
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that row 7 reports it.
+    # A window is a condition by its form, so that row 8 reports it.
     return isinstance(node, (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case, exp.Window)) or (
         isinstance(node, exp.Func)
     )
@@ -424,6 +442,10 @@ class _Lowerer:
 
     def lower(self) -> Lowering:
         q = self.query
+        if len(q.filters) > 1:
+            raise LoweringError(
+                "E_DEFERRED_MULTIPLE_FILTERS", f"the query has {len(q.filters)} filters; this version allows at most one"
+            )
         if not q.dimensions and not q.metrics:
             raise LoweringError("E_EMPTY_AGGREGATION_QUERY", "the query has neither dimensions nor metrics")
         dimensions, metrics, columns = self._resolve()
@@ -437,7 +459,7 @@ class _Lowerer:
         sql = self._sql(dimensions, query_metrics, homes, joins, taken)
         return Lowering(self._header(query_metrics) + sql, self._model_with_components(query_metrics))
 
-    # Rows 3 to 5.
+    # Rows 4 to 6.
 
     def _resolve(self):
         q = self.query
@@ -471,7 +493,7 @@ class _Lowerer:
                 raise LoweringError("E_FIELD_IN_METRICS", f"metric {e.text} is a field")
         return dimensions, metrics, columns
 
-    # Rows 6 to 8.
+    # Rows 7 to 9.
 
     def _check_filter(self, columns) -> OssieDataset | None:
         f = self.query.filter
@@ -496,13 +518,13 @@ class _Lowerer:
             raise LoweringError("E_CROSS_DATASET_FILTER", f"filter reads datasets {names}: {text}")
         return next(iter(datasets.values()), None)
 
-    # Rows 9 to 11.
+    # Rows 10 to 12.
 
     def _check_model_metrics(self, metrics, trees) -> None:
         for e, r in metrics:
             for c in trees[id(e)].find_all(exp.Column):
                 # A column in a window's PARTITION BY or ORDER BY is the
-                # window's (row 10), as in the example of Section 5.2.
+                # window's (row 11), as in the example of Section 5.2.
                 if not _within_aggregate(c) and not c.find_ancestor(exp.Window):
                     raise LoweringError(
                         "E_UNAGGREGATED_FINER_GRAIN_REFERENCE",
@@ -519,7 +541,7 @@ class _Lowerer:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
-        """Return the home dataset of an aggregate of a model-scoped metric (row 11)."""
+        """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
         call = node.this if isinstance(node, exp.Filter) else node
         where = node.expression if isinstance(node, exp.Filter) else None
         args = self._datasets(metric, list(call.find_all(exp.Column)))
@@ -621,14 +643,16 @@ class _Lowerer:
                 args = [a for a in [node.this, *node.expressions] if not isinstance(a, exp.Null)]
                 if not args:
                     return exp.null()
-                if len(args) == 1:
+                # Keep the call around compound expressions: in 2 * COALESCE(NULL, 0 + 1)
+                # substituting the addition directly would produce 2 * 0 + 1.
+                if len(args) == 1 and isinstance(args[0], exp.Literal):
                     return args[0]
             return node
 
         value = tree.copy().transform(replace).transform(fold)
         return None if isinstance(value, exp.Null) else value
 
-    # Rows 12 to 16.
+    # Rows 13 to 17.
 
     def _check_paths(self, dimensions, metrics: list[Metric], filter_dataset):
         """Check rows 13 to 17, and return the home dataset of each branch, and its join tree."""

@@ -47,7 +47,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
   "metrics": ["orders.total_revenue"],
-  "filter": "FALSE"
+  "filters": ["FALSE"]
 });
 > {_|
 SELECT

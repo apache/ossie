@@ -49,18 +49,28 @@ Layout
 Cases `a*` return rows. Cases `e*` raise an error. `e01` to `e19` follow the
 order of the table in Section 8, without `e10`, and `e20` and `e21` test that
 order. `e22` to `e25` use the `stores` data and follow the same order; `e24`
-and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 16). `a22` and `e26` use the
-`retail` data and test a `OneToMany` relationship (Section 4). `a09`,
-`a23_duplicate_output_names`, and `a24` test the column names of the SQL
-result binding (Section 3.8.1): default names and aliases, and equal names
-within a branch and across branches. `a25`, `a26`, and `e27` to `e29` test the JSON result binding
-(Section 3.8.2): metrics of the same name, aliases and the model's spelling,
-equal names from aliases and from an entry listed twice, and an error of
-Section 8 before an error of the binding.
+and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 17). `a22` and `e26` use the
+`retail` data and test a `OneToMany` relationship (Section 4). `e27` covers
+`E_DEFERRED_MULTIPLE_FILTERS` (Section 8, row 2), and `e28` tests its order.
+`a24` tests that an empty list of filters is the same as no filter
+(Section 3.4). `a09`, `a25`, and `a26` test the column names of the SQL result
+binding (Section 3.8.1): default names and aliases, and equal names within a
+branch and across branches. `a27`, `a28`, and `e29` to `e31` test the JSON
+result binding (Section 3.8.2): metrics of the same name, aliases and the
+model's spelling, equal names from aliases and from an entry listed twice,
+and an error of Section 8 before an error of the binding.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
 (see "Comparing results") or raises the error with the expected code.
+
+The cases cover the full behavior of the specification, and a conforming
+implementation can support part of it. An implementation MAY decline a case
+that returns rows by raising `E_UNSUPPORTED_QUERY` (Section 9). A declined
+case is unsupported rather than failed. For example, an implementation whose
+SQL engine cannot return equal column names can decline `a25` and `a26`. A
+case that raises an error cannot be declined, because Section 8 gives its
+error precedence. Any other outcome fails the case.
 
 Fixtures
 --------
@@ -69,8 +79,8 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a23_duplicate_output_names`, `a24` to `a26`, `e01` to `e09`, `e11` to `e21`, `e26` to `e29` |
-| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23_unmatched_non_null_key`, `e22`, `e23` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
+| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
@@ -87,7 +97,7 @@ Sale SS4 has a NULL `customer_id`, and customer C3 has a NULL `region`, so a
 Section 6, S1). An `INNER JOIN` would drop SS4. Return SR3 has `item_id` I9,
 which is not NULL but matches no item, so a `LEFT JOIN` places its amount in
 the NULL brand group. A lowering that assumes every non-NULL key has a match
-would drop SR3 but keep SS4; `a23_unmatched_non_null_key` tests it.
+would drop SR3 but keep SS4; `a23` tests it.
 
 `stores_ambiguous_model` adds `store` to `date_dim` through `closing_date_id`,
 so `store_sales` has two paths to `date_dim`. Cases `e24` and `e25` use this
@@ -111,7 +121,7 @@ scripts of [`../query/`](../query/README.md) do, so `162.5` in `a08` is
 written `162.50`. A comment block describes the case: its title, the question
 that the query asks in English, the rule under test and why the result has its
 values, and the sections of the specification that define the result. For
-rows 12, 13, and 15, Section 8 also requires the error to identify the
+rows 13, 14, and 16, Section 8 also requires the error to identify the
 dimension or the filter, and a metric or the anchor that does not reach its
 dataset; the comment names them.
 
@@ -133,11 +143,11 @@ executes the expansion. Its expected output is one of:
   the engine MUST raise, and the message of the `ost` lowering. The case
   requires only the code.
 
-Cases `a25`, `a26`, and `e27` to `e29` call `executeJson` instead. It runs
+Cases `a27`, `a28`, and `e29` to `e31` call `executeJson` instead. It runs
 the query as `executeLower` does, and writes the result in the JSON result
-binding (Section 3.8.2), with the rows sorted, or raises an error. `e27` and
-`e28` expect `E_NAME_COLLISION`, an error of the binding rather than of
-Section 8; `e29` expects the error of Section 8 that comes before it.
+binding (Section 3.8.2), with the rows sorted, or raises an error. `e29` and
+`e30` expect `E_NAME_COLLISION`, an error of the binding rather than of
+Section 8; `e31` expects the error of Section 8 that comes before it.
 
 A case that `ost` cannot run yet is preceded by `skip`, with the URL of the
 issue that tracks the gap. `ost` does not run it, and keeps its expected
@@ -163,7 +173,7 @@ is stricter: it compares the text of each cell, so a script that expects
 - The header asserts the SQL result binding (Section 3.8.1). The number and
   order of the columns, and the rows, assert Section 3.6. An implementation
   with another result binding compares the columns by position only.
-- In `a25` and `a26`, `columns` and the keys of each row assert the JSON
+- In `a27` and `a28`, `columns` and the keys of each row assert the JSON
   result binding (Section 3.8.2). Rows are compared as above, in any order.
 - A number is an exact numeric, unless its column is a metric that returns an
   approximate numeric. Among these cases only `revenue_per_customer` is one
