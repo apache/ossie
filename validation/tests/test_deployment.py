@@ -480,6 +480,26 @@ def test_derived_query_warning_skips_a_recursive_cte_self_reference(offline, tmp
     assert _cross_check(tmp_path, _deployment(), model) == []
 
 
+def test_derived_query_warning_skips_a_recursive_with_forward_reference(offline, tmp_path):
+    # Under WITH RECURSIVE a definition can reference a sibling declared
+    # after it (PostgreSQL, SELECT, WITH clause), so the reference is bound.
+    model = _semantic_model()
+    model["datasets"][0]["source"] = "fct_orders"
+    model["datasets"].append(
+        {
+            "name": "order_facts",
+            "source": (
+                "WITH RECURSIVE early AS (SELECT order_id FROM fct_orders), "
+                "fct_orders AS (SELECT 1 AS order_id) "
+                "SELECT order_id FROM early"
+            ),
+            "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+        }
+    )
+
+    assert _cross_check(tmp_path, _deployment(), model) == []
+
+
 def test_derived_query_warning_is_not_hidden_by_a_cte_in_another_scope(offline, tmp_path):
     model = _semantic_model()
     model["datasets"][0]["source"] = "fct_orders"

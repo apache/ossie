@@ -4073,10 +4073,15 @@ def _ctes_in_scope(table) -> set[str]:
     """Return the upper-folded names of the CTEs visible to a table reference.
 
     A CTE binds references in the query it is attached to and, among its
-    sibling CTE definitions, in the ones declared after it, plus its own when
-    the WITH is recursive; a CTE of an unrelated scope binds nothing. So only
-    WITH clauses found on the reference's own ancestors count, and one entered
-    through a CTE definition offers that definition only the CTEs before it.
+    sibling CTE definitions, in the ones declared after it; under WITH
+    RECURSIVE a definition also sees itself and its later siblings
+    (PostgreSQL, SELECT, WITH clause). A CTE of an unrelated scope binds
+    nothing. So only WITH clauses found on the reference's own ancestors
+    count, and a non-recursive one entered through a CTE definition offers
+    that definition only the CTEs before it. Engines without a RECURSIVE
+    keyword read a self-reference as recursion where this reads a relation;
+    the caller's check warns rather than fails, so that ambiguity stays a
+    reviewable warning instead of a silent read of the original relation.
     """
     exp = sqlglot.exp
     names: set[str] = set()
@@ -4088,11 +4093,11 @@ def _ctes_in_scope(table) -> set[str]:
         if isinstance(with_, exp.With) and id(with_) not in seen:
             seen.add(id(with_))
             ctes = with_.expressions
-            if node is with_ and isinstance(child, exp.CTE):
-                # The reference sits inside this CTE's definition: it sees the
-                # CTEs declared before it, and itself only in WITH RECURSIVE.
+            if node is with_ and isinstance(child, exp.CTE) and not with_.args.get("recursive"):
+                # The reference sits inside a non-recursive CTE definition:
+                # it sees only the CTEs declared before its own.
                 index = next((i for i, cte in enumerate(ctes) if cte is child), len(ctes))
-                ctes = ctes[: index + 1] if with_.args.get("recursive") else ctes[:index]
+                ctes = ctes[:index]
             names.update(cte.alias.upper() for cte in ctes if cte.alias)
         child = node
         node = node.parent
