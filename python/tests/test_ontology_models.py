@@ -179,6 +179,13 @@ def test_embedded_mapping_carries_a_full_semantic_model_document(ontology_data: 
     assert OssieOntologyModel.model_validate(_dump(ontology)) == ontology
 
 
+def test_yaml_keeps_distinct_annotation_keys(ontology_data: dict) -> None:
+    ontology_data["annotations"] = {"a\x85b": "first", "a b": "second"}
+    document = OssieOntologyModel.model_validate(ontology_data)
+
+    assert OssieOntologyModel.from_ossie_yaml(document.to_ossie_yaml()) == document
+
+
 def test_serialization_omits_absent_fields_and_puts_version_first(ontology_data: dict) -> None:
     del ontology_data["ontology_mappings"]
     ontology = OssieOntologyModel.model_validate(ontology_data)
