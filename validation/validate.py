@@ -4068,17 +4068,29 @@ def _table_source_parts(source) -> tuple[str, ...] | None:
 def _ctes_in_scope(table) -> set[str]:
     """Return the upper-folded names of the CTEs visible to a table reference.
 
-    A CTE binds references in the query it is attached to and in its sibling
-    CTE definitions, not in unrelated scopes, so only WITH clauses found on
-    the reference's own ancestors count.
+    A CTE binds references in the query it is attached to and, among its
+    sibling CTE definitions, in the ones declared after it, plus its own when
+    the WITH is recursive; a CTE of an unrelated scope binds nothing. So only
+    WITH clauses found on the reference's own ancestors count, and one entered
+    through a CTE definition offers that definition only the CTEs before it.
     """
     exp = sqlglot.exp
     names: set[str] = set()
+    child = table
+    seen: set[int] = set()
     node = table.parent
     while node is not None:
         with_ = node if isinstance(node, exp.With) else (node.args.get("with") or node.args.get("with_"))
-        if isinstance(with_, exp.With):
-            names.update(cte.alias.upper() for cte in with_.expressions if cte.alias)
+        if isinstance(with_, exp.With) and id(with_) not in seen:
+            seen.add(id(with_))
+            ctes = with_.expressions
+            if node is with_ and isinstance(child, exp.CTE):
+                # The reference sits inside this CTE's definition: it sees the
+                # CTEs declared before it, and itself only in WITH RECURSIVE.
+                index = next((i for i, cte in enumerate(ctes) if cte is child), len(ctes))
+                ctes = ctes[: index + 1] if with_.args.get("recursive") else ctes[:index]
+            names.update(cte.alias.upper() for cte in ctes if cte.alias)
+        child = node
         node = node.parent
     return names
 
