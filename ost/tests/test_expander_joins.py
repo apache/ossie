@@ -236,6 +236,33 @@ def test_measure_join_avoids_user_cte_names(cte, group_by, catalog, connection):
 
 
 @pytest.mark.parametrize(
+    ("same_name_table", "group_by", "expected"),
+    [
+        (False, "", [(29025,)]),
+        (True, "", [(29025,)]),
+        (True, " GROUP BY e.deptno ORDER BY e.deptno", [(8750,), (10875,), (9400,)]),
+    ],
+)
+def test_measure_join_preserves_recursive_cte(same_name_table, group_by, expected, catalog, connection):
+    if same_name_table:
+        # Without RECURSIVE the second arm reads this table and stops at department 20.
+        connection.execute("CREATE TABLE ids AS SELECT 10 AS n")
+    query = (
+        "WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n + 10 FROM ids WHERE n < 30) "
+        "SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN ids ON e.deptno = ids.n" + group_by
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+def test_measure_join_keeps_nonrecursive_cte(catalog, connection):
+    connection.execute("CREATE TABLE ids AS SELECT 10 AS n")
+    query = "WITH ids(n) AS (SELECT n + 10 FROM ids) SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN ids ON e.deptno = ids.n"
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10875,)]
+
+
+@pytest.mark.parametrize(
     ("query", "reference"),
     [
         (
