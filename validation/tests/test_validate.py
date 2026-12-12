@@ -2820,6 +2820,37 @@ def test_duplicate_relationship_names_are_scoped_to_their_concept() -> None:
 
 
 @pytest.mark.parametrize(
+    ("roles", "duplicate"),
+    [
+        ([{"concept": "Employee"}], "Employee"),
+        ([{"concept": "Employee", "name": "Employee"}], "Employee"),
+        ([{"concept": "Date"}, {"concept": "Date"}], "Date"),
+        ([{"concept": "Date", "name": "start"}, {"concept": "Date", "name": "start"}], "start"),
+        ([{"concept": "String", "name": "Date"}, {"concept": "Date"}], "Date"),
+    ],
+)
+def test_relationship_roles_need_distinct_names(roles: list[dict], duplicate: str) -> None:
+    relationship = {"name": "assignment", "roles": roles, "verbalizes": ["{Employee} has an assignment"]}
+    employee = _concept("Employee", relationships=[relationship])
+
+    assert validate_ontology(_ontology([employee])) == [
+        f"[Unique] Duplicate role name '{duplicate}' in relationship 'Employee.assignment'"
+    ]
+
+
+def test_role_names_are_local_to_each_relationship() -> None:
+    relationships = [
+        {
+            "name": name,
+            "roles": [{"concept": "Employee", "name": "manager"}],
+            "verbalizes": ["{Employee} reports to {Employee:manager}"],
+        }
+        for name in ("reports_to", "reports_up_to")
+    ]
+    assert validate_ontology(_ontology([_concept("Employee", relationships=relationships)])) == []
+
+
+@pytest.mark.parametrize(
     ("component", "expected"),
     [
         (

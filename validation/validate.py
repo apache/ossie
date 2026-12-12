@@ -3311,6 +3311,8 @@ def validate_ontology(data: dict) -> list[str]:
     validate_references: concept names are unique within the ontology,
     relationship names are unique within their concept, and extends,
     identify_by, roles and QName prefixes resolve to something declared.
+    Role names (defaulting to their concept) are unique within a relationship,
+    including the implicit first role.
     Also enforces ontology.md extends rules: entity types extend only entity
     types, and every value type reaches a built-in value type. A value type that
     does not is reported at the top of its hierarchy rather than again for every
@@ -3458,10 +3460,20 @@ def validate_ontology(data: dict) -> list[str]:
                         f"[Arity] Relationship '{rel_name}' has arity {arity}; "
                         f"multiplicity 'OneToOne' is only valid for binary relationships"
                     )
+            # A rule can refer to the implicit first role by the declaring
+            # concept's name. An explicit name replaces the player's name.
+            role_names = [concept]
             for role in as_list(raw_roles):
-                role_concept = role.get("concept") if isinstance(role, dict) else None
+                if not isinstance(role, dict):
+                    continue
+                role_concept = role.get("concept")
+                role_name = role.get("name", role_concept)
+                if isinstance(role_name, str):
+                    role_names.append(role_name)
                 if role_concept and role_concept not in declared:
                     errors.append(f"[Reference] Relationship '{rel_name}' has a role played by unknown concept '{role_concept}'")
+            for duplicate in find_duplicates(role_names):
+                errors.append(f"[Unique] Duplicate role name '{duplicate}' in relationship '{rel_name}'")
             prefix = undeclared_qname_prefix(relationship.get("iri"), prefixes)
             if prefix:
                 errors.append(f"[Reference] Relationship '{rel_name}' iri uses undeclared prefix '{prefix}'")
