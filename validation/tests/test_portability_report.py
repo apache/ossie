@@ -125,16 +125,15 @@ _REPORT_SHARE = 169 / (169 + 1140 + len(_model()["version"]))
 
 _REPORT = f"""\
 Portability report:
-  Fields: 7, by most portable form: OSSIE_SQL_2026 3, ANSI_SQL 3, other 1
-  Metrics: 3, by most portable form: OSSIE_SQL_2026 1, ANSI_SQL 1, other 1
-  ANSI_SQL without OSSIE_SQL_2026:
+  Fields: 7, sql 3, nonportable_dialects only 4
+  Metrics: 3, sql 1, nonportable_dialects only 2
+  nonportable_dialects only:
     Field 'orders.customer_id' (ANSI_SQL, OSSIE_SQL_2026)
     Field 'orders.status' (ANSI_SQL)
     Field 'orders.placed_on' (SNOWFLAKE, ANSI_SQL)
-    Metric 'revenue' (ANSI_SQL)
-  Other dialects only:
     Field 'orders.region' (SNOWFLAKE)
     Metric 'orders.order_count' (DAX, MDX)
+    Metric 'revenue' (ANSI_SQL)
   nonportable_extensions: 6 entries, {_REPORT_SHARE:.1%} of the document
     on: model 2, dataset 1, field 1, metric 1, relationship 1
     vendors: ACME 2, MIDL 3, ZETA 1
@@ -171,21 +170,21 @@ def _written_out(model: dict) -> dict:
     return json.loads(json.dumps(model))
 
 
-def test_each_field_and_metric_is_placed_by_its_most_portable_form() -> None:
+def test_a_field_or_metric_is_portable_only_with_a_top_level_sql() -> None:
     report = _VALIDATE.portability_report(_model())
 
     assert list(report.members) == [
-        Member("field", "Field 'orders.id'", "OSSIE_SQL_2026", ("OSSIE_SQL_2026",)),
+        Member("field", "Field 'orders.id'", True, ()),
         # An OSSIE_SQL_2026 entry is opaque like any other; only `sql` is portable.
-        Member("field", "Field 'orders.customer_id'", "ANSI_SQL", ("ANSI_SQL", "OSSIE_SQL_2026")),
-        Member("field", "Field 'orders.amount'", "OSSIE_SQL_2026", ("OSSIE_SQL_2026", "ANSI_SQL", "SNOWFLAKE")),
-        Member("field", "Field 'orders.status'", "ANSI_SQL", ("ANSI_SQL",)),
-        Member("field", "Field 'orders.placed_on'", "ANSI_SQL", ("SNOWFLAKE", "ANSI_SQL")),
-        Member("field", "Field 'orders.region'", "other", ("SNOWFLAKE",)),
-        Member("metric", "Metric 'orders.order_total'", "OSSIE_SQL_2026", ("OSSIE_SQL_2026",)),
-        Member("metric", "Metric 'orders.order_count'", "other", ("DAX", "MDX")),
-        Member("field", "Field 'customers.id'", "OSSIE_SQL_2026", ("OSSIE_SQL_2026",)),
-        Member("metric", "Metric 'revenue'", "ANSI_SQL", ("ANSI_SQL",)),
+        Member("field", "Field 'orders.customer_id'", False, ("ANSI_SQL", "OSSIE_SQL_2026")),
+        Member("field", "Field 'orders.amount'", True, ("ANSI_SQL", "SNOWFLAKE")),
+        Member("field", "Field 'orders.status'", False, ("ANSI_SQL",)),
+        Member("field", "Field 'orders.placed_on'", False, ("SNOWFLAKE", "ANSI_SQL")),
+        Member("field", "Field 'orders.region'", False, ("SNOWFLAKE",)),
+        Member("metric", "Metric 'orders.order_total'", True, ()),
+        Member("metric", "Metric 'orders.order_count'", False, ("DAX", "MDX")),
+        Member("field", "Field 'customers.id'", True, ()),
+        Member("metric", "Metric 'revenue'", False, ("ANSI_SQL",)),
     ]
 
 
@@ -205,15 +204,28 @@ def test_an_ossie_sql_2026_entry_alone_is_not_a_portable_form() -> None:
     model["metrics"][0]["expression"]["nonportable_dialects"] = [_entry("OSSIE_SQL_2026", "SUM(orders.amount)")]
 
     member = _VALIDATE.portability_report(model).members[-1]
-    assert (member.form, member.dialects) == ("other", ("OSSIE_SQL_2026",))
+    assert (member.portable, member.dialects) == (False, ("OSSIE_SQL_2026",))
 
 
-@pytest.mark.parametrize("dialect", ["ossie_sql_2026", "ansi_sql"])
-def test_a_dialect_name_is_compared_as_written(dialect: str) -> None:
+def test_an_ossie_sql_2026_entry_beside_a_top_level_sql_is_named_as_a_dialect() -> None:
     model = _model()
-    model["metrics"][0]["expression"]["nonportable_dialects"] = [_entry(dialect, "SUM(orders.amount)")]
+    model["metrics"][0]["expression"] = {
+        "sql": "SUM(orders.amount)",
+        "nonportable_dialects": [_entry("OSSIE_SQL_2026", "SUM(orders.amount)")],
+    }
 
-    assert _VALIDATE.portability_report(model).members[-1].form == "other"
+    member = _VALIDATE.portability_report(model).members[-1]
+    assert (member.portable, member.dialects) == (True, ("OSSIE_SQL_2026",))
+
+
+def test_a_dialect_name_is_kept_as_written() -> None:
+    model = _model()
+    model["metrics"][0]["expression"]["nonportable_dialects"] = [
+        _entry("ansi_sql", "SUM(orders.amount)"),
+        _entry("ANSI_SQL", "SUM(orders.amount)"),
+    ]
+
+    assert _VALIDATE.portability_report(model).members[-1].dialects == ("ansi_sql", "ANSI_SQL")
 
 
 def test_a_member_whose_expression_the_schema_rejects_is_left_out() -> None:
@@ -382,6 +394,39 @@ def test_the_share_in_the_expected_report_is_the_share_of_the_model() -> None:
     assert _share(_model()) == _REPORT_SHARE
 
 
+def test_the_names_follow_the_datasets_then_the_model_metrics() -> None:
+    model = _model()
+    model["datasets"][1]["fields"][0]["expression"] = {"nonportable_dialects": [_entry("DAX", "customers[id]")]}
+
+    lines = _VALIDATE.format_portability_report(_VALIDATE.portability_report(model))
+
+    assert lines[3:11] == [
+        "  nonportable_dialects only:",
+        "    Field 'orders.customer_id' (ANSI_SQL, OSSIE_SQL_2026)",
+        "    Field 'orders.status' (ANSI_SQL)",
+        "    Field 'orders.placed_on' (SNOWFLAKE, ANSI_SQL)",
+        "    Field 'orders.region' (SNOWFLAKE)",
+        "    Metric 'orders.order_count' (DAX, MDX)",
+        "    Field 'customers.id' (DAX)",
+        "    Metric 'revenue' (ANSI_SQL)",
+    ]
+
+
+def test_a_metric_is_named_when_every_field_has_a_top_level_sql() -> None:
+    model = _VALIDATE.without_extensions(_model())
+    model["datasets"] = model["datasets"][1:]
+    del model["relationships"]
+
+    assert _VALIDATE.format_portability_report(_VALIDATE.portability_report(model)) == [
+        "Portability report:",
+        "  Fields: 1, sql 1, nonportable_dialects only 0",
+        "  Metrics: 1, sql 0, nonportable_dialects only 1",
+        "  nonportable_dialects only:",
+        "    Metric 'revenue' (ANSI_SQL)",
+        "  nonportable_extensions: none",
+    ]
+
+
 def test_a_portable_model_lists_no_names() -> None:
     model = _VALIDATE.without_extensions(_model())
     model["datasets"] = model["datasets"][1:]
@@ -389,8 +434,8 @@ def test_a_portable_model_lists_no_names() -> None:
 
     assert _VALIDATE.format_portability_report(_VALIDATE.portability_report(model)) == [
         "Portability report:",
-        "  Fields: 1, by most portable form: OSSIE_SQL_2026 1, ANSI_SQL 0, other 0",
-        "  Metrics: 0, by most portable form: OSSIE_SQL_2026 0, ANSI_SQL 0, other 0",
+        "  Fields: 1, sql 1, nonportable_dialects only 0",
+        "  Metrics: 0, sql 0, nonportable_dialects only 0",
         "  nonportable_extensions: none",
     ]
 

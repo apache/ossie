@@ -73,11 +73,12 @@ naming a vendor whose validator is not installed is an error.
 
 With --report a semantic model that passes the schema gets a portability report
 after its result: how many fields and metrics have a top-level sql, which
-have an ANSI_SQL entry without it, which are written in other dialects alone, and how many nonportable_extensions entries
-the model holds, where, from which vendors, and their share of the document,
-measured in the length of its keys and values. The report only checks that a
-portable form is present and does not compare it with the dialect entries
-beside it. The result and the exit status are unchanged.
+are written in nonportable_dialects entries alone, and how many
+nonportable_extensions entries the model holds, where, from which vendors, and
+their share of the document, measured in the length of its keys and values.
+The report only checks that a portable form is present and does not compare it
+with the dialect entries beside it. The result and the exit status are
+unchanged.
 
 Usage:
     python validation/validate.py [--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]
@@ -171,9 +172,6 @@ if SQLGLOT_TOO_OLD:
 # specification defines. It is not a dialect token: a nonportable_dialects
 # entry that uses it is opaque like any other (see Expression.opaque).
 PORTABLE_DIALECT = "OSSIE_SQL_2026"
-# The standard SQL token of extensions/nonportable_dialects.md, opaque to the specification
-# like every other dialect. The portability report counts it apart.
-ANSI_SQL_DIALECT = "ANSI_SQL"
 
 # Ossie dialects sqlglot can parse, each mapped to the sqlglot dialect to parse it
 # as. None is sqlglot's default (ANSI) dialect. PORTABLE_DIALECT stands for the
@@ -4192,18 +4190,16 @@ def read_vendor_finding(finding: object) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class MemberForm:
-    """A field or metric and the most portable form its expression has.
+    """A field or metric and the forms its expression is written in.
 
-    form is OSSIE_SQL_2026 for a top-level `sql`, ANSI_SQL for an ANSI_SQL
-    entry without it, and "other" when the expression is written in other
-    dialects alone; an OSSIE_SQL_2026 entry is one of those (Expression.opaque).
-    dialects names each dialect of the expression once, OSSIE_SQL_2026 first
-    for a top-level `sql` and the entries after it in document order.
+    portable says whether the expression has a top-level `sql`. dialects names
+    each dialect of its nonportable_dialects entries once, in document order.
+    An OSSIE_SQL_2026 entry is one of them (Expression.opaque).
     """
 
     kind: Literal["field", "metric"]
     label: str
-    form: str
+    portable: bool
     dialects: tuple[str, ...]
 
 
@@ -4274,18 +4270,18 @@ def portability_report(model: dict) -> PortabilityReport:
     """
     members: list[MemberForm] = []
 
+    def is_top_level_sql(expression: Expression) -> bool:
+        # A nonportable_dialects entry labelled OSSIE_SQL_2026 is opaque.
+        return expression.dialect == PORTABLE_DIALECT and not expression.opaque
+
     def add(member: dict, kind: ExpressionKind, dataset_name: str = "") -> None:
         expressions = read_expressions(member, kind, dataset_name, include_opaque=True)
         if not expressions:
             return
-        dialects = tuple(dict.fromkeys(expression.dialect for expression in expressions))
-        if any(expression.dialect == PORTABLE_DIALECT and not expression.opaque for expression in expressions):
-            form = PORTABLE_DIALECT
-        elif ANSI_SQL_DIALECT in dialects:
-            form = ANSI_SQL_DIALECT
-        else:
-            form = "other"
-        members.append(MemberForm("field" if kind == "field" else "metric", expressions[0].label(), form, dialects))
+        portable = any(is_top_level_sql(expression) for expression in expressions)
+        entries = [expression for expression in expressions if not is_top_level_sql(expression)]
+        dialects = tuple(dict.fromkeys(entry.dialect for entry in entries))
+        members.append(MemberForm("field" if kind == "field" else "metric", expressions[0].label(), portable, dialects))
 
     for dataset in model.get("datasets", []):
         dataset_name = dataset.get("name", "<unnamed>")
@@ -4316,19 +4312,13 @@ def format_portability_report(report: PortabilityReport) -> list[str]:
     """Return the lines --report prints for one semantic model."""
     lines = ["Portability report:"]
     for kind, title in (("field", "Fields"), ("metric", "Metrics")):
-        forms = Counter(member.form for member in report.members if member.kind == kind)
-        lines.append(
-            f"  {title}: {sum(forms.values())}, by most portable form: {PORTABLE_DIALECT} {forms[PORTABLE_DIALECT]}, "
-            f"{ANSI_SQL_DIALECT} {forms[ANSI_SQL_DIALECT]}, other {forms['other']}"
-        )
-    for form, title in (
-        (ANSI_SQL_DIALECT, f"{ANSI_SQL_DIALECT} without {PORTABLE_DIALECT}"),
-        ("other", "Other dialects only"),
-    ):
-        named = [member for member in report.members if member.form == form]
-        if named:
-            lines.append(f"  {title}:")
-            lines.extend(f"    {member.label} ({', '.join(member.dialects)})" for member in named)
+        members = [member for member in report.members if member.kind == kind]
+        with_sql = sum(member.portable for member in members)
+        lines.append(f"  {title}: {len(members)}, sql {with_sql}, nonportable_dialects only {len(members) - with_sql}")
+    named = [member for member in report.members if not member.portable]
+    if named:
+        lines.append("  nonportable_dialects only:")
+        lines.extend(f"    {member.label} ({', '.join(member.dialects)})" for member in named)
     total = sum(report.extension_places.values())
     if not total:
         lines.append("  nonportable_extensions: none")
