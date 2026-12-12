@@ -122,6 +122,16 @@ def core_schema() -> dict:
     return json.loads(schema_path.read_text())
 
 
+def test_json_vendor_receives_a_number_and_a_quoted_string(tmp_path, core_schema):
+    model = _model()
+    model["nonportable_extensions"] = [_ext("DEMO", {"threshold": 1e-7, "label": "1e-7"})]
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(model))
+    received = []
+    assert _VALIDATE.validate_file(path, core_schema, {"DEMO": lambda data, site: received.append(data)})
+    assert received == [{"threshold": 1e-7, "label": "1e-7"}]
+
+
 def _register(monkeypatch: pytest.MonkeyPatch, **validators: object) -> None:
     """Make one entry point per vendor visible under the vendor validator group."""
     points = []
@@ -336,7 +346,7 @@ def _ontology_with_embedded_models(*models: dict) -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "sales_ont",
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "concepts": [{"name": "Order", "type": "EntityType"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []} for model in models],
     }
 
@@ -466,7 +476,7 @@ def test_iter_nonportable_extensions_walks_an_embedded_model() -> None:
 
 @pytest.mark.parametrize("mappings", [None, "not-a-list", [None, "not-a-dict", {}, {"semantic_model": "not-a-dict"}]])
 def test_malformed_ontology_mappings_have_no_embedded_models(mappings: object) -> None:
-    document = {"ontology": [], "ontology_mappings": mappings}
+    document = {"concepts": [], "ontology_mappings": mappings}
 
     assert list(_VALIDATE.embedded_semantic_models(document)) == []
     assert _VALIDATE.validate_vendor_extensions(document, {"ACME": lambda p, s: ["always"]}) == []

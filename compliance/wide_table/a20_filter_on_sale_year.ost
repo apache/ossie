@@ -20,7 +20,8 @@
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
-# executeLower is the query under test, in the JSON binding of Section 3.7.
+# executeLower is the query under test, in the JSON query representation of
+# Section 3.7.
 # executeLower lowers it to a Layer 2 query (Section 5), expands that query
 # with the view expander (apache/ossie#502), and executes the expansion. The
 # table that follows is the expected result. README.md gives the rules for
@@ -50,7 +51,7 @@ modelFile("stores_model", "stores/stores_model.ossie.yaml");
 skip("https://github.com/apache/ossie/issues/814");
 executeLower("stores_model", {
   "metrics": ["store_sales.total_sales"],
-  "filter": "date_dim.year = 2024"
+  "filters": ["date_dim.year = 2024"]
 });
 > {_|
 SELECT

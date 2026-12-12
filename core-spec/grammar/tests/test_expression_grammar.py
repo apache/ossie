@@ -26,7 +26,6 @@ from antlr4.error.ErrorListener import ErrorListener
 REPO = Path(__file__).resolve().parents[3]
 FIXTURES = REPO / "compliance" / "expressions"
 EXAMPLES = REPO / "examples"
-PORTABLE_DIALECTS = {"ANSI_SQL", "OSSIE_SQL_2026"}
 
 
 class Collect(ErrorListener):
@@ -73,12 +72,13 @@ def test_invalid_expressions_are_rejected(ossie):
 
 
 def portable_expressions(node):
-    """Yield every OSSIE_SQL_2026 / ANSI_SQL expression string in a loaded YAML document."""
+    """Yield every top-level ``sql`` expression string in a loaded YAML document.
+
+    Entries in ``nonportable_dialects`` are opaque, so they are not parsed.
+    """
     if isinstance(node, dict):
         if isinstance(node.get("sql"), str):
             yield node["sql"]
-        if node.get("dialect") in PORTABLE_DIALECTS and isinstance(node.get("expression"), str):
-            yield node["expression"]
         for value in node.values():
             yield from portable_expressions(value)
     elif isinstance(node, list):
@@ -87,7 +87,7 @@ def portable_expressions(node):
 
 
 def example_expressions():
-    for path in sorted(EXAMPLES.glob("*.yaml")):
+    for path in sorted([*EXAMPLES.glob("*.yaml"), *EXAMPLES.glob("*.json")]):
         for text in portable_expressions(yaml.safe_load(path.read_text(encoding="utf-8"))):
             yield f"{path.name}: {text}", text
 

@@ -217,7 +217,7 @@ def round_double(x: float, digits: int) -> str:
     # Enough precision for the largest double, plus the digits.
     context = decimal.Context(prec=310 + digits, rounding=decimal.ROUND_HALF_UP)
     exponent = decimal.Decimal(1).scaleb(-digits)
-    s = str(decimal.Decimal(x).quantize(exponent, context=context))
+    s = format(decimal.Decimal(x).quantize(exponent, context=context), "f")
     # Rounding a small negative number gives "-0.00"; write "0.00".
     return s[1:] if s.startswith("-") and not s.strip("-0.") else s
 

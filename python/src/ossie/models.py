@@ -33,6 +33,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     StrictBool,
     TypeAdapter,
+    ValidationInfo,
     model_serializer,
     model_validator,
 )
@@ -172,7 +173,7 @@ def _invalid_properties(node: Any) -> list[tuple[str, str]]:
 class OssieDialect(str, Enum):  # noqa: UP042
     """Well-known dialect values.
 
-    The field accepts any string; see `extensions/dialects.md`.
+    The field accepts any string; see `extensions/nonportable_dialects.md`.
     """
 
     ANSI_SQL = "ANSI_SQL"
@@ -186,7 +187,6 @@ class OssieDialect(str, Enum):  # noqa: UP042
     THOUGHTSPOT = "THOUGHTSPOT"
     DAX = "DAX"
     HOLISTICS_AQL = "HOLISTICS_AQL"
-    OSSIE_SQL_2026 = "OSSIE_SQL_2026"
     SPARQL = "SPARQL"
     TRINO = "TRINO"
     CLICKHOUSE = "CLICKHOUSE"
@@ -479,6 +479,12 @@ class OssieDataset(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
+# The document loaders set this key in the validation context, which pydantic also
+# passes to relationships in embedded semantic models. The context stays a dict, so
+# a subclass validator can still read it as one.
+_DOCUMENT_INPUT = "ossie.document_input"
+
+
 class OssieRelationship(BaseModel):
     """Equality conditions between the fields of two datasets."""
 
@@ -493,6 +499,22 @@ class OssieRelationship(BaseModel):
     cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_document_key(cls, data: Any, info: ValidationInfo) -> Any:
+        context = info.context
+        if not (isinstance(context, dict) and context.get(_DOCUMENT_INPUT)):
+            return data
+        if isinstance(data, dict) and "from_dataset" in data:
+            name = data.get("name")
+            subject = f"relationship {name!r}" if isinstance(name, str) and name else "relationship"
+            if "from" in data:
+                fix = "remove the Python field name 'from_dataset'; 'from' is already set"
+            else:
+                fix = "use 'from' instead of the Python field name 'from_dataset'"
+            raise ValueError(f"{subject}: {fix}")
+        return data
 
     @model_validator(mode="after")
     def _require_equal_column_arity(self) -> Self:
@@ -514,7 +536,7 @@ OssieVersion = Literal["0.3.0.dev0"]
 class OssieDocument(BaseModel):
     """The root of an Ossie file: the `version` it declares and how it is read and written.
 
-    `OssieSemanticModel` is a semantic model file and `OssieOntologyModel` an ontology file.
+    Semantic models, ontologies, and standalone mappings share these document methods.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -534,7 +556,9 @@ class OssieDocument(BaseModel):
 
         Null-valued AI context extras are preserved. Both defaults can be overridden
         through kwargs. ``mode`` cannot: YAML output needs the plain scalars only the
-        JSON mode produces.
+        JSON mode produces. With ``by_alias=False`` a relationship is written with the
+        Python field name ``from_dataset``; that output is not an Ossie document, and
+        :meth:`from_ossie_yaml` rejects it.
         """
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
@@ -545,7 +569,9 @@ class OssieDocument(BaseModel):
         """Serialize to Ossie JSON using aliases and omitting optional fields set to None.
 
         Null-valued AI context extras are preserved. Both defaults can be overridden
-        through kwargs.
+        through kwargs. With ``by_alias=False`` a relationship is written with the
+        Python field name ``from_dataset``; that output is not an Ossie document, and
+        :meth:`from_ossie_json` rejects it.
         """
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
@@ -564,9 +590,11 @@ class OssieDocument(BaseModel):
         Rejected here: a duplicate mapping key, a property set to null, a missing
         ``version`` (on the document or on a document embedded in it, such as an
         ontology mapping's ``semantic_model``), a non-finite number, a cyclic alias,
-        and under ``nonportable_extensions`` ``data`` or an ontology's
-        ``annotations`` any non-JSON value (such as a YAML date, timestamp, time,
-        set, bytes, or ``!!omap``/``!!pairs`` tuple) or a non-string mapping key. A
+        a relationship keyed by the Python field name ``from_dataset`` rather than
+        ``from`` (``model_validate`` and ``model_validate_json`` accept either), and
+        under ``nonportable_extensions`` ``data`` or an ontology's ``annotations``
+        any non-JSON value (such as a YAML date, timestamp, time, set, bytes, or
+        ``!!omap``/``!!pairs`` tuple) or a non-string mapping key. A
         null inside those objects is kept; they hold arbitrary JSON. YAML merge
         overrides remain supported. The field types reject the rest of the schema.
 
@@ -620,7 +648,7 @@ class OssieDocument(BaseModel):
             ]
             if missing:
                 raise ValueError(f"document is missing the required property: {_listed(missing)}")
-        return cls.model_validate(data)
+        return cls.model_validate(data, context={_DOCUMENT_INPUT: True})
 
 
 class OssieSemanticModel(OssieDocument):
@@ -710,7 +738,7 @@ class OssieConceptComponent(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    concept: NonEmptyStr
+    name: NonEmptyStr
     type: OssieConceptType
     description: str | None = None
     extends: DistinctNames | None = None
@@ -790,12 +818,32 @@ class OssieConceptMapping(BaseModel):
         return self
 
 
+class OssieDocumentReference(BaseModel):
+    """The logical name of a referenced document and its optional location."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: NonEmptyStr
+    iri: NonEmptyStr | None = None
+
+
+class OssieMappingDocument(OssieDocument):
+    """A standalone document mapping one semantic model to one ontology."""
+
+    name: NonEmptyStr
+    description: str | None = None
+    ontology_ref: OssieDocumentReference
+    semantic_model_ref: OssieDocumentReference
+    concept_mappings: list[OssieConceptMapping]
+    nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+
 class OssieOntologyMapping(BaseModel):
     """A semantic model embedded in an ontology, with the mappings onto that ontology.
 
     Deprecated by the schema, which accepts it only so existing documents continue
-    to validate. New mappings are standalone documents validated against
-    `ontology/mapping.json`.
+    to validate. New mappings are standalone documents, `OssieMappingDocument`,
+    validated against `ontology/mapping.json`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -814,7 +862,7 @@ class OssieOntologyModel(OssieDocument):
     description: str | None = None
     ai_context: OssieAIContext | None = None
     requires: DistinctNames | None = None
-    ontology: list[OssieConceptComponent] = Field(..., min_length=1)
+    concepts: list[OssieConceptComponent] = Field(..., min_length=1)
     # Deprecated by the schema; see `OssieOntologyMapping`.
     ontology_mappings: list[OssieOntologyMapping] | None = None
     annotations: dict[str, Any] | None = None
