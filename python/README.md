@@ -52,9 +52,19 @@ as a document.
 (`OssieOntologyRelationship`, distinct from the dataset join `OssieRelationship`),
 and, deprecated, embedded `ontology_mappings`.
 
-`OssieSemanticModel` and `OssieOntologyModel` both extend `OssieDocument`, which holds
-`version` and the `to_ossie_*` and `from_ossie_*` methods. An ontology file
-therefore loads with `OssieOntologyModel.from_ossie_yaml(text)`, under the same checks.
+`OssieMappingDocument` mirrors `ontology/mapping.json`: a standalone document that
+maps one semantic model onto one ontology, replacing the embedded `ontology_mappings`.
+Its `ontology_ref` and `semantic_model_ref` are `OssieDocumentReference` values, each
+naming the referenced document by its `name` and optionally giving an `iri` to resolve
+it from. Its `concept_mappings` are the same `OssieConceptMapping` models an ontology
+embeds. Loading a mapping does not follow its references: it neither reads the
+referenced documents nor checks their names. `validation/validate.py` does both for an
+`iri` that is a path.
+
+`OssieSemanticModel`, `OssieOntologyModel` and `OssieMappingDocument` all extend
+`OssieDocument`, which holds `version` and the `to_ossie_*` and `from_ossie_*` methods.
+An ontology file therefore loads with `OssieOntologyModel.from_ossie_yaml(text)`, and a
+mapping file with `OssieMappingDocument.from_ossie_yaml(text)`, under the same checks.
 
 ## Development
 

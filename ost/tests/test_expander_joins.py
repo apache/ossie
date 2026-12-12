@@ -447,6 +447,49 @@ def test_natural_join_keeps_explicit_logical_field_keys(key, expected, implicit_
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
 
 
+@pytest.mark.parametrize(
+    ("clause", "expected"),
+    [
+        ("WHERE FALSE GROUP BY ()", [(None, 0)]),
+        ("WHERE FALSE GROUP BY (())", [(None, 0)]),
+        ("WHERE FALSE GROUP BY (), ()", [(None, 0)]),
+        ("WHERE FALSE GROUP BY () HAVING AGG(e.emp_count) = 0", [(None, 0)]),
+        ("WHERE FALSE GROUP BY () HAVING AGG(e.emp_count) > 0", []),
+        ("WHERE FALSE GROUP BY e.deptno", []),
+        ("WHERE FALSE GROUP BY (), e.deptno", []),
+        ("WHERE FALSE", [(None, 0)]),
+        ("GROUP BY ()", [(29025, 14)]),
+    ],
+)
+def test_measure_join_empty_grouping_list(clause, expected, catalog, connection):
+    query = (
+        "SELECT AGG(e.sum_sal), AGG(e.emp_count) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno " + clause
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize("keys", ["(e.deptno, e.job)", "(1, 2)", "(e.deptno, (e.job, ()))", "e.deptno, e.job"])
+def test_measure_join_grouping_list(keys, catalog, connection):
+    query = (
+        "SELECT e.deptno, e.job, AGG(e.sum_sal) FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"WHERE e.deptno = 10 GROUP BY {keys} ORDER BY e.job"
+    )
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.sum_sal)", "SUM(e.sal)")
+
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+def test_measure_join_checks_positions_inside_grouping_list(catalog):
+    query = (
+        "SELECT e.deptno, AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY (1, 3)"
+    )
+
+    with pytest.raises(ValueError, match="GROUP BY position 3 is outside the SELECT list"):
+        expand(query, catalog)
+
+
 @pytest.mark.parametrize("position", [-1, 0, 3])
 def test_measure_join_rejects_out_of_range_group_by_positions(position, catalog):
     query = (
