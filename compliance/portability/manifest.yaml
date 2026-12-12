@@ -18,9 +18,10 @@
 # Portability measurement ladder, rungs M0-M8 (strawman for apache/ossie-converters#24, formerly #576).
 #
 # One capability is added per rung so that a difference in a converter's
-# round-trip localizes to a single construct. Every rung is authored in a
-# PORTABLE form (an ANSI_SQL entry or the OSSIE_SQL_2026 top-level sql) so it is vendor-neutral and runs
-# through every converter; a vendor-tagged input would only exercise one
+# round-trip localizes to a single construct. Every rung is authored in the
+# PORTABLE form, the top-level sql (OSSIE_SQL_2026), so it is vendor-neutral and runs
+# through every converter. Every nonportable_dialects entry, ANSI_SQL included, is
+# opaque (#870); a vendor-tagged input would only exercise one
 # converter, which is not what a cross-converter measurement wants.
 #
 # This manifest lists the fixtures and the elements each rung exercises, each by
@@ -41,13 +42,15 @@
 # dataset.metric. M1's element is an intra-dataset field expression, so it
 # carries a single fixture.
 #
-# All fixtures validate.py-pass on apache/ossie main (f28692a) with sqlglot
-# 30.21.0.
+# All fixtures validate.py-pass on main with #868 (c00b42c) with sqlglot 30.38.0 and
+# 30.29.0.
 
 outcomes:
   # per-element, assigned by the grader after diffing input vs returned output
-  - PORTABLE              # returns an ANSI_SQL entry or the top-level sql, expression unchanged
-  - TAG_PRESERVED         # sub-flag under PORTABLE: the top-level sql came back as sql
+  - PORTABLE              # returns the top-level sql, expression unchanged
+  - TAG_PRESERVED         # sub-flag under PORTABLE: the top-level sql came back as sql. Since
+                          # #870 only the sql form is portable, so it is set with every PORTABLE;
+                          # kept so reports keep their columns
   - REWRITTEN             # same portable tag, expression text changed. The grader must
                           # compare normalized expressions (e.g. sqlglot trees after
                           # qualification and unquoting) so a benign requalify/quote/reorder
@@ -59,7 +62,8 @@ outcomes:
                           # annotation the import does not read back), with a diagnostic. A
                           # diagnosed loss of content, distinct from SURVIVED_VENDOR_ONLY
   - ADDED                 # an element appears that was not in the input
-  - RELABELED             # same text, different tag than authored
+  - RELABELED             # same text, different tag than authored (e.g. the sql returned as an
+                          # ANSI_SQL entry)
   - DROPPED_DIAGNOSED     # removed with a warning or notice
   - DROPPED_SILENT        # removed with no diagnostic
   - REJECTED              # the converter refuses the whole document (document-level, e.g.
@@ -74,9 +78,8 @@ rungs:
         construct: single-column aggregate (SUM)
     reference_form_primary: qualified
     variants:
-      - {id: M0.ansi.qualified,     file: m0/m0_ansi_qualified.ossie.yaml,     tag: ANSI_SQL,       reference_form: qualified, role: primary}
-      - {id: M0.ossiesql.qualified, file: m0/m0_ossiesql_qualified.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: tag-sensitivity}
-      - {id: M0.sum.bare,           file: m0/m0_sum_bare.ossie.yaml,           tag: ANSI_SQL,       reference_form: bare,      role: reference-form-variant, metrics_in: sales}
+      - {id: M0.ossiesql.qualified, file: m0/m0_ossiesql_qualified.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: primary}
+      - {id: M0.sum.bare,           file: m0/m0_sum_bare.ossie.yaml,           tag: OSSIE_SQL_2026, reference_form: bare,      role: reference-form-variant, metrics_in: sales}
 
   - id: M1
     description: baseline plus one scalar calculated-column field expression, no aggregation
@@ -86,7 +89,7 @@ rungs:
         construct: scalar field expression (amount * 1.1)
     reference_form_primary: n/a   # intra-dataset field expression references its sibling column bare
     variants:
-      - {id: M1.scalar_field, file: m1/m1_scalar_field.ossie.yaml, tag: ANSI_SQL, reference_form: intra-dataset, role: primary}
+      - {id: M1.scalar_field, file: m1/m1_scalar_field.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: intra-dataset, role: primary}
 
   - id: M2
     description: the core aggregate set (SUM, COUNT, COUNT DISTINCT, AVG, MIN, MAX)
@@ -111,8 +114,8 @@ rungs:
         construct: MAX
     reference_form_primary: qualified
     variants:
-      - {id: M2.aggregates.qualified, file: m2/m2_aggregates_qualified.ossie.yaml, tag: ANSI_SQL, reference_form: qualified, role: primary}
-      - {id: M2.aggregates.bare,      file: m2/m2_aggregates_bare.ossie.yaml,      tag: ANSI_SQL, reference_form: bare,      role: reference-form-variant, metrics_in: sales}
+      - {id: M2.aggregates.qualified, file: m2/m2_aggregates_qualified.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: primary}
+      - {id: M2.aggregates.bare,      file: m2/m2_aggregates_bare.ossie.yaml,      tag: OSSIE_SQL_2026, reference_form: bare,      role: reference-form-variant, metrics_in: sales}
 
   - id: M3
     description: a filtered aggregate, in the portable form SUM(CASE WHEN ... THEN x END) (no ELSE, equal to FILTER per expression_language.md) and with the REQUIRED FILTER (WHERE ...) clause
@@ -122,10 +125,10 @@ rungs:
         construct: conditional aggregation
     reference_form_primary: qualified
     variants:
-      - {id: M3.filtered_agg.qualified, file: m3/m3_filtered_agg_qualified.ossie.yaml, tag: ANSI_SQL, reference_form: qualified, role: primary}
-      - {id: M3.filtered_agg.bare,      file: m3/m3_filtered_agg_bare.ossie.yaml,      tag: ANSI_SQL, reference_form: bare,      role: reference-form-variant, metrics_in: sales}
-      - {id: M3.filter_clause.qualified, file: m3/m3_filter_clause_qualified.ossie.yaml, tag: ANSI_SQL, reference_form: qualified, role: filter-clause-form}
-      - {id: M3.filter_clause.bare,      file: m3/m3_filter_clause_bare.ossie.yaml,      tag: ANSI_SQL, reference_form: bare,      role: filter-clause-form, metrics_in: sales}
+      - {id: M3.filtered_agg.qualified, file: m3/m3_filtered_agg_qualified.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: primary}
+      - {id: M3.filtered_agg.bare,      file: m3/m3_filtered_agg_bare.ossie.yaml,      tag: OSSIE_SQL_2026, reference_form: bare,      role: reference-form-variant, metrics_in: sales}
+      - {id: M3.filter_clause.qualified, file: m3/m3_filter_clause_qualified.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: filter-clause-form}
+      - {id: M3.filter_clause.bare,      file: m3/m3_filter_clause_bare.ossie.yaml,      tag: OSSIE_SQL_2026, reference_form: bare,      role: filter-clause-form, metrics_in: sales}
 
   - id: M4
     description: two datasets joined by a relationship, with a model-scoped metric across the join
@@ -135,7 +138,7 @@ rungs:
         construct: cross-dataset (model-scoped) metric over a declared relationship
     reference_form_primary: qualified   # model-scoped metrics reference dataset.field
     variants:
-      - {id: M4.cross_dataset, file: m4/m4_cross_dataset.ossie.yaml, tag: ANSI_SQL, reference_form: qualified, role: primary}
+      - {id: M4.cross_dataset, file: m4/m4_cross_dataset.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: primary}
 
   - id: M5
     description: a model-scoped metric composed from two others, inlined or through AGG(dataset.metric)
@@ -145,7 +148,7 @@ rungs:
         construct: composition, inlined (SUM(...) / NULLIF(COUNT(...), 0)) or through AGG over dataset-scoped base metrics
     reference_form_primary: qualified
     variants:
-      - {id: M5.metric_ref, file: m5/m5_metric_ref.ossie.yaml, tag: ANSI_SQL, reference_form: qualified, role: primary}
+      - {id: M5.metric_ref, file: m5/m5_metric_ref.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: primary}
       - {id: M5.agg_ref,    file: m5/m5_agg_ref.ossie.yaml,    tag: OSSIE_SQL_2026, reference_form: qualified, role: composition-form}
 
   - id: M6
@@ -162,7 +165,7 @@ rungs:
         construct: DATEDIFF(part, start, end) per expression_language.md
     reference_form_primary: qualified   # the metric qualifies dataset.field; the fields reference sibling columns bare (intra-dataset)
     variants:
-      - {id: M6.date_scalars, file: m6/m6_date_scalars.ossie.yaml, tag: ANSI_SQL, reference_form: qualified, role: primary}
+      - {id: M6.date_scalars, file: m6/m6_date_scalars.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: qualified, role: primary}
 
   - id: M7
     description: window functions with an ORDER BY (LAG and a running SUM with a frame, both with NULLS LAST written out; RANK relying on the default NULL placement)
@@ -191,4 +194,4 @@ rungs:
         construct: x / SUM(x) OVER (PARTITION BY ...)
     reference_form_primary: n/a   # window field expressions reference sibling columns bare (intra-dataset)
     variants:
-      - {id: M8.ratio_to_total, file: m8/m8_ratio_to_total.ossie.yaml, tag: ANSI_SQL, reference_form: intra-dataset, role: primary}
+      - {id: M8.ratio_to_total, file: m8/m8_ratio_to_total.ossie.yaml, tag: OSSIE_SQL_2026, reference_form: intra-dataset, role: primary}

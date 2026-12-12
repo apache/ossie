@@ -16,10 +16,11 @@
 # under the License.
 
 import json
+from typing import Any
 
 import pytest
 import yaml
-from pydantic import ValidationError
+from pydantic import ValidationError, ValidationInfo, model_validator
 
 from ossie import OssieSemanticModel
 
@@ -306,3 +307,125 @@ def test_unequal_relationship_columns_are_rejected_with_the_relationship_name(lo
     assert error["msg"].endswith(
         "relationship 'uneven': from_columns (2) and to_columns (1) must have the same number of columns"
     )
+
+
+@pytest.mark.parametrize(
+    ("load", "dump"),
+    [(OssieSemanticModel.from_ossie_yaml, yaml.safe_dump), (OssieSemanticModel.from_ossie_json, json.dumps)],
+    ids=["yaml", "json"],
+)
+def test_relationship_python_name_is_only_for_python_input(load, dump) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["relationships"] = [
+        {"name": "parent", "from_dataset": "orders", "to": "orders", "from_columns": ["parent_id"], "to_columns": ["id"]}
+    ]
+    data["nonportable_extensions"] = [{"vendor_name": "demo", "data": {"from_dataset": "orders"}}]
+
+    model = OssieSemanticModel.model_validate(data)
+    assert model.relationships[0].from_dataset == "orders"
+    with pytest.raises(ValidationError, match="from_dataset") as exc:
+        load(dump(data))
+    (error,) = exc.value.errors()
+    assert error["loc"] == ("relationships", 0)
+    assert error["msg"].endswith("relationship 'parent': use 'from' instead of the Python field name 'from_dataset'")
+
+    relationship = data["relationships"][0]
+    relationship["from"] = relationship.pop("from_dataset")
+    assert load(dump(data)) == model
+
+
+@pytest.mark.parametrize(
+    ("load", "dump"),
+    [(OssieSemanticModel.from_ossie_yaml, yaml.safe_dump), (OssieSemanticModel.from_ossie_json, json.dumps)],
+    ids=["yaml", "json"],
+)
+def test_relationship_with_both_keys_is_told_to_drop_the_python_name(load, dump) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["relationships"] = [
+        {
+            "name": "parent",
+            "from": "orders",
+            "from_dataset": "orders",
+            "to": "orders",
+            "from_columns": ["parent_id"],
+            "to_columns": ["id"],
+        }
+    ]
+    with pytest.raises(ValidationError) as exc:
+        load(dump(data))
+    (error,) = exc.value.errors()
+    assert error["loc"] == ("relationships", 0)
+    assert error["msg"].endswith("relationship 'parent': remove the Python field name 'from_dataset'; 'from' is already set")
+
+
+@pytest.mark.parametrize(
+    ("dump", "load"),
+    [
+        (OssieSemanticModel.to_ossie_yaml, OssieSemanticModel.from_ossie_yaml),
+        (OssieSemanticModel.to_ossie_json, OssieSemanticModel.from_ossie_json),
+    ],
+    ids=["yaml", "json"],
+)
+def test_output_without_aliases_is_not_a_loadable_document(dump, load) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["relationships"] = [
+        {"name": "parent", "from": "orders", "to": "orders", "from_columns": ["parent_id"], "to_columns": ["id"]}
+    ]
+    model = OssieSemanticModel.model_validate(data)
+    with pytest.raises(ValidationError, match="from_dataset"):
+        load(dump(model, by_alias=False))
+
+
+class _ContextReadingModel(OssieSemanticModel):
+    @model_validator(mode="before")
+    @classmethod
+    def _read_context(cls, data: Any, info: ValidationInfo) -> Any:
+        (info.context or {}).get("flag")
+        return data
+
+
+@pytest.mark.parametrize(
+    ("load", "dump"),
+    [(_ContextReadingModel.from_ossie_yaml, yaml.safe_dump), (_ContextReadingModel.from_ossie_json, json.dumps)],
+    ids=["yaml", "json"],
+)
+def test_subclass_validators_can_read_the_loader_context_as_a_dict(load, dump) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["relationships"] = [
+        {"name": "parent", "from": "orders", "to": "orders", "from_columns": ["parent_id"], "to_columns": ["id"]}
+    ]
+    assert load(dump(data)).relationships[0].from_dataset == "orders"
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("!!set {a: null}", "the root"),
+        (_YAML_MODEL.replace("name: sales", "name: !!binary c2FsZXM="), "name"),
+        (_YAML_MODEL + "    primary_key: !!set {a: null, b: null}\n", "datasets[0].primary_key"),
+        (_YAML_MODEL + "ai_context: {synonyms: !!set {a: null}}\n", "ai_context.synonyms"),
+        (
+            _YAML_MODEL + "relationships:\n"
+            "- name: parent\n"
+            "  from: orders\n"
+            "  to: orders\n"
+            "  from_columns: !!set {parent_id: null, region: null}\n"
+            "  to_columns: [id, region]\n",
+            "relationships[0].from_columns",
+        ),
+    ],
+)
+def test_document_loader_rejects_yaml_values_that_pydantic_coerces(text: str, path: str) -> None:
+    with pytest.raises(ValueError, match="JSON cannot represent") as error:
+        OssieSemanticModel.from_ossie_yaml(text)
+    assert path in str(error.value)
+
+
+def test_python_construction_still_accepts_bytes_and_sets() -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["name"] = b"sales"
+    data["datasets"][0]["primary_key"] = {"id"}
+
+    model = OssieSemanticModel.model_validate(data)
+    assert model.name == "sales"
+    assert model.datasets[0].primary_key == ["id"]

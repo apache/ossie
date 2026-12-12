@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterator
 from enum import Enum
 from typing import Annotated, Any, Literal, Self
@@ -33,6 +34,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     StrictBool,
     TypeAdapter,
+    ValidationInfo,
     model_serializer,
     model_validator,
 )
@@ -96,8 +98,11 @@ def _invalid_below(
     """
     if isinstance(node, float) and not math.isfinite(node):
         return [(path, _NON_FINITE)]
-    if extension_data and node is not None and not isinstance(node, _JSON_TYPES):
-        return [(path, _NOT_JSON)]
+    # Pydantic would decode !!binary into a string or turn an unordered
+    # !!set into a list. Only free-form ai_context extras allow YAML types.
+    require_json = extension_data or not free_form
+    if require_json and node is not None and not isinstance(node, _JSON_TYPES):
+        return [(path or "the root", _NOT_JSON)]
     if not isinstance(node, (dict, list)):
         return []
     if id(node) in active:
@@ -110,7 +115,7 @@ def _invalid_below(
     found: list[tuple[str, str]] = []
     if isinstance(node, dict):
         for key, value in node.items():
-            if extension_data and not isinstance(key, str):
+            if require_json and not isinstance(key, str):
                 where = f"{path}[{key!r}]" if path else repr(key)
                 found.append((where, _NOT_STRING_KEY))
             else:
@@ -123,10 +128,10 @@ def _invalid_below(
                 # Null is legal inside nonportable_extensions data. The data
                 # property itself stays required; only values under that object
                 # may be null. A non-finite number is still rejected. A YAML
-                # date, set, or bytes value is rejected only under data, not
-                # under ai_context extras. Nested extras reset ai_context, so
-                # the first turn-on also requires not free_form. An ontology's
-                # annotations hold any JSON too, so they follow the same rules.
+                # date, set, or bytes value is allowed only under ai_context
+                # extras. Nested extras reset ai_context, so the first turn-on
+                # also requires not free_form. An ontology's annotations hold
+                # any JSON too, so they follow the same rules.
                 found += _invalid_below(
                     value,
                     where,
@@ -478,6 +483,12 @@ class OssieDataset(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
+# The document loaders set this key in the validation context, which pydantic also
+# passes to relationships in embedded semantic models. The context stays a dict, so
+# a subclass validator can still read it as one.
+_DOCUMENT_INPUT = "ossie.document_input"
+
+
 class OssieRelationship(BaseModel):
     """Equality conditions between the fields of two datasets."""
 
@@ -492,6 +503,22 @@ class OssieRelationship(BaseModel):
     cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_document_key(cls, data: Any, info: ValidationInfo) -> Any:
+        context = info.context
+        if not (isinstance(context, dict) and context.get(_DOCUMENT_INPUT)):
+            return data
+        if isinstance(data, dict) and "from_dataset" in data:
+            name = data.get("name")
+            subject = f"relationship {name!r}" if isinstance(name, str) and name else "relationship"
+            if "from" in data:
+                fix = "remove the Python field name 'from_dataset'; 'from' is already set"
+            else:
+                fix = "use 'from' instead of the Python field name 'from_dataset'"
+            raise ValueError(f"{subject}: {fix}")
+        return data
 
     @model_validator(mode="after")
     def _require_equal_column_arity(self) -> Self:
@@ -510,10 +537,28 @@ class OssieRelationship(BaseModel):
 OssieVersion = Literal["0.3.0.dev0"]
 
 
+# PyYAML leaves some YAML 1.2 Core numbers plain when writing strings,
+# e.g. 1e3, 08 and 0o77. A 1.2 reader then changes their type, even as keys.
+_YAML_12_NUMBER = re.compile(r"0o[0-7]+|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+
+
+class _DocumentDumper(yaml.SafeDumper):
+    """Preserve string keys and values across YAML readers."""
+
+    def represent_scalar(self, tag: str, value: str, style: str | None = None) -> yaml.ScalarNode:
+        if tag == "tag:yaml.org,2002:str":
+            if "\x85" in value:
+                # A literal NEXT LINE is folded into whitespace by YAML 1.1 readers.
+                style = '"'
+            elif _YAML_12_NUMBER.fullmatch(value):
+                style = "'"
+        return super().represent_scalar(tag, value, style)
+
+
 class OssieDocument(BaseModel):
     """The root of an Ossie file: the `version` it declares and how it is read and written.
 
-    `OssieSemanticModel` is a semantic model file and `OssieOntologyModel` an ontology file.
+    Semantic models, ontologies, and standalone mappings share these document methods.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -533,18 +578,22 @@ class OssieDocument(BaseModel):
 
         Null-valued AI context extras are preserved. Both defaults can be overridden
         through kwargs. ``mode`` cannot: YAML output needs the plain scalars only the
-        JSON mode produces.
+        JSON mode produces. With ``by_alias=False`` a relationship is written with the
+        Python field name ``from_dataset``; that output is not an Ossie document, and
+        :meth:`from_ossie_yaml` rejects it.
         """
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
         data = self.model_dump(mode="json", **kwargs)
-        return yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        return yaml.dump(data, Dumper=_DocumentDumper, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def to_ossie_json(self, **kwargs: Any) -> str:
         """Serialize to Ossie JSON using aliases and omitting optional fields set to None.
 
         Null-valued AI context extras are preserved. Both defaults can be overridden
-        through kwargs.
+        through kwargs. With ``by_alias=False`` a relationship is written with the
+        Python field name ``from_dataset``; that output is not an Ossie document, and
+        :meth:`from_ossie_json` rejects it.
         """
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
@@ -563,10 +612,12 @@ class OssieDocument(BaseModel):
         Rejected here: a duplicate mapping key, a property set to null, a missing
         ``version`` (on the document or on a document embedded in it, such as an
         ontology mapping's ``semantic_model``), a non-finite number, a cyclic alias,
-        and under ``nonportable_extensions`` ``data`` or an ontology's
-        ``annotations`` any non-JSON value (such as a YAML date, timestamp, time,
-        set, bytes, or ``!!omap``/``!!pairs`` tuple) or a non-string mapping key. A
-        null inside those objects is kept; they hold arbitrary JSON. YAML merge
+        a relationship keyed by the Python field name ``from_dataset`` rather than
+        ``from`` (``model_validate`` and ``model_validate_json`` accept either), and
+        outside free-form ``ai_context`` extras any non-JSON value (such as a YAML
+        date, timestamp, set, bytes, or ``!!omap``/``!!pairs`` tuple) or a non-string
+        mapping key. A null inside ``nonportable_extensions`` ``data`` or an
+        ontology's ``annotations`` is kept; they hold arbitrary JSON. YAML merge
         overrides remain supported. The field types reject the rest of the schema.
 
         A diagnostic lists at most :data:`_MAX_REPORTED` paths and counts the rest, so
@@ -619,7 +670,7 @@ class OssieDocument(BaseModel):
             ]
             if missing:
                 raise ValueError(f"document is missing the required property: {_listed(missing)}")
-        return cls.model_validate(data)
+        return cls.model_validate(data, context={_DOCUMENT_INPUT: True})
 
 
 class OssieSemanticModel(OssieDocument):
@@ -709,7 +760,7 @@ class OssieConceptComponent(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    concept: NonEmptyStr
+    name: NonEmptyStr
     type: OssieConceptType
     description: str | None = None
     extends: DistinctNames | None = None
@@ -789,12 +840,32 @@ class OssieConceptMapping(BaseModel):
         return self
 
 
+class OssieDocumentReference(BaseModel):
+    """The logical name of a referenced document and its optional location."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: NonEmptyStr
+    iri: NonEmptyStr | None = None
+
+
+class OssieMappingDocument(OssieDocument):
+    """A standalone document mapping one semantic model to one ontology."""
+
+    name: NonEmptyStr
+    description: str | None = None
+    ontology_ref: OssieDocumentReference
+    semantic_model_ref: OssieDocumentReference
+    concept_mappings: list[OssieConceptMapping]
+    nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+
 class OssieOntologyMapping(BaseModel):
     """A semantic model embedded in an ontology, with the mappings onto that ontology.
 
     Deprecated by the schema, which accepts it only so existing documents continue
-    to validate. New mappings are standalone documents validated against
-    `ontology/mapping.json`.
+    to validate. New mappings are standalone documents, `OssieMappingDocument`,
+    validated against `ontology/mapping.json`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -813,7 +884,7 @@ class OssieOntologyModel(OssieDocument):
     description: str | None = None
     ai_context: OssieAIContext | None = None
     requires: DistinctNames | None = None
-    ontology: list[OssieConceptComponent] = Field(..., min_length=1)
+    concepts: list[OssieConceptComponent] = Field(..., min_length=1)
     # Deprecated by the schema; see `OssieOntologyMapping`.
     ontology_mappings: list[OssieOntologyMapping] | None = None
     annotations: dict[str, Any] | None = None
