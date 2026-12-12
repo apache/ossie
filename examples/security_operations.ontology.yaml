@@ -1,0 +1,134 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+# Security-operations ontology: ATT&CK, ATLAS and D3FEND techniques and the
+# digital artifacts that connect offense to defense, following D3FEND's
+# shared-artifact model. The two derived_by rules are illustrative.
+
+version: "0.3.0.dev0"
+name: security_operations_ontology
+description: >
+  Offense, defense, and the digital artifacts that join them: the D3FEND 1.4.0
+  relational shape expressed as Ossie ontology concepts. Mappings onto the
+  security_operations semantic model live in security-ontology.mapping.ossie.yaml.
+ai_context:
+  instructions: >
+    Verbalized relationships in this ontology are design-time structure from
+    D3FEND's shared-artifact join. "Counters" means the defense observes an
+    artifact the offense produces; it never means the defense is proven to stop
+    the offense in operation.
+
+concepts:
+  - name: AttackTechniqueId
+    type: ValueType
+    extends: [String]
+    description: MITRE ATT&CK technique identifier (T####, sub-techniques T####.###)
+
+  - name: AtlasTechniqueId
+    type: ValueType
+    extends: [String]
+    description: MITRE ATLAS technique identifier (AML.T####, sub-techniques AML.T####.###)
+
+  - name: D3fendTechniqueId
+    type: ValueType
+    extends: [String]
+    description: MITRE D3FEND technique identifier (D3-*)
+
+  - name: DigitalArtifact
+    type: EntityType
+    description: >
+      A digital artifact in D3FEND's sense — the observable object (process,
+      file, network traffic, credential, model weight file) that offense
+      produces and defense observes. The crosswalk's computed closure over
+      D3FEND 1.4.0 counts 915 artifact classes (artifact_index.json); this
+      concept stands for the taxonomy's root.
+    identify_by: [nr]
+    relationships:
+      - name: nr
+        roles:
+          - concept: String
+        multiplicity: OneToOne
+        verbalizes: ["{DigitalArtifact} is identified by {String}"]
+
+  - name: OffensiveTechnique
+    type: EntityType
+    description: An ATT&CK offense technique
+    identify_by: [id]
+    relationships:
+      - name: id
+        roles:
+          - concept: AttackTechniqueId
+        multiplicity: OneToOne
+        verbalizes: ["{OffensiveTechnique} is identified by {AttackTechniqueId}"]
+      - name: produces
+        roles:
+          - concept: DigitalArtifact
+        verbalizes: ["{OffensiveTechnique} produces {DigitalArtifact}"]
+
+  # Subtype with its own preferred identifier (atlas_id) rather than the inherited
+  # OffensiveTechnique.id; ontology.md "Identifying relationships" does not say
+  # whether a subtype may declare a different identify_by from its supertype.
+  - name: AIOffensiveTechnique
+    type: EntityType
+    extends: [OffensiveTechnique]
+    description: >
+      A MITRE ATLAS technique, modeled as a subtype of offensive technique.
+      117 of 140 D3FEND-ingested ATLAS techniques map onto EXISTING D3FEND
+      artifact vocabulary (the d3fend-atlas-crosswalk result), which is what
+      justifies the subtype rather than a parallel hierarchy.
+    identify_by: [atlas_id]
+    relationships:
+      - name: atlas_id
+        roles:
+          - concept: AtlasTechniqueId
+        multiplicity: OneToOne
+        verbalizes: ["{AIOffensiveTechnique} is identified by {AtlasTechniqueId}"]
+
+  - name: DefensiveTechnique
+    type: EntityType
+    description: A D3FEND defensive technique (leaf-clustered wall column, 120 at v1.4.0)
+    identify_by: [id]
+    relationships:
+      - name: id
+        roles:
+          - concept: D3fendTechniqueId
+        multiplicity: OneToOne
+        verbalizes: ["{DefensiveTechnique} is identified by {D3fendTechniqueId}"]
+      - name: monitors
+        roles:
+          - concept: DigitalArtifact
+        verbalizes: ["{DefensiveTechnique} monitors {DigitalArtifact}"]
+      # DigitalArtifact appears in the derivation below without playing a role of
+      # counters; the expression relies on it being read as existentially bound
+      # (the shared artifact), which ontology.md "Derivation expressions" does not
+      # define for variables outside the relationship's roles.
+      - name: counters
+        roles:
+          - concept: OffensiveTechnique
+        derived_by:
+          - "DefensiveTechnique.monitors(DigitalArtifact) AND OffensiveTechnique.produces(DigitalArtifact)"
+        verbalizes: ["{DefensiveTechnique} counters {OffensiveTechnique} via a shared artifact"]
+
+  - name: CoveredTechnique
+    type: EntityType
+    extends: [OffensiveTechnique]
+    derived_by: ["EXISTS ( DefensiveTechnique.counters(OffensiveTechnique) )"]
+    description: >
+      An offense technique with at least one defense countering it through the
+      artifact join. The wall's blind sixth — 76 of 435 techniques with no
+      detect-phase defense at D3FEND 1.4.0 — is the population of
+      OffensiveTechnique minus the detect-tactic slice of this concept.

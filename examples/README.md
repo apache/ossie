@@ -36,6 +36,8 @@ Semantic models are standalone documents. `version` and the model properties are
 - [`flights.mapping.yaml`](flights.mapping.yaml) and [`sap_business_partner.mapping.yaml`](sap_business_partner.mapping.yaml) are mapping documents validated against [`ontology/mapping.json`](../ontology/mapping.json).
 - [`sap_business_partner.ontology.yaml`](sap_business_partner.ontology.yaml) and [`sap_business_partner.semantic_model.yaml`](sap_business_partner.semantic_model.yaml) are the ontology and semantic model for the SAP example.
 - [`people.ontology.yaml`](people.ontology.yaml), [`people.semantic_model.yaml`](people.semantic_model.yaml), and [`people.mapping.yaml`](people.mapping.yaml) are a small HR example: employees, departments, a reporting line where `Employee` plays both roles, and employee exits.
+- [`security_operations.ontology.yaml`](security_operations.ontology.yaml), [`security_operations.semantic_model.yaml`](security_operations.semantic_model.yaml), and [`security_operations.mapping.yaml`](security_operations.mapping.yaml) are a security-operations example: MITRE ATT&CK, ATLAS and D3FEND techniques linked through shared digital artifacts, mapped onto OCSF event tables and reference tables with detection-coverage metrics.
+  The ontology's two `derived_by` rules are illustrative, so the validator warns that it does not syntax-check them.
 
 ## Validation
 
