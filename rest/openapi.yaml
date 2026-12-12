@@ -265,12 +265,25 @@ paths:
       operationId: validateModel
       summary: Validate a document without storing it
       description: |
-        Validates the document against the Ossie core specification only, so it
-        accepts any `name` the core specification accepts. A valid document can
-        still be rejected by `POST /v1/models` when its `name` does not match
-        `^[A-Za-z0-9_-]+$`.
+        Validates the document against the Ossie core specification only. The
+        request body can be any JSON object, so a document that does not conform
+        (for example one missing `datasets`, or whose `version` is not in
+        `ServerConfig.spec_versions`) is answered with `200`, `valid: false` and
+        its diagnostics, instead of being rejected by request validation. A body
+        that is not a JSON object is answered with `400`.
+
+        A valid document can still be rejected by `POST /v1/models` when its
+        `name` does not match `^[A-Za-z0-9_-]+$`.
       requestBody:
-        $ref: "#/components/requestBodies/OssieDocument"
+        required: true
+        content:
+          application/vnd.ossie+json:
+            schema:
+              type: object
+              description: |
+                The document to validate, expected to be an `OssieDocument`. Only
+                being a JSON object is enforced here; conformance to the core
+                specification is reported in the `ValidationResult`.
       responses:
         "200":
           description: Validation outcome; `valid` is false when the document does not conform.
@@ -342,10 +355,6 @@ components:
       schema: { type: string }
 
   requestBodies:
-    OssieDocument:
-      required: true
-      content:
-        application/vnd.ossie+json: { schema: { $ref: "#/components/schemas/OssieDocument" } }
     ModelDocument:
       required: true
       content:
