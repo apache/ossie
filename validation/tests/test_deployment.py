@@ -407,6 +407,65 @@ def test_derived_query_warning_skips_a_sibling_cte_reference(offline, tmp_path):
     assert _cross_check(tmp_path, _deployment(), model) == []
 
 
+def test_derived_query_warning_is_not_hidden_by_a_cte_shadowing_its_own_read(offline, tmp_path):
+    # A CTE that is not recursive cannot see itself, so its body reads the
+    # original relation even when the CTE carries that relation's name.
+    model = _semantic_model()
+    model["datasets"][0]["source"] = "fct_orders"
+    model["datasets"].append(
+        {
+            "name": "order_facts",
+            "source": ("WITH fct_orders AS (SELECT order_id FROM fct_orders) SELECT order_id FROM fct_orders"),
+            "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+        }
+    )
+
+    diagnostics = _cross_check(tmp_path, _deployment(), model)
+
+    assert _errors(diagnostics) == []
+    assert [w for w in _warnings(diagnostics) if "'order_facts'" in w and "'orders'" in w and "not retargeted" in w]
+
+
+def test_derived_query_warning_is_not_hidden_by_a_later_sibling_cte(offline, tmp_path):
+    # A CTE sees only the CTEs declared before it, so an earlier body's read
+    # of a name a later sibling declares is a read of the original relation.
+    model = _semantic_model()
+    model["datasets"][0]["source"] = "fct_orders"
+    model["datasets"].append(
+        {
+            "name": "order_facts",
+            "source": (
+                "WITH early AS (SELECT order_id FROM fct_orders), fct_orders AS (SELECT 1 AS order_id) SELECT order_id FROM early"
+            ),
+            "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+        }
+    )
+
+    diagnostics = _cross_check(tmp_path, _deployment(), model)
+
+    assert _errors(diagnostics) == []
+    assert [w for w in _warnings(diagnostics) if "'order_facts'" in w and "'orders'" in w and "not retargeted" in w]
+
+
+def test_derived_query_warning_skips_a_recursive_cte_self_reference(offline, tmp_path):
+    # A recursive CTE does see itself, so its self-reference is bound there.
+    model = _semantic_model()
+    model["datasets"][0]["source"] = "fct_orders"
+    model["datasets"].append(
+        {
+            "name": "order_facts",
+            "source": (
+                "WITH RECURSIVE fct_orders AS ("
+                "SELECT 1 AS order_id UNION ALL SELECT order_id + 1 FROM fct_orders WHERE order_id < 3"
+                ") SELECT order_id FROM fct_orders"
+            ),
+            "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+        }
+    )
+
+    assert _cross_check(tmp_path, _deployment(), model) == []
+
+
 def test_derived_query_warning_is_not_hidden_by_a_cte_in_another_scope(offline, tmp_path):
     model = _semantic_model()
     model["datasets"][0]["source"] = "fct_orders"
