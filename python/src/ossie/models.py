@@ -536,7 +536,7 @@ OssieVersion = Literal["0.3.0.dev0"]
 class OssieDocument(BaseModel):
     """The root of an Ossie file: the `version` it declares and how it is read and written.
 
-    `OssieSemanticModel` is a semantic model file and `OssieOntologyModel` an ontology file.
+    Semantic models, ontologies, and standalone mappings share these document methods.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -818,12 +818,32 @@ class OssieConceptMapping(BaseModel):
         return self
 
 
+class OssieDocumentReference(BaseModel):
+    """The logical name of a referenced document and its optional location."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: NonEmptyStr
+    iri: NonEmptyStr | None = None
+
+
+class OssieMappingDocument(OssieDocument):
+    """A standalone document mapping one semantic model to one ontology."""
+
+    name: NonEmptyStr
+    description: str | None = None
+    ontology_ref: OssieDocumentReference
+    semantic_model_ref: OssieDocumentReference
+    concept_mappings: list[OssieConceptMapping]
+    nonportable_extensions: list[OssieNonportableExtension] | None = None
+
+
 class OssieOntologyMapping(BaseModel):
     """A semantic model embedded in an ontology, with the mappings onto that ontology.
 
     Deprecated by the schema, which accepts it only so existing documents continue
-    to validate. New mappings are standalone documents validated against
-    `ontology/mapping.json`.
+    to validate. New mappings are standalone documents, `OssieMappingDocument`,
+    validated against `ontology/mapping.json`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

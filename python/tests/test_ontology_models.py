@@ -29,7 +29,9 @@ from ossie import (
     OssieConceptMapping,
     OssieConceptType,
     OssieDocument,
+    OssieDocumentReference,
     OssieLinkMapping,
+    OssieMappingDocument,
     OssieMultiplicity,
     OssieObjectMapping,
     OssieOntologyMapping,
@@ -115,6 +117,7 @@ def test_example_round_trips(name: str) -> None:
 def test_documents_share_the_base_document() -> None:
     assert issubclass(OssieSemanticModel, OssieDocument)
     assert issubclass(OssieOntologyModel, OssieDocument)
+    assert issubclass(OssieMappingDocument, OssieDocument)
 
 
 @pytest.mark.parametrize(
@@ -196,8 +199,9 @@ def test_enums_match_the_ontology_schema() -> None:
     assert [member.value for member in OssieMultiplicity] == defs["Multiplicity"]["enum"]
 
 
-def test_version_matches_the_schema_const() -> None:
-    const = _schema("ontology.json")["properties"]["version"]["const"]
+@pytest.mark.parametrize("name", ["ontology.json", "mapping.json"])
+def test_version_matches_the_schema_const(name: str) -> None:
+    const = _schema(name)["properties"]["version"]["const"]
 
     assert get_args(OssieVersion) == (const,)
 
@@ -255,30 +259,49 @@ def _model_distinct(annotation: Any, metadata: list) -> bool:
     return False
 
 
-def test_models_mirror_the_schema_properties() -> None:
+def _defined_elsewhere(prop: dict) -> bool:
+    """Whether a property, or the items of an array property, is defined by another schema file."""
+    return any(node.get("$ref", "#").startswith("http") for node in (prop, prop.get("items", {})))
+
+
+@pytest.mark.parametrize(
+    ("schema_name", "models", "open_objects"),
+    [
+        (
+            "ontology.json",
+            {
+                "": OssieOntologyModel,
+                "OntologyComponent": OssieConceptComponent,
+                "Relationship": OssieOntologyRelationship,
+                "Role": OssieRole,
+                "OntologyMap": OssieOntologyMapping,
+                "ConceptMapping": OssieConceptMapping,
+                "ObjectMapping": OssieObjectMapping,
+                "ReferentMapping": OssieReferentMapping,
+                "LinkMapping": OssieLinkMapping,
+            },
+            {"Annotations"},
+        ),
+        (
+            "mapping.json",
+            {"": OssieMappingDocument, "DocumentReference": OssieDocumentReference},
+            set(),
+        ),
+    ],
+)
+def test_models_mirror_the_schema_properties(schema_name: str, models: dict[str, type], open_objects: set[str]) -> None:
     """Each object node maps to a model with the same properties, required set, string lengths and strictness.
 
     The root node is keyed by "". Comparing the property names catches a field added to
     the schema but not the model, and vice versa.
     """
-    models = {
-        "": OssieOntologyModel,
-        "OntologyComponent": OssieConceptComponent,
-        "Relationship": OssieOntologyRelationship,
-        "Role": OssieRole,
-        "OntologyMap": OssieOntologyMapping,
-        "ConceptMapping": OssieConceptMapping,
-        "ObjectMapping": OssieObjectMapping,
-        "ReferentMapping": OssieReferentMapping,
-        "LinkMapping": OssieLinkMapping,
-    }
-    schema = _schema("ontology.json")
+    schema = _schema(schema_name)
     nodes = {"": schema} | {key: node for key, node in schema["$defs"].items() if node.get("type") == "object"}
     # An open object of arbitrary JSON has no properties to mirror; its fields are
     # typed `dict[str, Any]` and checked below.
-    open_objects = {key for key, node in nodes.items() if "properties" not in node}
-    assert open_objects == {"Annotations"}
-    assert nodes["Annotations"]["additionalProperties"] is True
+    assert {key for key, node in nodes.items() if "properties" not in node} == open_objects
+    for key in open_objects:
+        assert nodes[key]["additionalProperties"] is True
     assert set(nodes) - open_objects == set(models)
 
     for key, model in models.items():
@@ -292,9 +315,11 @@ def test_models_mirror_the_schema_properties() -> None:
         assert model.model_config.get("extra") == "forbid", model.__name__
 
         for name, prop in node["properties"].items():
-            if prop.get("$ref", "#").startswith("http"):
-                # Defined by the core schema (`ai_context`, `semantic_model`) and
-                # mirrored by the semantic models, whose own tests cover them.
+            if _defined_elsewhere(prop):
+                # Defined by another schema and mirrored by models whose own tests
+                # cover them: the core schema's `ai_context`, `semantic_model` and
+                # `nonportable_extensions`, and a mapping document's
+                # `concept_mappings`, whose items are ontology.json's ConceptMapping.
                 continue
             field = fields[name]
             if prop.get("$ref") == "#/$defs/Annotations":
