@@ -99,13 +99,14 @@ class Entry:
 
     ``parts`` are the identifiers of its reference, as written; ``name``
     is its column name in the SQL result binding (Section 3.8.1), and
-    ``key`` its normalized form.
+    ``key`` its normalized form. ``alias`` is the alias as written, if any.
     """
 
     text: str
     parts: tuple[str, ...]
     name: str
     key: str
+    alias: str | None = None
 
     def identifier(self) -> exp.Identifier:
         """Return the output name as an identifier, quoted if the query quoted it."""
@@ -217,7 +218,7 @@ def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
             raise _invalid(f"not a reference in {part}: {json.dumps(item)}")
         parts = tuple(_split(item))
         name = alias if alias is not None else parts[-1]
-        entries.append(Entry(item, parts, _spelling(name), normalize(name)))
+        entries.append(Entry(item, parts, _spelling(name), normalize(name), alias))
     return tuple(entries)
 
 

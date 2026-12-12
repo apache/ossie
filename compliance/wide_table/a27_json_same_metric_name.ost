@@ -1,0 +1,73 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Wide table compliance case a27
+#
+# A test case for core-spec/wide_table_semantics.md, the Wide Table Query
+# Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
+# executeJson is the query under test, in the JSON query representation of
+# Section 3.7.
+# executeJson lowers it to a Layer 2 query (Section 5), expands that query
+# with the view expander (apache/ossie#502), executes the expansion, and
+# writes the result in the JSON result binding (Section 3.8.2), with its rows
+# sorted. The text that follows is the expected result.
+# README.md gives the rules for cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a27_json_same_metric_name.ost
+# ============================================================================
+
+# The "retail" fixture has the tables and values of retail/retail.sql.
+connect("retail");
+set("doubleDigits", 2);
+
+# The model is retail/retail_model.ossie.yaml.
+modelFile("retail_model", "retail/retail_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# a27. Dataset-scoped metrics of the same name need no alias.
+# Question: What are the order amount and the return amount by customer
+# region?
+# orders and returns both declare total_amount. In the JSON result binding,
+# a column without an alias is named by its reference, so the two metric
+# columns are orders.total_amount and returns.total_amount, and the region
+# column is customers.region. Their names in the SQL result binding are
+# region, total_amount, and total_amount. NORTH has no orders, and WEST no
+# returns, so those values are null.
+# Spec: 3.6, 3.8.2
+# ----------------------------------------------------------------------------
+executeJson("retail_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_amount", "returns.total_amount"]
+});
+> {_|
+{
+  "columns": [
+    {"name": "customers.region", "reference": "customers.region", "sql_name": "region"},
+    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
+    {"name": "returns.total_amount", "reference": "returns.total_amount", "sql_name": "total_amount"}
+  ],
+  "rows": [
+    {"customers.region": "EAST", "orders.total_amount": 350, "returns.total_amount": 25},
+    {"customers.region": "NORTH", "orders.total_amount": null, "returns.total_amount": 10},
+    {"customers.region": "WEST", "orders.total_amount": 300, "returns.total_amount": null}
+  ]
+}
+|_} : string
+
+# End a27_json_same_metric_name.ost
