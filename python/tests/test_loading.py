@@ -24,7 +24,7 @@ import pytest
 import yaml
 from pydantic import ValidationError, ValidationInfo, model_validator
 
-from ossie import OssieOntologyModel, OssieSemanticModel
+from ossie import OssieMappingDocument, OssieOntologyModel, OssieSemanticModel
 
 _YAML_MODEL = """\
 version: 0.3.0.dev0
@@ -298,8 +298,15 @@ def test_json_number_and_boolean_types_are_preserved() -> None:
             OssieOntologyModel,
             """{"version":"0.3.0.dev0","name":"events","annotations":{"precise":1.0000000000000001},"concepts":[{"name":"Event","type":"EntityType","annotations":{"tiny":1e-400}}]}""",
         ),
+        (
+            OssieMappingDocument,
+            '{"version":"0.3.0.dev0","name":"sales_mapping",'
+            '"ontology_ref":{"name":"Sales"},"semantic_model_ref":{"name":"sales"},'
+            '"concept_mappings":[],"nonportable_extensions":[{"vendor_name":"TEST",'
+            '"data":{"precise":1.0000000000000001,"tiny":1e-400}}]}',
+        ),
     ],
-    ids=["semantic-model", "ontology"],
+    ids=["semantic-model", "ontology", "mapping"],
 )
 def test_json_open_objects_preserve_decimal_numbers(document_type, document: str) -> None:
     """Open JSON objects retain exact numeric values after SDK loading and writing."""
