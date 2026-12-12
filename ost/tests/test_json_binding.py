@@ -65,13 +65,13 @@ def names(query: dict) -> list[str]:
     return [c["name"] for c in cols(query)]
 
 
-def test_default_name_is_the_reference_in_the_model_spelling():
+def test_default_name_and_sql_name_use_the_model_spelling():
     query = {"dimensions": ["CUSTOMERS.Region"], "metrics": ["Orders.TOTAL_AMOUNT", "returns.total_amount", "ROW_COUNT"]}
     assert cols(query) == [
-        {"name": "customers.region", "reference": "customers.region", "sql_name": "Region"},
-        {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "TOTAL_AMOUNT"},
+        {"name": "customers.region", "reference": "customers.region", "sql_name": "region"},
+        {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
         {"name": "returns.total_amount", "reference": "returns.total_amount", "sql_name": "total_amount"},
-        {"name": "row_count", "reference": "row_count", "sql_name": "ROW_COUNT"},
+        {"name": "row_count", "reference": "row_count", "sql_name": "row_count"},
     ]
 
 
@@ -79,7 +79,7 @@ def test_name_that_is_not_regular_is_quoted():
     query = {"dimensions": ['"Order Lines"."Line ""Kind"""'], "metrics": ['"Order Lines".total']}
     assert cols(query, "odd_model") == [
         {"name": '"Order Lines"."Line ""Kind"""', "reference": '"Order Lines"."Line ""Kind"""', "sql_name": 'Line "Kind"'},
-        {"name": '"Order Lines".Total', "reference": '"Order Lines".Total', "sql_name": "total"},
+        {"name": '"Order Lines".Total', "reference": '"Order Lines".Total', "sql_name": "Total"},
     ]
 
 

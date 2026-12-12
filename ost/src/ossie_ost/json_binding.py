@@ -66,7 +66,8 @@ def columns(query: Query, model: Model) -> list[dict[str, str]]:
                     f"columns {seen[key]} and {i} are both named {name} in the JSON result binding",
                 )
             seen[key] = i
-        cols.append({"name": name, "reference": reference, "sql_name": entry.name})
+        sql_name = entry.name if entry.alias is not None else names[-1]
+        cols.append({"name": name, "reference": reference, "sql_name": sql_name})
     return cols
 
 

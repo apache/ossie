@@ -47,7 +47,8 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # returned, which name their columns in both result bindings. The other
 # columns are named by their references in the spelling of the model, not of
 # the query: orders.total_amount, and the model-scoped metric
-# revenue_per_customer. The columns are in query order.
+# revenue_per_customer. Their sql_name, total_amount and revenue_per_customer,
+# also takes the spelling of the model. The columns are in query order.
 # Spec: 3.3, 3.6, 3.8.2
 # ----------------------------------------------------------------------------
 executeJson("retail_model", {
@@ -62,9 +63,9 @@ executeJson("retail_model", {
 {
   "columns": [
     {"name": "area", "reference": "customers.region", "sql_name": "area"},
-    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "Total_Amount"},
+    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
     {"name": "returned", "reference": "returns.total_amount", "sql_name": "returned"},
-    {"name": "revenue_per_customer", "reference": "revenue_per_customer", "sql_name": "Revenue_Per_Customer"}
+    {"name": "revenue_per_customer", "reference": "revenue_per_customer", "sql_name": "revenue_per_customer"}
   ],
   "rows": [
     {"area": "EAST", "orders.total_amount": 350, "returned": 25, "revenue_per_customer": 175.00},
