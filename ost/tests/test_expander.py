@@ -79,6 +79,43 @@ datasets:
     assert "JOIN m.dept" not in result
 
 
+def test_dataset_with_current_catalog_is_expanded():
+    catalog = Catalog(current_catalog="memory")
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+""",
+    )
+
+    result = expand("SELECT empno FROM MEMORY.m.staff", catalog)
+
+    assert "FROM scott.emp" in result
+    assert "MEMORY.m.staff" not in result
+
+
+def test_dataset_with_other_catalog_is_not_expanded():
+    catalog = Catalog(current_catalog="memory")
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+""",
+    )
+
+    result = expand("SELECT empno FROM other.m.staff", catalog)
+
+    assert "FROM other.m.staff" in result
+
+
 def staff_catalog():
     catalog = Catalog()
     catalog.add_model(

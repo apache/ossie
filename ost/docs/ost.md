@@ -640,7 +640,8 @@ that are deterministic:
   YAML, typically written as a raw string. The model's `name` must
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
-  as `scott_model.emp`.
+  as `scott_model.emp`. A query may also qualify the model schema with
+  the current DuckDB catalog, such as `memory.scott_model.emp`.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered
