@@ -490,6 +490,96 @@ def test_measure_join_checks_positions_inside_grouping_list(catalog):
         expand(query, catalog)
 
 
+def _physical(query):
+    return query.replace("scott_model.", "scott.").replace("AGG(e.emp_count)", "COUNT(*)")
+
+
+@pytest.mark.parametrize("keys", ["ename, e.job", "(ename, e.job)", "e.job, ename"])
+def test_measure_join_groups_by_column_before_select_alias(keys, catalog, connection):
+    # ename is a column of emp and the alias of e.job. DuckDB groups by the column.
+    query = (
+        "SELECT e.job AS ename, AGG(e.emp_count) FROM scott_model.emp e "
+        f"JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY {keys}"
+    )
+
+    result = connection.execute(expand(query, catalog)).fetchall()
+    assert len(result) == 14
+    assert sorted(result) == sorted(connection.execute(_physical(query)).fetchall())
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        # A bare ORDER BY term is the SELECT alias.
+        "ORDER BY ename",
+        # Elsewhere, the name is the column.
+        "ORDER BY UPPER(ename)",
+        "HAVING ename > 'K' ORDER BY ename",
+    ],
+)
+def test_measure_join_reads_column_or_select_alias_as_duckdb_does(clause, catalog, connection):
+    query = (
+        "SELECT e.job AS ename, AGG(e.emp_count) FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"WHERE e.deptno = 10 GROUP BY ename, e.job {clause}"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(_physical(query)).fetchall()
+
+
+@pytest.mark.parametrize(
+    ("item", "key"),
+    [
+        # e.job is not grouped.
+        ("e.job AS ename", "ename"),
+        # deptno is a column of both emp and dept.
+        ("e.job AS deptno", "deptno"),
+    ],
+)
+def test_measure_join_rejects_select_alias_that_names_a_column(item, key, catalog, connection):
+    query = (
+        f"SELECT {item}, AGG(e.emp_count) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY {key}"
+    )
+
+    with pytest.raises(duckdb.BinderException):
+        connection.execute(_physical(query))
+    with pytest.raises(duckdb.BinderException):
+        connection.execute(expand(query, catalog))
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "d.dname AS n",
+        # A measure is not a column of the source, so the alias is the item.
+        "e.job AS sum_sal",
+    ],
+)
+def test_measure_join_groups_by_select_alias_that_is_no_column(item, catalog, connection):
+    alias = item.split(" AS ")[1]
+    query = (
+        f"SELECT {item}, AGG(e.emp_count) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY {alias}"
+    )
+
+    assert sorted(connection.execute(expand(query, catalog)).fetchall()) == sorted(
+        connection.execute(_physical(query)).fetchall()
+    )
+
+
+@pytest.mark.parametrize(("key", "error"), [("n", "cannot tell whether GROUP BY n"), ("d.dname", None), ("1", None)])
+def test_measure_join_needs_known_columns_to_group_by_select_alias(key, error, catalog, connection):
+    # scott.dept is not a relation of a model, so its columns are unknown.
+    query = (
+        f"SELECT d.dname AS n, AGG(e.emp_count) FROM scott_model.emp e JOIN scott.dept d ON e.deptno = d.deptno GROUP BY {key}"
+    )
+
+    if error:
+        with pytest.raises(ValueError, match=error):
+            expand(query, catalog)
+    else:
+        assert sorted(connection.execute(expand(query, catalog)).fetchall()) == [("ACCOUNTING", 3), ("RESEARCH", 5), ("SALES", 6)]
+
+
 @pytest.mark.parametrize("position", [-1, 0, 3])
 def test_measure_join_rejects_out_of_range_group_by_positions(position, catalog):
     query = (

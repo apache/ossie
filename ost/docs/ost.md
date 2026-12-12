@@ -551,7 +551,9 @@ that are deterministic:
 
   The expander does not support, yet: fields whose expression is
   other than their name; in a join, measures of a subquery, plain
-  aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
+  aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`,
+  and a `GROUP BY` name that is a `SELECT` alias when the columns of
+  a joined relation, such as a table outside a model, are unknown;
   and a query that passes measures through a join without
   evaluating them.
 
