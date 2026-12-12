@@ -870,6 +870,32 @@ FROM shop_model.orders
 WHERE
   CAST(orders.amount > 1 AS BOOLEAN)
 |_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount > 100 THEN TRUE ELSE FALSE END"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.amount > 100 THEN TRUE ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(TRUE, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  COALESCE(TRUE, FALSE)
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount - 100"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount - 100
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(orders.amount, 0)"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: COALESCE(orders.amount, 0)
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.amount, 0)"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: NULLIF(orders.amount, 0)
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount) OVER ()"]});
 > error: E_WINDOW_IN_WHERE: filter has a window function: SUM(orders.amount) OVER ()
 

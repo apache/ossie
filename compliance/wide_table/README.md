@@ -55,6 +55,7 @@ order. `e22` to `e25` use the `stores` data and follow the same order; `e24`
 and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 17). `a22` and `e26` use the
 `retail` data and test a `OneToMany` relationship (Section 4). `e27` covers
 `E_DEFERRED_MULTIPLE_FILTERS` (Section 8, row 2), and `e28` tests its order.
+`e32` covers a non-boolean filter (`E_INVALID_QUERY`, Section 3.4).
 `a24` tests that an empty list of filters is the same as no filter
 (Section 3.4). `a09`, `a25`, and `a26` test the column names of the SQL result
 binding (Section 3.8.1): default names and aliases, and equal names within a
@@ -89,7 +90,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e32` |
 | [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_keys.ossie.yaml`](retail/retail_keys.ossie.yaml) | `a34` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
