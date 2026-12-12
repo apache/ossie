@@ -842,8 +842,8 @@ class OssieOntologyMapping(BaseModel):
     """A semantic model embedded in an ontology, with the mappings onto that ontology.
 
     Deprecated by the schema, which accepts it only so existing documents continue
-    to validate. New mappings are standalone documents validated against
-    `ontology/mapping.json`.
+    to validate. New mappings are standalone documents, `OssieMappingDocument`,
+    validated against `ontology/mapping.json`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

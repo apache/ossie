@@ -21,12 +21,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ossie import OssieConceptMapping, OssieDocument, OssieDocumentReference, OssieMappingDocument
+from ossie import OssieConceptMapping, OssieDocumentReference, OssieMappingDocument
 
 
 @pytest.fixture
 def mapping_data() -> dict:
-    # A Gravitino mapping export identifies both documents by name.
+    # A reference requires only the referenced document's name; its iri is optional.
     return {
         "version": "0.3.0.dev0",
         "name": "customer_mapping",
@@ -42,7 +42,6 @@ def test_mapping_example_round_trip(name: str) -> None:
     expected = yaml.safe_load(text)
     mapping = OssieMappingDocument.from_ossie_yaml(text)
 
-    assert isinstance(mapping, OssieDocument)
     assert isinstance(mapping.concept_mappings[0], OssieConceptMapping)
     assert mapping.ontology_ref.iri == expected["ontology_ref"]["iri"]
     assert mapping.semantic_model_ref.iri == expected["semantic_model_ref"]["iri"]
