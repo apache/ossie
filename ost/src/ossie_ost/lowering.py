@@ -198,15 +198,44 @@ def _filter(text) -> exp.Expression:
 
 
 def _is_condition(node: exp.Expression) -> bool:
-    """Whether an expression can be a boolean condition, by its form."""
+    """Whether an expression can be a boolean condition, by its form.
+
+    A window is a condition so that row 8 reports it. ``CASE``, ``COALESCE``
+    and ``NULLIF`` are conditions only when each result is. A bare field is
+    not: DuckDB would treat a non-zero integer as true.
+    """
     while isinstance(node, exp.Paren):
         node = node.this
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that row 8 reports it.
-    return isinstance(node, (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case, exp.Window)) or (
-        isinstance(node, exp.Func)
-    )
+    if isinstance(node, exp.Window):
+        return True
+    if isinstance(node, (exp.Predicate, exp.Boolean, exp.Null)):
+        return True
+    if isinstance(node, exp.Not):
+        return node.this is not None and _is_condition(node.this)
+    if isinstance(node, exp.Connector):
+        return (
+            node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
+        )
+    if isinstance(node, exp.Case):
+        searched = node.this is None
+        for branch in node.args.get("ifs") or []:
+            if searched and (branch.this is None or not _is_condition(branch.this)):
+                return False
+            true = branch.args.get("true")
+            if true is None or not _is_condition(true):
+                return False
+        default = node.args.get("default")
+        return default is None or _is_condition(default)
+    if isinstance(node, exp.Coalesce):
+        args = [node.this, *node.expressions]
+        return all(part is not None and _is_condition(part) for part in args)
+    if isinstance(node, exp.Nullif):
+        return (
+            node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
+        )
+    return False
 
 
 def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
