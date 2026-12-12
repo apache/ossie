@@ -36,7 +36,7 @@ import struct
 import threading
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
@@ -555,7 +555,7 @@ class Function:
 
 def _connect(session: Session, name: str) -> None:
     session.connect(name)
-    session.catalog = Catalog()
+    session.catalog = replace(session.catalog, models={}, views={})
 
 
 def _set(session: Session, name: str, value: object) -> None:
@@ -580,6 +580,7 @@ def _create_view(session: Session, name: str, sql: str) -> None:
 
 
 def _expand(session: Session, sql: str) -> str:
+    session._refresh_catalog()
     return expand(sql, session.catalog) + "\n"
 
 
@@ -606,7 +607,8 @@ def _lower_sql(session: Session, model: str, query: str) -> str:
 def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table | Error | None]:
     lowering = _lower(session, model, query)
     # Expand over the model with the measures that the lowering added.
-    catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
+    session._refresh_catalog()
+    catalog = replace(session.catalog, models={**session.catalog.models, model.lower(): lowering.model})
     try:
         expanded = expand(lowering.sql, catalog)
         table = session.query(expanded, False)
@@ -729,6 +731,12 @@ class Session:
             self._connection.execute(f"set file_search_path = {search}")
         if sql:
             self._connection.execute(sql)
+        self._refresh_catalog()
+
+    def _refresh_catalog(self) -> duckdb.DuckDBPyConnection:
+        connection = self.connection
+        self.catalog.current_catalog = connection.execute("SELECT current_database()").fetchone()[0]
+        return connection
 
     def read_file(self, path: str) -> str:
         """Read a file, by the rules that the database applies.
@@ -764,11 +772,11 @@ class Session:
 
         If the SQL reads a model or a view, executes its expansion.
         """
+        con = self._refresh_catalog()
         if ordered is None:
             ordered = bool(ORDER_BY.search(sql))
         if references(sql, self.catalog):
             sql = expand(sql, self.catalog)
-        con = self.connection
         timed_out = threading.Event()
         finished = threading.Event()
         lock = threading.Lock()

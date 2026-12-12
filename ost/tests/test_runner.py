@@ -383,6 +383,50 @@ def test_execute_expand_database_error_fails():
     assert not run(result.output).passed
 
 
+def test_query_expands_model_dataset_qualified_by_current_catalog():
+    text = (
+        'connect("scott");\n'
+        'modelInline("scott_model", {_|\n'
+        "version: 0.3.0.dev0\n"
+        "name: scott_model\n"
+        "datasets:\n"
+        "  - name: emp\n"
+        "    source: scott.emp\n"
+        "|_});\n"
+        "query(SELECT empno FROM memory.scott_model.emp ORDER BY empno LIMIT 1);\n"
+        "+-------+\n"
+        "| empno |\n"
+        "+-------+\n"
+        "|  7369 |\n"
+        "+-------+\n"
+    )
+
+    result = run(text)
+
+    assert result.passed
+    assert result.output == text
+
+
+def test_expand_initializes_catalog_when_no_connection_was_opened():
+    text = (
+        'modelInline("m", {_|\n'
+        "version: 0.3.0.dev0\n"
+        "name: m\n"
+        "datasets:\n"
+        "  - name: d\n"
+        "    source: SELECT 42 AS answer\n"
+        "|_});\n"
+        "expand(SELECT answer FROM memory.m.d);\n"
+    )
+
+    result = run(text)
+
+    assert "FROM (" in result.output
+    assert "SELECT 42 AS answer" in result.output
+    expanded = result.output.split("> {_|", maxsplit=1)[1]
+    assert "FROM memory.m.d" not in expanded
+
+
 def test_model_file(tmp_path, monkeypatch):
     # modelFile finds a model beside the script, even if the current
     # directory is outside the root, as when CI runs the compliance
