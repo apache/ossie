@@ -34,15 +34,24 @@ import grade
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _expression(dialect, expression):
+    # OSSIE_SQL_2026 is the top-level `sql`; any other dialect is an entry.
+    if dialect == "OSSIE_SQL_2026":
+        return {"sql": expression}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
+
+
 def _metric(name, dialect, expression):
-    return {"name": name, "expression": {"dialects": [{"dialect": dialect, "expression": expression}]}}
+    return {"name": name, "expression": _expression(dialect, expression)}
+
+
+def _entry_metric(name, dialect, expression):
+    # A metric with one nonportable_dialects entry, whatever its dialect.
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}}
 
 
 def _field(dataset, name, dialect, expression):
-    return {
-        "name": dataset,
-        "fields": [{"name": name, "expression": {"dialects": [{"dialect": dialect, "expression": expression}]}}],
-    }
+    return {"name": dataset, "fields": [{"name": name, "expression": _expression(dialect, expression)}]}
 
 
 def _doc(metrics=None, datasets=None):
@@ -63,9 +72,10 @@ def _only(report):
     return report.findings[0]
 
 
-def test_portable_ansi():
+def test_an_ansi_entry_returned_unchanged_survives_vendor_only():
+    # ANSI_SQL is opaque like any other dialect (#870): it is not a portable form.
     doc = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(sales.amount)")])
-    assert _only(grade.grade(doc, doc)).outcome == grade.PORTABLE
+    assert _only(grade.grade(doc, doc)).outcome == grade.SURVIVED_VENDOR_ONLY
 
 
 def test_portable_ossiesql_sets_tag_preserved():
@@ -86,16 +96,22 @@ def test_portable_sql_form_is_read_as_ossiesql():
     assert finding.tag_preserved is True
 
 
-def test_sql_form_returned_as_an_ossiesql_dialect_entry_is_portable():
+def test_sql_form_returned_as_an_ossiesql_dialect_entry_is_relabeled():
+    # An OSSIE_SQL_2026 entry is opaque like any other entry, not the `sql` form.
     src = _doc(metrics=[_sql_metric("total", "SUM(sales.amount)")])
-    returned = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
-    assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
+    returned = _doc(metrics=[_entry_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
+    assert _only(grade.grade(src, returned)).outcome == grade.RELABELED
 
 
-def test_ossiesql_dialect_entry_returned_in_the_sql_form_is_portable():
-    src = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
+def test_ossiesql_dialect_entry_returned_in_the_sql_form_is_relabeled():
+    src = _doc(metrics=[_entry_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
     returned = _doc(metrics=[_sql_metric("total", "SUM(sales.amount)")])
-    assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
+    assert _only(grade.grade(src, returned)).outcome == grade.RELABELED
+
+
+def test_an_ossiesql_dialect_entry_returned_unchanged_is_vendor_only():
+    doc = _doc(metrics=[_entry_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
+    assert _only(grade.grade(doc, doc)).outcome == grade.SURVIVED_VENDOR_ONLY
 
 
 def test_ansi_input_returned_in_the_sql_form_is_relabeled():
@@ -104,18 +120,32 @@ def test_ansi_input_returned_in_the_sql_form_is_relabeled():
     assert _only(grade.grade(src, returned)).outcome == grade.RELABELED
 
 
-def test_sql_form_wins_over_an_ossiesql_dialect_entry():
+def test_an_ossiesql_dialect_entry_beside_sql_is_not_read_as_sql():
     expression = {
         "sql": "SUM(sales.amount)",
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(sales.amount)"}],
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(sales.amount)"}],
     }
     src = _doc(metrics=[{"name": "total", "expression": expression}])
     returned = _doc(metrics=[_sql_metric("total", "SUM(sales.amount)")])
     assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
-    # The `sql` text returned under ANSI_SQL is RELABELED only because `sql` is the
-    # authored form; were the shadowed MIN entry read, it would not match at all.
+    # The `sql` text returned under ANSI_SQL is RELABELED because `sql` is the
+    # authored form; the MIN entry beside it is opaque.
     relabeled = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(sales.amount)")])
     assert _only(grade.grade(src, relabeled)).outcome == grade.RELABELED
+
+
+def test_an_entry_named_like_the_ossiesql_entry_key_is_kept_apart():
+    # Dialect names are free-form: an entry named with the key an OSSIE_SQL_2026
+    # entry is read under must not collapse into it.
+    expression = {
+        "nonportable_dialects": [
+            {"dialect": "OSSIE_SQL_2026", "expression": "SUM(a)"},
+            {"dialect": grade.NONPORTABLE_OSSIE_SQL, "expression": "SUM(b)"},
+        ],
+    }
+    dialects = grade._dialect_map(expression)
+    assert list(dialects.values()) == ["SUM(a)", "SUM(b)"]
+    assert "OSSIE_SQL_2026" not in dialects
 
 
 def test_sql_form_is_the_authored_tag_next_to_an_ansi_entry():
@@ -127,7 +157,7 @@ def test_sql_form_is_the_authored_tag_next_to_an_ansi_entry():
                 "name": "total",
                 "expression": {
                     "sql": "SUM(a)",
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(a)"}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(a)"}],
                 },
             }
         ]
@@ -145,28 +175,29 @@ def _both_forms(sql, ansi):
                 "name": "total",
                 "expression": {
                     "sql": sql,
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": ansi}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ansi}],
                 },
             }
         ]
     )
 
 
-def test_an_unchanged_ansi_entry_next_to_sql_is_portable():
-    # A converter that reads and writes only `dialects` returns the ANSI_SQL entry.
+def test_sql_returned_only_as_an_ansi_entry_is_relabeled():
+    # A converter that reads and writes only `nonportable_dialects` returns the text as an
+    # ANSI_SQL entry. The text survived, but not as the portable form.
     returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(a)")])
     finding = _only(grade.grade(_both_forms("SUM(a)", "SUM(a)"), returned))
-    assert finding.outcome == grade.PORTABLE
-    assert finding.tag_preserved is False
+    assert finding.outcome == grade.RELABELED
+    assert "returned ANSI_SQL" in finding.detail
 
 
 def test_dropping_sql_for_a_differing_ansi_entry_is_not_portable():
-    # `sql` is authoritative. A converter that drops it and returns only an ANSI_SQL
-    # entry with different text no longer carries the authored OSSIE_SQL_2026 form.
+    # `sql` is the portable form. A converter that drops it and returns only an ANSI_SQL
+    # entry with different text no longer carries it: only an opaque entry came back.
     returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(b)")])
     finding = _only(grade.grade(_both_forms("SUM(a)", "SUM(b)"), returned))
-    assert finding.outcome == grade.REWRITTEN
-    assert "SUM(b)" in finding.detail
+    assert finding.outcome == grade.SURVIVED_VENDOR_ONLY
+    assert "ANSI_SQL" in finding.detail
 
 
 def _both_entries(ossiesql, ansi, ansi_first=False):
@@ -176,24 +207,24 @@ def _both_entries(ossiesql, ansi, ansi_first=False):
     ]
     if ansi_first:
         entries.reverse()
-    return _doc(metrics=[{"name": "total", "expression": {"dialects": entries}}])
+    return _doc(metrics=[{"name": "total", "expression": {"nonportable_dialects": entries}}])
 
 
-def test_an_unchanged_ansi_entry_next_to_an_ossiesql_entry_is_portable():
+def test_without_sql_an_entry_moved_to_another_tag_is_relabeled():
+    # Without `sql` there is no portable form; the first entry is the authored one, and the
+    # same text returned under another opaque tag is a relabel.
     returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(a)")])
     finding = _only(grade.grade(_both_entries("SUM(a)", "SUM(a)"), returned))
-    assert finding.outcome == grade.PORTABLE
-    assert finding.tag_preserved is False
+    assert finding.outcome == grade.RELABELED
 
 
-def test_dropping_an_ossiesql_entry_for_a_differing_ansi_entry_is_not_portable():
-    # Without `sql`, the OSSIE_SQL_2026 entry is the portable form, so the same rule
-    # applies, and it is graded against that text whichever entry is listed first.
+def test_without_sql_no_entry_is_portable_whichever_is_listed_first():
+    # Without `sql` both entries are opaque, so an unchanged ANSI_SQL entry survives in a
+    # vendor dialect only, whichever is listed first.
     returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(b)")])
     for ansi_first in (False, True):
         finding = _only(grade.grade(_both_entries("SUM(a)", "SUM(b)", ansi_first), returned))
-        assert finding.outcome == grade.REWRITTEN
-        assert finding.detail.startswith("review")
+        assert finding.outcome == grade.SURVIVED_VENDOR_ONLY
 
 
 def test_returning_both_forms_unchanged_preserves_the_tag():
@@ -203,30 +234,28 @@ def test_returning_both_forms_unchanged_preserves_the_tag():
     assert finding.tag_preserved is True
 
 
-def test_an_ossiesql_entry_shadowed_by_sql_is_not_an_authored_form():
-    # Next to `sql`, an OSSIE_SQL_2026 entry is shadowed: `sql` is authoritative and
-    # consumers MUST use it as the OSSIE_SQL_2026 form. Returning the shadowed text is a
-    # rewrite of the authored form, not a portable return.
+def test_an_ossiesql_entry_next_to_sql_is_not_an_authored_portable_form():
+    # Next to `sql`, an OSSIE_SQL_2026 entry is opaque like any other entry.
+    # Returning only that entry drops the `sql` form: the text survives only in a
+    # dialect Ossie does not define.
     src = _doc(
         metrics=[
             {
                 "name": "total",
                 "expression": {
                     "sql": "SUM(a)",
-                    "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(b)"}],
+                    "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(b)"}],
                 },
             }
         ]
     )
-    returned = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(b)")])
-    finding = _only(grade.grade(src, returned))
-    assert finding.outcome == grade.REWRITTEN
-    assert finding.detail.startswith("review")
+    returned = _doc(metrics=[_entry_metric("total", "OSSIE_SQL_2026", "SUM(b)")])
+    assert _only(grade.grade(src, returned)).outcome == grade.SURVIVED_VENDOR_ONLY
 
 
-def test_a_changed_sql_next_to_a_shadowed_unchanged_entry_is_rewritten():
+def test_a_changed_sql_next_to_an_unchanged_ossiesql_entry_is_rewritten():
     # The returned `sql` changed; the OSSIE_SQL_2026 entry that still holds the authored
-    # text is shadowed by it, so it does not make the return portable.
+    # text is opaque, so it does not make the return portable.
     src = _doc(metrics=[_sql_metric("total", "SUM(a)")])
     returned = _doc(
         metrics=[
@@ -234,7 +263,7 @@ def test_a_changed_sql_next_to_a_shadowed_unchanged_entry_is_rewritten():
                 "name": "total",
                 "expression": {
                     "sql": "SUM(x)",
-                    "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(a)"}],
+                    "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(a)"}],
                 },
             }
         ]
@@ -255,15 +284,15 @@ def test_a_rewritten_sql_is_reported_even_when_an_ansi_copy_comes_back():
     assert "SUM(x)" in finding.detail
 
 
-def test_an_unchanged_second_dialect_entry_is_portable():
-    # Without `sql` too: an expression with two portable entries is portable when the
-    # converter returns the second one unchanged (it used to grade by the first only).
+def test_an_unchanged_ossiesql_entry_next_to_an_ansi_entry_is_not_portable():
+    # Without `sql`, an OSSIE_SQL_2026 entry is not a portable form, so returning it
+    # unchanged while dropping the ANSI_SQL entry keeps the text only in that dialect.
     src = _doc(
         metrics=[
             {
                 "name": "total",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "ANSI_SQL", "expression": "SUM(a)"},
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(b)"},
                     ]
@@ -271,14 +300,14 @@ def test_an_unchanged_second_dialect_entry_is_portable():
             }
         ]
     )
-    returned = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(b)")])
-    assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
+    returned = _doc(metrics=[_entry_metric("total", "OSSIE_SQL_2026", "SUM(b)")])
+    assert _only(grade.grade(src, returned)).outcome == grade.SURVIVED_VENDOR_ONLY
 
 
-def test_neither_form_returned_unchanged_is_rewritten():
+def test_neither_form_returned_is_vendor_only():
     returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(c)")])
     finding = _only(grade.grade(_both_forms("SUM(a)", "SUM(b)"), returned))
-    assert finding.outcome == grade.REWRITTEN
+    assert finding.outcome == grade.SURVIVED_VENDOR_ONLY
 
 
 def test_relabeled_when_tag_changes_but_text_is_kept():
@@ -288,8 +317,8 @@ def test_relabeled_when_tag_changes_but_text_is_kept():
 
 
 def test_rewritten_cosmetic_requalify_is_marked_benign():
-    src = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(amount)")])
-    returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(sales.amount)")])
+    src = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(amount)")])
+    returned = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
     finding = _only(grade.grade(src, returned))
     assert finding.outcome == grade.REWRITTEN
     # When sqlglot is present the requalify is recognised as cosmetic.
@@ -298,8 +327,8 @@ def test_rewritten_cosmetic_requalify_is_marked_benign():
 
 
 def test_rewritten_structural_change_is_flagged_for_review():
-    src = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(sales.amount)")])
-    returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(SUM(sales.amount))")])
+    src = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
+    returned = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(SUM(sales.amount))")])
     finding = _only(grade.grade(src, returned))
     assert finding.outcome == grade.REWRITTEN
     if grade._equivalent_tree("SUM(sales.amount)", "SUM(SUM(sales.amount))") is False:
@@ -407,7 +436,7 @@ def test_a_valid_document_with_no_elements_drops_them():
 
 
 def test_a_returned_sql_that_differs_from_an_ansi_only_input_is_rewritten():
-    # The returned `sql` is the authoritative form, so it counts as changed whenever its
+    # The returned `sql` is the portable form, so it counts as changed whenever its
     # text differs from the authored one, even when the input had only an ANSI_SQL entry
     # and that entry comes back unchanged (review of #642).
     src = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(a)")])
@@ -417,7 +446,7 @@ def test_a_returned_sql_that_differs_from_an_ansi_only_input_is_rewritten():
                 "name": "total",
                 "expression": {
                     "sql": "SUM(x)",
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(a)"}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(a)"}],
                 },
             }
         ]
@@ -427,8 +456,8 @@ def test_a_returned_sql_that_differs_from_an_ansi_only_input_is_rewritten():
     assert "SUM(x)" in finding.detail
 
 
-def test_a_returned_sql_that_matches_an_ansi_only_input_is_portable():
-    # The same text added as `sql` next to the unchanged ANSI_SQL entry changes nothing.
+def test_an_ansi_only_input_returned_as_sql_is_relabeled():
+    # The same text promoted to `sql` is a different tag than authored.
     src = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(a)")])
     returned = _doc(
         metrics=[
@@ -436,12 +465,12 @@ def test_a_returned_sql_that_matches_an_ansi_only_input_is_portable():
                 "name": "total",
                 "expression": {
                     "sql": "SUM(a)",
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(a)"}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(a)"}],
                 },
             }
         ]
     )
-    assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
+    assert _only(grade.grade(src, returned)).outcome == grade.RELABELED
 
 
 def test_identity_not_preserved_is_repaired_not_dropped_plus_added():
@@ -455,8 +484,8 @@ def test_identity_not_preserved_is_repaired_not_dropped_plus_added():
 
 
 def test_whitespace_is_not_a_difference():
-    src = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(sales.amount)")])
-    returned = _doc(metrics=[_metric("total", "ANSI_SQL", "SUM(  sales.amount )")])
+    src = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(sales.amount)")])
+    returned = _doc(metrics=[_metric("total", "OSSIE_SQL_2026", "SUM(  sales.amount )")])
     assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
 
 
@@ -520,8 +549,8 @@ def _dataset_metric_document(metric_expression="SUM(amount)"):
         "datasets": [
             {
                 "name": "sales",
-                "fields": [{"name": "amount", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]}}],
-                "metrics": [_metric("total_amount", "ANSI_SQL", metric_expression)],
+                "fields": [{"name": "amount", "expression": {"sql": "amount"}}],
+                "metrics": [_metric("total_amount", "OSSIE_SQL_2026", metric_expression)],
             }
         ]
     }
@@ -559,14 +588,14 @@ def test_a_dataset_scoped_metric_moved_to_the_model_is_not_the_same_element():
 
 def _m4_document(metric_expression="SUM(sales.amount) / COUNT(DISTINCT customers.customer_id)"):
     def field(name):
-        return {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+        return {"name": name, "expression": {"sql": name}}
 
     return {
         "datasets": [
             {"name": "sales", "fields": [field("amount"), field("customer_id")]},
             {"name": "customers", "fields": [field("customer_id")]},
         ],
-        "metrics": [_metric("revenue_per_customer", "ANSI_SQL", metric_expression)],
+        "metrics": [_metric("revenue_per_customer", "OSSIE_SQL_2026", metric_expression)],
     }
 
 
@@ -606,7 +635,7 @@ def _m4_field_finding(field_name, returned_expression):
     returned = _m4_document()
     for field_def in returned["datasets"][0]["fields"]:
         if field_def["name"] == field_name:
-            field_def["expression"]["dialects"][0]["expression"] = returned_expression
+            field_def["expression"]["sql"] = returned_expression
     report = grade.grade(_m4_document(), returned)
     return next(f for f in report.findings if f.name == f"sales.{field_name}")
 
@@ -636,7 +665,8 @@ def test_a_renamed_metric_moved_to_another_dataset_is_not_repaired():
 
 
 # A converter that names a dataset after its source table: lightdash's real return for
-# M0.ansi.qualified (Interop matrix, apache/ossie-converters main, 2026-11-17). The
+# M0.ansi.qualified (Interop matrix, apache/ossie-converters main, 2026-11-17; the variant
+# was dropped in #870, the return is kept as recorded). The
 # authored dataset sales over samples.sales.orders comes back as orders, and its metric
 # as orders_total_amount = SUM(orders.amount).
 _LIGHTDASH_M0_INPUT = {
@@ -649,7 +679,7 @@ _LIGHTDASH_M0_INPUT = {
             "fields": [
                 {
                     "name": "amount",
-                    "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]},
+                    "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]},
                     "datatype": "Decimal",
                 }
             ],
@@ -658,7 +688,7 @@ _LIGHTDASH_M0_INPUT = {
     "metrics": [
         {
             "name": "total_amount",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(sales.amount)"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(sales.amount)"}]},
             "datatype": "Decimal",
         }
     ],
@@ -673,7 +703,7 @@ _LIGHTDASH_M0_RETURN = {
             "fields": [
                 {
                     "name": "amount",
-                    "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]},
+                    "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]},
                     "datatype": "Decimal",
                     "custom_extensions": [{"vendor_name": "LIGHTDASH", "data": '{"type": "number"}'}],
                 }
@@ -683,7 +713,7 @@ _LIGHTDASH_M0_RETURN = {
     "metrics": [
         {
             "name": "orders_total_amount",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]},
             "datatype": "Decimal",
             "custom_extensions": [{"vendor_name": "LIGHTDASH", "data": '{"model": "orders", "name": "total_amount"}'}],
         }
@@ -780,14 +810,16 @@ def test_ossie_sql_flipped_null_placement_needs_review():
 
 def test_ansi_sql_omitted_null_placement_is_not_proven_equal_to_an_explicit_one():
     # ANSI_SQL leaves the default to the engine, so neither explicit placement is proven equal.
+    # An ANSI_SQL entry is no longer graded as portable (#870), so the tree comparison is
+    # checked directly: it still has to tell the dialects apart.
     if grade._equivalent_tree("1", "1") is None:
         return
     for returned in [
         "LAG(amount) OVER (ORDER BY order_date NULLS FIRST)",
         "LAG(amount) OVER (ORDER BY order_date NULLS LAST)",
     ]:
-        finding = _window_field_finding("ANSI_SQL", "LAG(amount) OVER (ORDER BY order_date)", returned)
-        assert "review" in finding.detail, (returned, finding.detail)
+        equal = grade._equivalent_tree("LAG(amount) OVER (ORDER BY order_date)", returned, dialect="ANSI_SQL")
+        assert equal is not True, returned
 
 
 def test_an_agg_composition_returned_inlined_needs_review():
@@ -795,7 +827,7 @@ def test_an_agg_composition_returned_inlined_needs_review():
     # expression returned something the grader cannot prove equal, so it is review.
     authored = grade._load(os.path.join(HERE, "m5", "m5_agg_ref.ossie.yaml"))
     returned = grade._load(os.path.join(HERE, "m5", "m5_agg_ref.ossie.yaml"))
-    returned["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(sales.amount) / NULLIF(COUNT(sales.order_id), 0)"
+    returned["metrics"][0]["expression"]["sql"] = "SUM(sales.amount) / NULLIF(COUNT(sales.order_id), 0)"
     finding = {f.name: f for f in grade.grade(authored, returned).findings}["avg_order_value"]
     assert finding.outcome == grade.REWRITTEN
     assert finding.detail.startswith("review"), finding.detail
@@ -814,7 +846,7 @@ def _m5_agg_finding(returned_expression, mutate=None):
     for document in (authored, returned):
         if mutate:
             mutate(document)
-    returned["metrics"][0]["expression"]["dialects"][0]["expression"] = returned_expression
+    returned["metrics"][0]["expression"]["sql"] = returned_expression
     return {f.name: f for f in grade.grade(authored, returned).findings}["avg_order_value"]
 
 
@@ -849,10 +881,16 @@ def _add_returns_dataset(document):
             "name": "returns",
             "source": "samples.sales.returns",
             "fields": [
-                {"name": "order_count", "expression": {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "n"}]}},
+                {
+                    "name": "order_count",
+                    "expression": {"sql": "n"},
+                },
             ],
             "metrics": [
-                {"name": "total_amount", "expression": {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(n)"}]}},
+                {
+                    "name": "total_amount",
+                    "expression": {"sql": "SUM(n)"},
+                },
             ],
         }
     )
@@ -883,7 +921,7 @@ def test_an_agg_argument_is_resolved_against_metrics_not_fields():
 
 def _agg_of_a_field(dataset):
     def mutate(document):
-        document["metrics"][0]["expression"]["dialects"][0]["expression"] = f"AGG({dataset}.amount)"
+        document["metrics"][0]["expression"]["sql"] = f"AGG({dataset}.amount)"
 
     return mutate
 
@@ -925,9 +963,7 @@ def test_an_agg_argument_of_a_renamed_dataset_is_resolved():
     renamed = source.split(".")[-1]
     assert renamed != authored["datasets"][0]["name"]
     returned["datasets"][0]["name"] = renamed
-    returned["metrics"][0]["expression"]["dialects"][0]["expression"] = (
-        f"AGG({renamed}.total_amount) / NULLIF(AGG({renamed}.order_count), 0)"
-    )
+    returned["metrics"][0]["expression"]["sql"] = f"AGG({renamed}.total_amount) / NULLIF(AGG({renamed}.order_count), 0)"
     finding = {f.name: f for f in grade.grade(authored, returned).findings}["avg_order_value"]
     assert finding.outcome == grade.REWRITTEN
     assert finding.detail.startswith("cosmetic"), finding.detail

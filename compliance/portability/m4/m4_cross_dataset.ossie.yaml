@@ -28,15 +28,11 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: customer_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: customer_id
+          sql: customer_id
         datatype: Integer
   - name: customers
     source: samples.sales.customers
@@ -44,9 +40,7 @@ datasets:
     fields:
       - name: customer_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: customer_id
+          sql: customer_id
         datatype: Integer
 relationships:
   - name: sales_to_customer
@@ -57,7 +51,5 @@ relationships:
 metrics:
   - name: revenue_per_customer
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(sales.amount) / COUNT(DISTINCT customers.customer_id)
+      sql: SUM(sales.amount) / COUNT(DISTINCT customers.customer_id)
     datatype: Decimal

@@ -17,7 +17,7 @@
 
 """Lowers a Wide Table (Layer 3) query to a Relational (Layer 2) query.
 
-A Layer 3 query names dimensions, metrics and a filter, in the JSON
+A Layer 3 query names dimensions, metrics and filters, in the JSON
 binding of Section 3.7 of ``core-spec/wide_table_semantics.md``. The
 lowering checks it against the errors of Section 8, in the order of
 that table, and returns the Layer 2 query of Section 5: a branch for
@@ -40,7 +40,7 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 
-from ossie.models import OssieDataset, OssieDocument, OssieExpression, OssieMetric, OssieRelationship
+from ossie.models import OssieCardinality, OssieDataset, OssieExpression, OssieMetric, OssieSemanticModel
 from ossie_ost.expander import Sql, expression_text
 
 # An identifier: regular, or in double quotes, in which "" is a quote.
@@ -69,7 +69,7 @@ class Lowering:
     """
 
     sql: str
-    model: OssieDocument
+    model: OssieSemanticModel
 
 
 def normalize(identifier: str) -> str:
@@ -98,7 +98,8 @@ class Entry:
     """A dimension or a metric of the query.
 
     ``parts`` are the identifiers of its reference, as written; ``name``
-    is its output name (Section 3.3), and ``key`` its normalized form.
+    is its column name in the SQL result binding (Section 3.8.1), and
+    ``key`` its normalized form.
     """
 
     text: str
@@ -116,8 +117,21 @@ class Entry:
 class Query:
     dimensions: tuple[Entry, ...]
     metrics: tuple[Entry, ...]
-    filter: exp.Expression | None
-    filter_text: str | None
+    filters: tuple[exp.Expression, ...]
+    filter_texts: tuple[str, ...]
+
+    @property
+    def filter(self) -> exp.Expression | None:
+        """Return the filter, the one entry of ``filters``, if any (Section 3.4).
+
+        The lowering calls this only after it has rejected two or more
+        filters (row 2).
+        """
+        return self.filters[0] if self.filters else None
+
+    @property
+    def filter_text(self) -> str | None:
+        return self.filter_texts[0] if self.filter_texts else None
 
 
 def _invalid(detail: str) -> LoweringError:
@@ -125,7 +139,7 @@ def _invalid(detail: str) -> LoweringError:
 
 
 def parse_query(text: str) -> Query:
-    """Parse a query in the JSON binding of Section 3.7.
+    """Parse a query in the JSON query representation of Section 3.7.
 
     Raises E_INVALID_QUERY if it is malformed.
     """
@@ -144,23 +158,28 @@ def parse_query(text: str) -> Query:
     if not isinstance(query, dict):
         raise _invalid("a query must be an object")
     for key in query:
-        if key not in ("dimensions", "metrics", "filter"):
+        if key not in ("dimensions", "metrics", "filters"):
             raise _invalid(f"unsupported key {json.dumps(key)}")
     dimensions = _entries(query, "dimensions", "field")
     metrics = _entries(query, "metrics", "metric")
-    filter_ = filter_text = None
-    if "filter" in query:
-        filter_text = query["filter"]
-        if not isinstance(filter_text, str):
-            raise _invalid("filter must be a string")
-        try:
-            statements = [t for t in sqlglot.parse(filter_text, read=Sql) if t is not None]
-        except sqlglot.errors.SqlglotError:
-            statements = []
-        if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
-            raise _invalid(f"filter is not a boolean expression: {filter_text}")
-        filter_ = statements[0]
-    return Query(dimensions, metrics, filter_, filter_text)
+    filter_texts = query.get("filters", [])
+    if not isinstance(filter_texts, list):
+        raise _invalid("filters must be an array")
+    filters = tuple(_filter(text) for text in filter_texts)
+    return Query(dimensions, metrics, filters, tuple(filter_texts))
+
+
+def _filter(text) -> exp.Expression:
+    """Parse an entry of ``filters``; raises E_INVALID_QUERY if it is malformed."""
+    if not isinstance(text, str):
+        raise _invalid(f"a filter must be a string: {json.dumps(text)}")
+    try:
+        statements = [t for t in sqlglot.parse(text, read=Sql) if t is not None]
+    except sqlglot.errors.SqlglotError:
+        statements = []
+    if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
+        raise _invalid(f"filter is not a boolean expression: {text}")
+    return statements[0]
 
 
 def _is_condition(node: exp.Expression) -> bool:
@@ -169,7 +188,7 @@ def _is_condition(node: exp.Expression) -> bool:
         node = node.this
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that row 7 reports it.
+    # A window is a condition by its form, so that row 8 reports it.
     return isinstance(node, (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case, exp.Window)) or (
         isinstance(node, exp.Func)
     )
@@ -230,20 +249,42 @@ class Ref:
         return self.name if self.dataset is None else f"{self.dataset.name}.{self.name}"
 
 
+@dataclass(frozen=True)
+class Step:
+    """A relationship, crossed from ``source`` to ``target`` (Section 4).
+
+    ``source`` and ``target`` are normalized dataset names, and the
+    columns are the relationship's columns on each of them.
+    """
+
+    source: str
+    target: str
+    source_columns: tuple[str, ...]
+    target_columns: tuple[str, ...]
+
+
 class Model:
     """Name resolution and paths over a model."""
 
-    def __init__(self, document: OssieDocument) -> None:
+    def __init__(self, document: OssieSemanticModel) -> None:
         self.document = document
         self.datasets = {normalize_name(d.name): d for d in document.datasets}
         self.metrics = {normalize_name(m.name): m for m in document.metrics or []}
-        # The relationships that can be steps of a path (Section 4).
-        self.edges: dict[str, list[OssieRelationship]] = {}
+        # The steps of a path, by the dataset where they start (Section 4).
+        # A step crosses a relationship from `from` to `to` if its cardinality
+        # is ManyToOne, the default, or OneToOne, and from `to` to `from` if
+        # it is OneToMany or OneToOne.
+        self.edges: dict[str, list[Step]] = {}
         for r in document.relationships or []:
             source, target = normalize_name(r.from_dataset), normalize_name(r.to)
-            if source != target:
-                self.edges.setdefault(source, []).append(r)
-        self._paths: dict[str, dict[str, list[list[OssieRelationship]]]] = {}
+            if source == target:
+                continue
+            cardinality = r.cardinality or OssieCardinality.MANY_TO_ONE
+            if cardinality in (OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_ONE):
+                self.edges.setdefault(source, []).append(Step(source, target, tuple(r.from_columns), tuple(r.to_columns)))
+            if cardinality in (OssieCardinality.ONE_TO_MANY, OssieCardinality.ONE_TO_ONE):
+                self.edges.setdefault(target, []).append(Step(target, source, tuple(r.to_columns), tuple(r.from_columns)))
+        self._paths: dict[str, dict[str, list[list[Step]]]] = {}
 
     def resolve(self, parts: tuple[str, ...]) -> Ref | None:
         if len(parts) == 1:
@@ -267,21 +308,20 @@ class Model:
         parts = tuple(p.sql(dialect=Sql) for p in column.parts)
         return self.resolve(parts)
 
-    def paths(self, start: OssieDataset) -> dict[str, list[list[OssieRelationship]]]:
+    def paths(self, start: OssieDataset) -> dict[str, list[list[Step]]]:
         """Return each path from ``start``, by the normalized name of the dataset where it ends.
 
-        A path is a list of relationships, and repeats no dataset.
+        A path is a list of steps, and repeats no dataset.
         """
         key = normalize_name(start.name)
         if key not in self._paths:
-            found: dict[str, list[list[OssieRelationship]]] = {}
+            found: dict[str, list[list[Step]]] = {}
 
-            def walk(node: str, path: list[OssieRelationship], seen: set[str]) -> None:
+            def walk(node: str, path: list[Step], seen: set[str]) -> None:
                 found.setdefault(node, []).append(path)
-                for r in self.edges.get(node, []):
-                    target = normalize_name(r.to)
-                    if target not in seen:
-                        walk(target, [*path, r], seen | {target})
+                for s in self.edges.get(node, []):
+                    if s.target not in seen:
+                        walk(s.target, [*path, s], seen | {s.target})
 
             walk(key, [], {key})
             self._paths[key] = found
@@ -401,11 +441,14 @@ class _Lowerer:
 
     def lower(self) -> Lowering:
         q = self.query
+        if len(q.filters) > 1:
+            raise LoweringError(
+                "E_DEFERRED_MULTIPLE_FILTERS", f"the query has {len(q.filters)} filters; this version allows at most one"
+            )
         if not q.dimensions and not q.metrics:
             raise LoweringError("E_EMPTY_AGGREGATION_QUERY", "the query has neither dimensions nor metrics")
         dimensions, metrics, columns = self._resolve()
         filter_dataset = self._check_filter(columns)
-        self._check_names()
         model_metrics = [(e, r) for e, r in metrics if r.kind == "model_metric"]
         trees = {id(e): _parse_expression(expression_text(r.metric.expression)) for e, r in model_metrics}
         self._check_model_metrics(model_metrics, trees)
@@ -415,7 +458,7 @@ class _Lowerer:
         sql = self._sql(dimensions, query_metrics, homes, joins, taken)
         return Lowering(self._header(query_metrics) + sql, self._model_with_components(query_metrics))
 
-    # Rows 3 to 5.
+    # Rows 4 to 6.
 
     def _resolve(self):
         q = self.query
@@ -449,7 +492,7 @@ class _Lowerer:
                 raise LoweringError("E_FIELD_IN_METRICS", f"metric {e.text} is a field")
         return dimensions, metrics, columns
 
-    # Rows 6 to 8.
+    # Rows 7 to 9.
 
     def _check_filter(self, columns) -> OssieDataset | None:
         f = self.query.filter
@@ -473,15 +516,6 @@ class _Lowerer:
             names = ", ".join(d.name for d in datasets.values())
             raise LoweringError("E_CROSS_DATASET_FILTER", f"filter reads datasets {names}: {text}")
         return next(iter(datasets.values()), None)
-
-    # Row 9.
-
-    def _check_names(self) -> None:
-        seen: dict[str, Entry] = {}
-        for e in (*self.query.dimensions, *self.query.metrics):
-            if e.key in seen:
-                raise LoweringError("E_NAME_COLLISION", f"{seen[e.key].text} and {e.text} have output name {e.name}")
-            seen[e.key] = e
 
     # Rows 10 to 12.
 
@@ -608,7 +642,9 @@ class _Lowerer:
                 args = [a for a in [node.this, *node.expressions] if not isinstance(a, exp.Null)]
                 if not args:
                     return exp.null()
-                if len(args) == 1:
+                # Keep the call around compound expressions: in 2 * COALESCE(NULL, 0 + 1)
+                # substituting the addition directly would produce 2 * 0 + 1.
+                if len(args) == 1 and isinstance(args[0], exp.Literal):
                     return args[0]
             return node
 
@@ -672,18 +708,18 @@ class _Lowerer:
         joins = {key: self._join_tree(h, targets) for key, h in homes.items()}
         return list(homes.values()), joins
 
-    def _join_tree(self, home: OssieDataset, targets) -> list[OssieRelationship]:
+    def _join_tree(self, home: OssieDataset, targets) -> list[Step]:
         """Return the steps of a branch's join tree (Section 5.4), in the order to join them.
 
         Raises E_AMBIGUOUS_PATH if two or more paths lead from the home
         dataset to a dataset that the branch joins.
         """
         paths = self.model.paths(home)
-        steps: list[OssieRelationship] = []
+        steps: list[Step] = []
         joined = {normalize_name(home.name)}
         for target in targets:
             for step in paths[normalize_name(target.name)][0]:
-                key = normalize_name(step.to)
+                key = step.target
                 if len(paths[key]) > 1:
                     raise LoweringError(
                         "E_AMBIGUOUS_PATH",
@@ -702,7 +738,7 @@ class _Lowerer:
     def _branch(
         self,
         home: OssieDataset,
-        steps: list[OssieRelationship],
+        steps: list[Step],
         dimensions,
         names: list[exp.Identifier],
         items: list[exp.Expression],
@@ -712,9 +748,9 @@ class _Lowerer:
         dims = [self._output(d.sql(), name) for (_, d), name in zip(dimensions, names, strict=True)]
         select = exp.select(*dims, *items).from_(self._relation(home))
         for step in steps:
-            source, target = m.datasets[normalize_name(step.from_dataset)], m.datasets[normalize_name(step.to)]
+            source, target = m.datasets[step.source], m.datasets[step.target]
             condition = None
-            for a, b in zip(step.from_columns, step.to_columns, strict=True):
+            for a, b in zip(step.source_columns, step.target_columns, strict=True):
                 eq = exp.EQ(
                     this=exp.column(exp.to_identifier(a), exp.to_identifier(source.name)),
                     expression=exp.column(exp.to_identifier(b), exp.to_identifier(target.name)),
@@ -836,7 +872,7 @@ class _Lowerer:
     def _pretty(select: exp.Expression) -> str:
         return select.sql(dialect=Sql, pretty=True)
 
-    def _model_with_components(self, metrics: list[Metric]) -> OssieDocument:
+    def _model_with_components(self, metrics: list[Metric]) -> OssieSemanticModel:
         added: dict[str, list[OssieMetric]] = {}
         for x in metrics:
             for c in x.components:
@@ -853,8 +889,8 @@ class _Lowerer:
         return self.model.document.model_copy(update={"datasets": datasets})
 
 
-def lower(model: OssieDocument, query: str) -> Lowering:
-    """Lower a Layer 3 query over ``model``, in the JSON binding of Section 3.7.
+def lower(model: OssieSemanticModel, query: str) -> Lowering:
+    """Lower a Layer 3 query over ``model``, in the JSON query representation of Section 3.7.
 
     Raises :class:`LoweringError` for an error of Section 8, and
     ValueError if the model is invalid or the query needs a feature

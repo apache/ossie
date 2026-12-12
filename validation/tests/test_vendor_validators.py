@@ -122,6 +122,16 @@ def core_schema() -> dict:
     return json.loads(schema_path.read_text())
 
 
+def test_json_vendor_receives_a_number_and_a_quoted_string(tmp_path, core_schema):
+    model = _model()
+    model["nonportable_extensions"] = [_ext("DEMO", {"threshold": 1e-7, "label": "1e-7"})]
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(model))
+    received = []
+    assert _VALIDATE.validate_file(path, core_schema, {"DEMO": lambda data, site: received.append(data)})
+    assert received == [{"threshold": 1e-7, "label": "1e-7"}]
+
+
 def _register(monkeypatch: pytest.MonkeyPatch, **validators: object) -> None:
     """Make one entry point per vendor visible under the vendor validator group."""
     points = []
@@ -332,19 +342,25 @@ def test_a_mapping_document_is_the_object_of_its_entries(mapping_schema: dict, m
     assert nodes == [expected]
 
 
-def test_an_ontology_document_has_no_entries_to_hand_over() -> None:
-    ontology = {"name": "sales", "ontology": [], "nonportable_extensions": [_ext("ACME", {})]}
-
-    assert list(_VALIDATE.iter_nonportable_extensions(ontology)) == []
-
-
-def _ontology_with_embedded_model(model: dict) -> dict:
+def _ontology_with_embedded_models(*models: dict) -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "sales_ont",
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
-        "ontology_mappings": [{"semantic_model": model, "concept_mappings": []}],
+        "concepts": [{"name": "Order", "type": "EntityType"}],
+        "ontology_mappings": [{"semantic_model": model, "concept_mappings": []} for model in models],
     }
+
+
+def test_entries_on_the_ontology_root_are_ignored() -> None:
+    model = _model()
+    ontology = _ontology_with_embedded_models(model)
+    ontology["nonportable_extensions"] = [_ext("ACME", {"at": "ontology"})]
+
+    assert list(_VALIDATE.iter_nonportable_extensions(ontology)) == list(_VALIDATE.iter_nonportable_extensions(model))
+
+    del ontology["ontology_mappings"]
+
+    assert list(_VALIDATE.iter_nonportable_extensions(ontology)) == []
 
 
 def test_embedded_model_entries_are_handed_over(ontology_schema: dict) -> None:
@@ -354,7 +370,7 @@ def test_embedded_model_entries_are_handed_over(ontology_schema: dict) -> None:
         calls.append(site)
         return [f"saw {payload['at']}"]
 
-    errors = _VALIDATE.validate_document(_ontology_with_embedded_model(_model()), ontology_schema, vendors={"ACME": check})
+    errors = _VALIDATE.validate_document(_ontology_with_embedded_models(_model()), ontology_schema, vendors={"ACME": check})
 
     assert calls == [site for site, _, _ in _EXPECTED]
     assert errors == [
@@ -362,26 +378,108 @@ def test_embedded_model_entries_are_handed_over(ontology_schema: dict) -> None:
     ]
 
 
-def test_embedded_model_vendor_errors_name_their_mapping_index() -> None:
+def test_embedded_model_vendor_errors_name_their_mapping_index(ontology_schema: dict) -> None:
+    document = _ontology_with_embedded_models(_model(), {**_model(), "name": "returns"})
+
+    errors = _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": lambda p, s: [f"saw {p['at']}"]})
+
+    labels = [(label, tag) for _, label, tag in _EXPECTED]
+    renamed = [(label.replace("'sales'", "'returns'"), tag) for label, tag in labels]
+    assert errors == [
+        f"[Vendor ACME] ontology_mappings -> {index} -> semantic_model: {label}: saw {tag}"
+        for index, expected in enumerate((labels, renamed))
+        for label, tag in expected
+    ]
+
+
+def test_the_site_of_an_embedded_model_carries_that_model(ontology_schema: dict) -> None:
+    nodes: list[dict] = []
+
+    def check(payload: dict, site: object) -> None:
+        if site.kind == "model":
+            nodes.append(site.node)
+
+    document = _ontology_with_embedded_models(_model(), {**_model(), "name": "returns"})
+
+    assert _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": check}) == []
+
+    assert nodes == [_VALIDATE.without_extensions(_model()), _VALIDATE.without_extensions({**_model(), "name": "returns"})]
+
+
+def test_a_vendor_warning_on_an_embedded_model_stays_a_warning(ontology_schema: dict) -> None:
+    def check(payload: dict, site: object) -> dict:
+        return {"message": "stale", "severity": "warning"}
+
+    document = _ontology_with_embedded_models(_model())
+
+    errors = _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": check})
+
+    assert errors == [
+        f"[Vendor ACME] Warning: ontology_mappings -> 0 -> semantic_model: {label}: stale" for _, label, _ in _EXPECTED
+    ]
+    assert all(isinstance(error, _VALIDATE.ValidationWarning) for error in errors)
+
+
+def test_a_validator_that_raises_or_exits_on_an_embedded_model_is_reported(
+    ontology_schema: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def check(payload: dict, site: object) -> list[str]:
+        if site.kind == "model":
+            raise KeyError("_v")
+        if site.kind == "dataset":
+            sys.exit(0)
+        return []
+
+    errors = _VALIDATE.validate_document(_ontology_with_embedded_models(_model()), ontology_schema, vendors={"ACME": check})
+
+    assert errors == [
+        "[Vendor ACME] ontology_mappings -> 0 -> semantic_model: Model 'sales': validator raised KeyError: '_v'",
+        "[Vendor ACME] ontology_mappings -> 0 -> semantic_model: Dataset 'orders' in model 'sales': "
+        "validator raised SystemExit: 0",
+    ]
+    assert "KeyError: '_v'" in capsys.readouterr().err
+
+
+def test_an_error_in_one_embedded_model_withholds_every_embedded_model(ontology_schema: dict) -> None:
+    calls: list[object] = []
+    broken = _model()
+    broken["datasets"][1]["name"] = "orders"
+    document = _ontology_with_embedded_models(_model(), broken)
+
+    errors = _VALIDATE.validate_document(document, ontology_schema, vendors={"ACME": lambda p, s: calls.append(s)})
+
+    assert any(e.startswith("[Unique] ontology_mappings -> 1 -> semantic_model: ") for e in errors)
+    assert not [e for e in errors if e.startswith("[Vendor")]
+    assert calls == []
+
+
+@pytest.mark.parametrize(("severity", "marker"), [("error", ""), ("warning", "Warning: ")])
+def test_the_mapping_path_follows_a_vendor_token_with_a_bracket(severity: str, marker: str) -> None:
     model = _model()
-    document = _ontology_with_embedded_model({"version": "0.3.0.dev0", "name": "empty", "datasets": []})
-    document["ontology_mappings"].append({"semantic_model": model, "concept_mappings": []})
+    model["nonportable_extensions"] = [_ext("A] B", {})]
 
-    errors = _VALIDATE.validate_vendor_extensions(document, {"ACME": lambda p, s: ["always"]})
+    errors = _VALIDATE.validate_vendor_extensions(
+        _ontology_with_embedded_models(model), {"A] B": lambda p, s: {"message": "no", "severity": severity}}
+    )
 
-    assert all("ontology_mappings -> 1 -> semantic_model" in error for error in errors)
-    assert any("Model 'sales'" in error for error in errors)
-    assert not any("ontology_mappings -> 0 -> semantic_model" in error for error in errors)
+    assert errors == [f"[Vendor A] B] {marker}ontology_mappings -> 0 -> semantic_model: Model 'sales': no"]
 
 
 def test_iter_nonportable_extensions_walks_an_embedded_model() -> None:
     model = _model()
-    embedded = [
-        (site, owner, entry) for site, owner, entry in _VALIDATE.iter_nonportable_extensions(_ontology_with_embedded_model(model))
-    ]
+    embedded = list(_VALIDATE.iter_nonportable_extensions(_ontology_with_embedded_models(model)))
     standalone = list(_VALIDATE.iter_nonportable_extensions(model))
 
-    assert [(site, entry) for site, _, entry in embedded] == [(site, entry) for site, _, entry in standalone]
+    assert embedded == standalone
+    assert all(one[1] is other[1] for one, other in zip(embedded, standalone, strict=True))
+
+
+@pytest.mark.parametrize("mappings", [None, "not-a-list", [None, "not-a-dict", {}, {"semantic_model": "not-a-dict"}]])
+def test_malformed_ontology_mappings_have_no_embedded_models(mappings: object) -> None:
+    document = {"concepts": [], "ontology_mappings": mappings}
+
+    assert list(_VALIDATE.embedded_semantic_models(document)) == []
+    assert _VALIDATE.validate_vendor_extensions(document, {"ACME": lambda p, s: ["always"]}) == []
 
 
 def _mapping() -> dict:

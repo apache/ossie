@@ -1,0 +1,57 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query E1
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test, and the expected output is its
+# error. README.md gives the rules for cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/e01_semantic_model_not_a_relation.ost
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# E1. A semantic model is not a relation.
+# Only the datasets of a semantic model are Layer 2 relations. A query that
+# names the semantic model scott_model in FROM is rejected; the model has no
+# dataset named scott_model. SQL-like interfaces that expose semantic model
+# metrics through AGG() are outside the scope of OSSIE_SQL_2026. Ossie
+# defines AGG() evaluation only on relations.
+# Spec: 3.4
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT AGG(sum_sal) AS sum_sal
+  FROM scott_model);
+> error: cannot evaluate AGG(sum_sal)
+
+# End e01_semantic_model_not_a_relation.ost

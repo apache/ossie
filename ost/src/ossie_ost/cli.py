@@ -96,6 +96,7 @@ def run_main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     directory = Path(args.dir)
     output_dir = Path(args.output_dir)
+    verbose_file = sys.stderr if "-" in args.files else sys.stdout
     status = 0
     failed = False
     # The number of scripts that passed, failed, and were malformed.
@@ -115,7 +116,7 @@ def run_main(argv: list[str]) -> int:
     for name in args.files:
         if name == "-":
             script_status = run_stdin(args)
-            _verbose(args, "-", script_status, sys.stderr)
+            _verbose(args, "-", script_status, verbose_file)
             counts[script_status] += 1
             status = max(status, script_status)
             continue
@@ -135,13 +136,12 @@ def run_main(argv: list[str]) -> int:
         for script in scripts:
             out = output_path(script, directory, output_dir, outside_dir)
             script_status = run_file(script, out, args, failed)
-            _verbose(args, script, script_status)
+            _verbose(args, script, script_status, verbose_file)
             failed = failed or script_status == 1
             counts[script_status] += 1
             status = max(status, script_status)
     if args.verbose:
-        file = sys.stderr if args.files == ["-"] else sys.stdout
-        print(f"ost: {_summary(*counts)}", file=file)
+        print(f"ost: {_summary(*counts)}", file=verbose_file)
     return status
 
 

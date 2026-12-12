@@ -32,6 +32,7 @@ from ossie_ost.runner import (
     quote,
     raw_string,
     render_table,
+    round_double,
 )
 
 SCRIPTS = sorted((Path(__file__).parent / "scripts").glob("*.ost"))
@@ -200,6 +201,16 @@ def test_format_real():
     assert format_real(-largest) == "-3.4028235e+38"
 
 
+def test_round_double_uses_positional_notation():
+    assert round_double(0.0, 6) == "0.000000"
+    assert round_double(0.0, 7) == "0.0000000"
+    assert round_double(-1e-12, 7) == "0.0000000"
+    assert round_double(-0.0, 7) == "0.0000000"
+    assert round_double(1e-7, 7) == "0.0000001"
+    assert round_double(-1e-7, 7) == "-0.0000001"
+    assert round_double(0.25, 7) == "0.2500000"
+
+
 def test_timeout():
     # A timeout fails the script, even if the expected output is the
     # error.
@@ -360,7 +371,7 @@ def test_execute_expand_database_error_fails():
         "    metrics:\n"
         "      - name: sum_sal\n"
         "        expression:\n"
-        "          {dialects: [{dialect: OSSIE_SQL_2026, expression: SUM(sal)}]}\n"
+        "          {sql: SUM(sal)}\n"
         "|_});\n"
         "executeExpand(select agg(sum_sal) from m.staff where nope = 1);\n"
     )
