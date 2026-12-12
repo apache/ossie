@@ -39,6 +39,7 @@ keywords = [
 dependencies = [
     "pydantic>=2.0",
     "PyYAML>=6.0",
+    "simplejson>=3.19.3",
 ]
 
 [project.urls]
