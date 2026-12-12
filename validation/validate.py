@@ -3315,6 +3315,8 @@ def validate_ontology(data: dict) -> list[str]:
     types, and every value type reaches a built-in value type. A value type that
     does not is reported at the top of its hierarchy rather than again for every
     value type below it. A built-in concept keeps its type when it is declared.
+    Each relationship named by identify_by must be binary (ontology.md,
+    Identifying relationships).
     A multiplicity must fit its relationship's arity (ontology.md,
     Multiplicities): ManyToOne needs at least one entry in roles, and OneToOne
     exactly one.
@@ -3344,7 +3346,7 @@ def validate_ontology(data: dict) -> list[str]:
     # None marks a concept declared with more than one type
     kind_map: dict[str, str | None] = dict(BUILT_IN_CONCEPT_KINDS)
     supertypes = {}
-    relationships = {}
+    relationships = OntologyRelationships(components)
     for component in components:
         concept = component.get("name", "<unnamed>")
         concept_kind = component.get("type")
@@ -3362,20 +3364,6 @@ def validate_ontology(data: dict) -> list[str]:
         # once rather than again as every reference to the first declaration
         # failing. Reference checks below read each component directly.
         supertypes.setdefault(concept, []).extend(s for s in as_list(component.get("extends")) if isinstance(s, str))
-        relationships.setdefault(concept, set()).update(rel_names)
-
-    def inherited_relationships(concept: str) -> set[str]:
-        # A concept can identify itself by a relationship declared on a supertype,
-        # which is how the reference parser resolves identify_by as well.
-        names, pending, seen = set(), [concept], set()
-        while pending:
-            current = pending.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            names |= relationships.get(current, set())
-            pending.extend(supertypes.get(current, []))
-        return names
 
     subtypes: dict[str, list[str]] = {}
     for concept_name, parents in supertypes.items():
@@ -3433,8 +3421,18 @@ def validate_ontology(data: dict) -> list[str]:
             errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
         for identifier in as_list(component.get("identify_by")):
-            if isinstance(identifier, str) and identifier not in inherited_relationships(concept):
+            if not isinstance(identifier, str):
+                continue
+            relationship = relationships.find(concept, identifier)
+            if relationship is None:
                 errors.append(f"[Reference] Concept '{concept}' identify_by references unknown relationship '{identifier}'")
+                continue
+            roles = relationship.get("roles", [])
+            if isinstance(roles, list) and len(roles) != 1:
+                errors.append(
+                    f"[Arity] Concept '{concept}' identify_by references relationship '{identifier}' "
+                    f"with arity {1 + len(roles)}; identifying relationships must be binary"
+                )
 
         prefix = undeclared_qname_prefix(component.get("iri"), prefixes)
         if prefix:
@@ -3729,10 +3727,17 @@ class OntologyRelationships:
         self._value_types = set(BUILT_IN_VALUE_TYPES)
         self._identifiers: dict[str, list[str]] = {}
         for component in components:
-            concept = component["name"]
-            self._declared.setdefault(concept, {}).update((r["name"], r) for r in component.get("relationships", []))
-            self._supertypes.setdefault(concept, []).extend(component.get("extends", []))
-            if component["type"] == "ValueType":
+            # validate_ontology also accepts fragments with schema errors.
+            concept = component.get("name")
+            if not isinstance(concept, str):
+                continue
+            self._declared.setdefault(concept, {}).update(
+                (r["name"], r)
+                for r in as_list(component.get("relationships"))
+                if isinstance(r, dict) and isinstance(r.get("name"), str)
+            )
+            self._supertypes.setdefault(concept, []).extend(s for s in as_list(component.get("extends")) if isinstance(s, str))
+            if component.get("type") == "ValueType":
                 self._value_types.add(concept)
             else:
                 self._identifiers[concept] = component.get("identify_by", [])
@@ -3743,11 +3748,12 @@ class OntologyRelationships:
         Supertypes are walked depth first in the order extends lists them, as the
         converters' OntologyReasoner.ref_scheme and lookup_concept_relationship do.
         """
-        found, pending = [], [concept]
+        found, pending, seen = [], [concept], set()
         while pending:
             current = pending.pop()
-            if current in found:
+            if current in seen:
                 continue
+            seen.add(current)
             found.append(current)
             pending.extend(reversed(self._supertypes.get(current, [])))
         return found
