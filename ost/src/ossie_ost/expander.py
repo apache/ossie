@@ -753,15 +753,15 @@ def _expand_join(
     for arg in ("from_", "joins", "where"):
         joined.set(arg, select.args.get(arg))
         select.set(arg, None)
-    with_ = select.args.get("with_")
-    ctes_ = list(with_.expressions) if with_ else []
-    ctes_.append(exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier(joined_name))))
+    # Keep the original WITH clause, including RECURSIVE, when adding the join CTEs.
+    with_ = select.args.get("with_") or exp.With()
+    with_.append("expressions", exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier(joined_name))))
     if keys:
         spine_name = find_new_name(ctes, "spine")
         spine = exp.select(*[exp.column(n) for n in names]).distinct().from_(joined_name)
-        ctes_.append(exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier(spine_name))))
+        with_.append("expressions", exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier(spine_name))))
         select.set("from_", exp.From(this=exp.alias_(exp.to_table(spine_name), "g", table=True)))
-    select.set("with_", exp.With(expressions=ctes_))
+    select.set("with_", with_)
     select.set("group", None)
     having = select.args.get("having")
     select.set("having", None)
