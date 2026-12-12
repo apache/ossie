@@ -262,6 +262,36 @@ def test_measure_join_keeps_nonrecursive_cte(catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == [(10875,)]
 
 
+MEASURE_JOIN = "SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n + 10 FROM ids WHERE n < 30) "
+            "SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN ids ON e.deptno = ids.n UNION ALL SELECT 0",
+            [(0,), (29025,)],
+        ),
+        ("SELECT 0 UNION ALL " + MEASURE_JOIN, [(0,), (29025,)]),
+        ("SELECT 0 UNION ALL SELECT 1 UNION ALL " + MEASURE_JOIN, [(0,), (1,), (29025,)]),
+        (MEASURE_JOIN + " UNION ALL " + MEASURE_JOIN, [(29025,), (29025,)]),
+        ("SELECT 29025 EXCEPT " + MEASURE_JOIN, []),
+        ("SELECT * FROM (SELECT 0 AS s UNION ALL " + MEASURE_JOIN + ") t", [(0,), (29025,)]),
+    ],
+)
+def test_measure_join_in_set_operation(query, expected, catalog, connection):
+    assert sorted(connection.execute(expand(query, catalog)).fetchall()) == expected
+
+
+def test_measure_join_ctes_stay_in_their_set_operation_branch(catalog, connection):
+    # The first branch's "joined" CTE must not hide this table from the second branch.
+    connection.execute("CREATE TABLE joined AS SELECT 1 AS n")
+    query = MEASURE_JOIN + " UNION ALL SELECT n FROM joined"
+
+    assert sorted(connection.execute(expand(query, catalog)).fetchall()) == [(1,), (29025,)]
+
+
 @pytest.mark.parametrize(
     ("query", "reference"),
     [

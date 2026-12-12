@@ -788,6 +788,13 @@ def _expand_join(
     select.set("having", None)
     if having is not None:
         select.set("where", exp.Where(this=having.this))
+    # A branch of UNION, INTERSECT or EXCEPT cannot start with WITH, and
+    # a WITH before the first branch would be in scope in the others.
+    # Parentheses keep the join CTEs in this branch.
+    if isinstance(select.parent, exp.SetOperation):
+        branch = exp.Subquery()
+        select.replace(branch)
+        branch.set("this", select)
 
 
 def _measures(
