@@ -1,0 +1,91 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: "0.3.0.dev0"
+name: procurement
+description: Purchase order lines and the suppliers responsible for them.
+
+concepts:
+  - name: SupplierCode
+    type: ValueType
+    extends: [String]
+    description: Business code shared by a supplier record and its order lines.
+
+  - name: ItemQuantity
+    type: ValueType
+    extends: [Decimal]
+    description: Quantity in the item's base unit.
+    requires: ["ItemQuantity >= 0"]
+
+  - name: Supplier
+    type: EntityType
+    identify_by: [id]
+    relationships:
+      - name: id
+        roles: [{concept: String}]
+        multiplicity: OneToOne
+        verbalizes: ["{Supplier} has identifier {String}"]
+      - name: code
+        roles: [{concept: SupplierCode}]
+        multiplicity: OneToOne
+        verbalizes: ["{Supplier} has business code {SupplierCode}"]
+      - name: name
+        roles: [{concept: String}]
+        multiplicity: ManyToOne
+        verbalizes: ["{Supplier} has display name {String}"]
+
+  - name: PurchaseOrderLine
+    type: EntityType
+    identify_by: [id]
+    relationships:
+      - name: id
+        roles: [{concept: String}]
+        multiplicity: OneToOne
+        verbalizes: ["{PurchaseOrderLine} has identifier {String}"]
+      - name: supplier_code
+        roles: [{concept: SupplierCode}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} carries supplier code {SupplierCode}"]
+      - name: supplier
+        roles: [{concept: Supplier}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} is supplied by {Supplier}"]
+        derived_by: ["PurchaseOrderLine.supplier_code == Supplier.code"]
+      - name: status
+        roles: [{concept: String}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} has status {String}"]
+      - name: planned_receipt_date
+        roles: [{concept: Date}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} is scheduled for receipt on {Date}"]
+      - name: item_code
+        roles: [{concept: String}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} orders item {String}"]
+      - name: ordered_quantity
+        roles: [{concept: ItemQuantity}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} was ordered for {ItemQuantity}"]
+      - name: accepted_quantity
+        roles: [{concept: ItemQuantity}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} has received and accepted quantity {ItemQuantity}"]
+      - name: needs_review
+        roles: [{concept: Boolean}]
+        multiplicity: ManyToOne
+        verbalizes: ["{PurchaseOrderLine} has over-receipt review flag {Boolean}"]

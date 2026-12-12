@@ -27,6 +27,7 @@ on:
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
       - 'python/**'
+      - 'examples/**'
       - '.github/workflows/ost-ci.yml'
   pull_request:
     branches: [ "main" ]
@@ -35,6 +36,7 @@ on:
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
       - 'python/**'
+      - 'examples/**'
       - '.github/workflows/ost-ci.yml'
 
 permissions:
@@ -80,3 +82,7 @@ jobs:
       - name: Run compliance scripts
         run: |
           uv run --project ost ost -d compliance compliance/query compliance/wide_table
+
+      - name: Run executable examples
+        run: |
+          uv run --project ost --locked ost -v -d examples examples
