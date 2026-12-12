@@ -440,6 +440,26 @@ def test_derived_query_warning_is_not_hidden_by_a_quoted_cte_of_other_case(offli
     assert [w for w in _warnings(diagnostics) if "'order_facts'" in w and "'orders'" in w and "not retargeted" in w]
 
 
+def test_derived_query_warning_is_not_hidden_by_a_quoted_cte_with_mixed_quoting(offline, tmp_path):
+    # Whether an unquoted reference binds a quoted CTE name depends on the
+    # engine's folding convention (lower in PostgreSQL, upper in Snowflake),
+    # so the pair stays a reviewable warning rather than a silent suppression.
+    model = _semantic_model()
+    model["datasets"][0]["source"] = "fct_orders"
+    model["datasets"].append(
+        {
+            "name": "order_facts",
+            "source": 'WITH "FCT_ORDERS" AS (SELECT 1 AS order_id) SELECT order_id FROM fct_orders',
+            "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+        }
+    )
+
+    diagnostics = _cross_check(tmp_path, _deployment(), model)
+
+    assert _errors(diagnostics) == []
+    assert [w for w in _warnings(diagnostics) if "'order_facts'" in w and "'orders'" in w and "not retargeted" in w]
+
+
 def test_derived_query_warning_skips_a_sibling_cte_reference(offline, tmp_path):
     model = _semantic_model()
     model["datasets"][0]["source"] = "fct_orders"

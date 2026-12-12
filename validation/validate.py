@@ -4111,17 +4111,19 @@ def _ctes_in_scope(table) -> set[tuple[str, bool]]:
 def _cte_binds(ident, aliases: set[tuple[str, bool]]) -> bool:
     """Say whether a one-part reference is bound by one of the visible CTEs.
 
-    An unquoted identifier folds to the engine's convention, so unquoted
-    names compare folded to upper case, as the rest of the deployment check
-    compares identifiers. A quoted identifier is exact, so a quoted reference
-    and a quoted CTE name must match as written: folding them would bind a
-    read of the original relation to a CTE the engine keeps distinct.
+    The query names no dialect, so a reference counts as bound only when it
+    binds in every engine: two unquoted names compare folded to upper case,
+    since each engine folds both the same way, and two quoted names compare
+    as written. A quoted name next to an unquoted one binds under one
+    engine's folding convention and not another's (lower in PostgreSQL,
+    upper in Snowflake), so the pair is read as the original relation and
+    becomes the caller's reviewable warning rather than a suppression that
+    is wrong somewhere.
     """
-    fold = ident.name.upper()
     for name, quoted in aliases:
-        if name.upper() != fold:
+        if quoted != bool(ident.quoted):
             continue
-        if not quoted or not ident.quoted or name == ident.name:
+        if name == ident.name or (not quoted and name.upper() == ident.name.upper()):
             return True
     return False
 
