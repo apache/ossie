@@ -575,6 +575,16 @@ def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Exp
             yield node, ref
 
 
+def _grouping_keys(group: exp.Group | exp.Tuple) -> Iterator[exp.Expression]:
+    """Yield the keys in a grouping list. An empty list contributes no keys."""
+    for key in group.expressions:
+        value = key.unnest()
+        if isinstance(value, exp.Tuple):
+            yield from _grouping_keys(value)
+        else:
+            yield key
+
+
 def _expand_join(
     select: exp.Select,
     relations: list[exp.Expression],
@@ -647,7 +657,7 @@ def _expand_join(
         if group.args.get("all") or any(isinstance(e, (exp.Rollup, exp.Cube, exp.GroupingSets)) for e in group.expressions):
             raise ValueError("view expander does not support GROUP BY ALL, ROLLUP, CUBE or GROUPING SETS in a join yet")
         items = {i.alias_or_name.lower(): i.unalias() for i in select.expressions}
-        for key in group.expressions:
+        for key in _grouping_keys(group):
             position: int | None = None
             if isinstance(key, exp.Literal) and key.is_int:
                 position = int(key.name)
