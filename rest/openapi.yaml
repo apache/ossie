@@ -43,8 +43,13 @@ info:
     `application/vnd.ossie+json; version="0.3"` meaning any `0.3.x` document.
     Servers MUST include it in the `Content-Type` of every response that carries
     a model document. Clients MAY send it in `Accept` and `Content-Type` as a
-    hint; the required `version` field of the document body is authoritative. A
-    server that cannot serve or accept the requested line answers `406`.
+    hint; the required `version` field of the document body is authoritative.
+
+    A server that cannot serve the line requested in `Accept` answers `406`. A
+    request document whose `version` is a string not in `ServerConfig.spec_versions`
+    is answered with `415`, so a client can tell a document the server cannot
+    read from one that does not conform (`422` on `/v1/models`, `valid: false`
+    on `/v1/validate`).
 
     Clients SHOULD send an `Accept` header on every request (`application/vnd.ossie+json`
     for model documents, `application/json` for metadata and validation endpoints).
@@ -267,10 +272,14 @@ paths:
       description: |
         Validates the document against the Ossie core specification only. The
         request body can be any JSON object, so a document that does not conform
-        (for example one missing `datasets`, or whose `version` is not in
-        `ServerConfig.spec_versions`) is answered with `200`, `valid: false` and
-        its diagnostics, instead of being rejected by request validation. A body
-        that is not a JSON object is answered with `400`.
+        (for example one without `datasets`, or without a string `version`) is
+        answered with `200`, `valid: false` and its diagnostics, instead of being
+        rejected by request validation. A body that is not a JSON object is
+        answered with `400`.
+
+        A document whose `version` is a string not in `ServerConfig.spec_versions`
+        is answered with `415`, not `valid: false`: a server that only reads 0.3
+        cannot tell whether a 0.4 document conforms.
 
         A valid document can still be rejected by `POST /v1/models` when its
         `name` does not match `^[A-Za-z0-9_-]+$`.
@@ -370,7 +379,9 @@ components:
       properties:
         version:
           type: string
-          description: Ossie specification version of the document (must be in `ServerConfig.spec_versions`).
+          description: |
+            Ossie specification version of the document. A version not in
+            `ServerConfig.spec_versions` is answered with `415`.
         name:
           type: string
           minLength: 1
@@ -511,11 +522,11 @@ components:
     Unauthorized: { description: "Missing or invalid credentials.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Forbidden: { description: "Authenticated principal is not authorized to perform this operation.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     NotFound: { description: "Resource not found.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
-    NotAcceptable: { description: "No representation matches Accept, or the requested Ossie specification version is not in ServerConfig.spec_versions.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    NotAcceptable: { description: "No representation matches Accept, for example when its version parameter names a spec line the server cannot serve.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     ModelExists: { description: "A model with the document's name already exists.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     StaleEntityVersion: { description: "Ossie-Entity-Version is not the model's current entity version.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     ContentTooLarge: { description: "Request body exceeds the server's size limit.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
-    UnsupportedMediaType: { description: "Content-Type not supported.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
-    InvalidModel: { description: "Well-formed but does not conform to the Ossie specification.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    UnsupportedMediaType: { description: "Content-Type not supported, or the request document's version is not in ServerConfig.spec_versions.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    InvalidModel: { description: "Well-formed and in a supported version, but does not conform to the Ossie specification.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     EntityVersionRequired: { description: "Ossie-Entity-Version header is required.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     ServerError: { description: "Server error, such as an internal failure (500) or temporary unavailability (503).", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
