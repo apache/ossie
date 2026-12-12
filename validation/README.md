@@ -53,7 +53,9 @@ uv run --no-project validation/validate.py <file>
 A checkout of this repository needs no other setup: the script finds the shared YAML loader
 and `core-spec/ossie-schema.json` relative to itself. A copy of `validate.py` kept elsewhere
 needs the Python SDK for the loader, and `--schema` or `OSSIE_SCHEMA` to point at a copy of
-the schema. With Python, install the SDK next to the dependencies:
+the schema. `--schema` takes precedence over `OSSIE_SCHEMA`. An `OSSIE_SCHEMA` that is set but
+empty is an error, not a fallback to the default schema. With Python, install the SDK next to
+the dependencies:
 
 ```sh
 pip install jsonschema pyyaml sqlglot /path/to/ossie/python
@@ -71,7 +73,7 @@ uv run --with /path/to/ossie/python validate.py --schema /path/to/ossie-schema.j
 | --- | --- |
 | `--help` | Show the usage line. |
 | `--version` | Show the validator version, which is the version of the core specification. |
-| `--schema <file>` | Use the specified schema instead of the default. An empty value is rejected with usage and exit code 1. |
+| `--schema <file>` | Use the specified schema instead of the default. An empty value, or one starting with `-`, is rejected with usage and exit code 1; pass a schema whose name starts with `-` as `./-name.json`. |
 | `--vendor <name>` | Use the registered validator for matching nonportable_extensions entries. Can be specified more than once. |
 | `--report` | Print a portability report for each semantic model that passes schema validation. |
 | `--` | Treat the remaining arguments as file names, including names starting with `-`. |

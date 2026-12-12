@@ -50,11 +50,11 @@ description: >
   partners, the customer role derived from them, and the customer master data
   maintained per sales area.
 
-ontology:
+concepts:
 
   # ---- Value types carrying DDIC domain semantics -------------------------
 
-  - concept: BusinessPartnerNumber
+  - name: BusinessPartnerNumber
     type: ValueType
     description: >
       Identifier of a business partner. Technical origin: DDIC domain BU_PARTNER
@@ -64,7 +64,7 @@ ontology:
     requires:
       - "LENGTH(BusinessPartnerNumber) <= 10"
 
-  - concept: BusinessPartnerCategory
+  - name: BusinessPartnerCategory
     type: ValueType
     description: >
       Category of a business partner. Technical origin: DDIC domain BU_TYPE with
@@ -74,7 +74,7 @@ ontology:
     requires:
       - "BusinessPartnerCategory == '1' OR BusinessPartnerCategory == '2' OR BusinessPartnerCategory == '3'"
 
-  - concept: CustomerNumber
+  - name: CustomerNumber
     type: ValueType
     description: >
       Identifier of a business partner in its customer role. Technical origin:
@@ -83,7 +83,7 @@ ontology:
     requires:
       - "LENGTH(CustomerNumber) <= 10"
 
-  - concept: CountryCode
+  - name: CountryCode
     type: ValueType
     description: >
       Country key. Technical origin: DDIC domain LAND1 (CHAR 3); values are
@@ -95,35 +95,35 @@ ontology:
     requires:
       - "LENGTH(CountryCode) <= 3"
 
-  - concept: SalesOrganization
+  - name: SalesOrganization
     type: ValueType
     description: "Sales organization. DDIC domain VKORG (CHAR 4, check table TVKO)."
     extends: [ String ]
     requires:
       - "LENGTH(SalesOrganization) <= 4"
 
-  - concept: DistributionChannel
+  - name: DistributionChannel
     type: ValueType
     description: "Distribution channel. DDIC domain VTWEG (CHAR 2, check table TVTW)."
     extends: [ String ]
     requires:
       - "LENGTH(DistributionChannel) <= 2"
 
-  - concept: Division
+  - name: Division
     type: ValueType
     description: "Division. DDIC domain SPART (CHAR 2, check table TSPA)."
     extends: [ String ]
     requires:
       - "LENGTH(Division) <= 2"
 
-  - concept: PartnerName
+  - name: PartnerName
     type: ValueType
     description: "Full name of the business partner (BUT000 name fields, concatenated business view)."
     extends: [ String ]
 
   # ---- Entity types -------------------------------------------------------
 
-  - concept: BusinessPartner
+  - name: BusinessPartner
     type: EntityType
     description: >
       A person, organization, or group with which the company has a business
@@ -175,7 +175,7 @@ ontology:
         verbalizes:
           - "{BusinessPartner} acts as customer {CustomerNumber}"
 
-  - concept: Customer
+  - name: Customer
     type: EntityType
     description: >
       A business partner in its customer role. Source entity: Customer
@@ -189,7 +189,7 @@ ontology:
     derived_by:
       - "EXISTS ( BusinessPartner.customer_nr )"
 
-  - concept: CustomerSalesArea
+  - name: CustomerSalesArea
     type: EntityType
     description: >
       Customer master data per sales area. Source entity: CustomerSalesArea

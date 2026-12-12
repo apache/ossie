@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import duckdb
 import pytest
 
 from ossie_ost.expander import Catalog, expand
@@ -330,3 +331,40 @@ datasets:
     )
     result = expand("SELECT AGG(weekend_sal) AS weekend_sal FROM m.staff", catalog)
     assert "EXTRACT(ISODOW FROM hiredate) IN (6, 7)" in result
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute("CREATE TABLE scott.emp(hiredate DATE, sal INTEGER)")
+        db.execute("INSERT INTO scott.emp VALUES ('2026-12-05', 40), ('2026-12-06', 100), ('2026-12-07', 1)")
+        assert db.execute(result).fetchone() == (140,)
+
+
+def test_extract_dayofweek_preserves_other_duckdb_weekday_spellings() -> None:
+    day = "DATE '2026-12-06'"
+    result = expand(
+        f"SELECT EXTRACT(DAYOFWEEK FROM {day}), DATE_PART('dayofweek', {day}), EXTRACT(DOW FROM {day}), DAYOFWEEK({day})",
+        Catalog(),
+    )
+    with duckdb.connect() as db:
+        assert db.execute(result).fetchone() == (7, 7, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "expression, sunday",
+    [
+        ("EXTRACT(DAYOFWEEK FROM {})", 7),
+        ("DATE_PART('dayofweek', {})", 7),
+        ("EXTRACT(DOW FROM {})", 0),
+        ("EXTRACT(DW FROM {})", 0),
+        ("EXTRACT(WEEKDAY FROM {})", 0),
+        ("DATEPART('dayofweek', {})", 0),
+        ("DAYOFWEEK({})", 0),
+    ],
+)
+def test_weekday_numbers_survive_a_second_expansion(expression: str, sunday: int) -> None:
+    # executeLower expands the SQL that the lowering wrote in the same
+    # dialect, so the expander must read back what it writes.
+    once = expand("SELECT " + expression.format("DATE '2026-12-06'"), Catalog())
+    twice = expand(once, Catalog())
+    with duckdb.connect() as db:
+        assert db.execute(once).fetchone() == (sunday,)
+        assert db.execute(twice).fetchone() == (sunday,)

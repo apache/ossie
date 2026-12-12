@@ -346,7 +346,7 @@ def _ontology_with_embedded_models(*models: dict) -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "sales_ont",
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "concepts": [{"name": "Order", "type": "EntityType"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []} for model in models],
     }
 
@@ -476,7 +476,7 @@ def test_iter_nonportable_extensions_walks_an_embedded_model() -> None:
 
 @pytest.mark.parametrize("mappings", [None, "not-a-list", [None, "not-a-dict", {}, {"semantic_model": "not-a-dict"}]])
 def test_malformed_ontology_mappings_have_no_embedded_models(mappings: object) -> None:
-    document = {"ontology": [], "ontology_mappings": mappings}
+    document = {"concepts": [], "ontology_mappings": mappings}
 
     assert list(_VALIDATE.embedded_semantic_models(document)) == []
     assert _VALIDATE.validate_vendor_extensions(document, {"ACME": lambda p, s: ["always"]}) == []
