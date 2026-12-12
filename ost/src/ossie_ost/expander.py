@@ -596,6 +596,32 @@ def _grouping_keys(group: exp.Group | exp.Tuple) -> Iterator[exp.Expression]:
             yield key
 
 
+def _grouping_name(key: exp.Column, items: dict[str, exp.Expression], columns: list[set[str] | None]) -> exp.Expression:
+    """Resolve a bare name in GROUP BY to an input column or a SELECT item.
+
+    As in DuckDB, a name that is a column of an input is that column, even
+    if a SELECT item has the name as its alias. A name that no input has
+    is the SELECT item with that name. ``items`` maps each SELECT output
+    name to its expression, and ``columns`` holds the column names of each
+    input, or None if they are unknown.
+    """
+    name = key.name.lower()
+    item = items.get(name)
+    if item is None:
+        return key
+    # The item is the column itself, such as e.job for GROUP BY job.
+    if isinstance(item, exp.Column) and item.name.lower() == name:
+        return item
+    if any(c is not None and name in c for c in columns):
+        return key
+    if None in columns:
+        raise ValueError(
+            f"view expander cannot tell whether GROUP BY {key.sql(dialect=Sql)} is a column "
+            "or a SELECT alias without known source columns"
+        )
+    return item
+
+
 def _expand_join(
     select: exp.Select,
     relations: list[exp.Expression],
@@ -668,6 +694,12 @@ def _expand_join(
         if group.args.get("all") or any(isinstance(e, (exp.Rollup, exp.Cube, exp.GroupingSets)) for e in group.expressions):
             raise ValueError("view expander does not support GROUP BY ALL, ROLLUP, CUBE or GROUPING SETS in a join yet")
         items = {i.alias_or_name.lower(): i.unalias() for i in select.expressions}
+        # A measure is not a column of a relation's source, so, as in a
+        # query on one relation, a SELECT alias with its name is the item.
+        columns: list[set[str] | None] = []
+        for relation in relations:
+            known = _relation_columns(relation, catalog, ctes, outputs)
+            columns.append(None if known is None else known - measures[relation.alias_or_name.lower()].keys())
         for key in _grouping_keys(group):
             position: int | None = None
             if isinstance(key, exp.Literal) and key.is_int:
@@ -679,7 +711,7 @@ def _expand_join(
                     raise ValueError(f"GROUP BY position {position} is outside the SELECT list")
                 key = select.expressions[position - 1].unalias()
             elif isinstance(key, exp.Column) and not key.table:
-                key = items.get(key.name.lower(), key)
+                key = _grouping_name(key, items, columns)
             keys.append(key)
     names: list[str] = []
     taken: set[str] = set()
@@ -743,9 +775,22 @@ def _expand_join(
         subqueries.append((node, exp.select(expression).from_(inner.subquery("x")).subquery()))
 
     # Replace each grouping key, outside AGG(), with the key's column in
-    # "spine", and each AGG(m) with its subquery.
+    # "spine", and each AGG(m) with its subquery. A bare name that is a
+    # whole ORDER BY term and a SELECT alias is that item's output, even
+    # when a grouping key is the input column with that name.
+    aliases = {i.alias.lower() for i in select.expressions if i.alias}
+    order = select.args.get("order")
+
     def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
+            return node
+        if (
+            isinstance(node, exp.Column)
+            and not node.table
+            and node.name.lower() in aliases
+            and isinstance(node.parent, exp.Ordered)
+            and node.parent.parent is order
+        ):
             return node
         for key, name in zip(keys, names, strict=True):
             if node == key:
