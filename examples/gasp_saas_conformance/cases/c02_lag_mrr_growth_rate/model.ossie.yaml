@@ -165,9 +165,7 @@ datasets:
         description: MRR Growth Rate. The month-over-month percentage change in MRR.
         datatype: Decimal
         ai_context:
-          synonyms:
-            - MRR
-          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/core/mrr-growth-rate. Staged (lag): gasp_staged_gasp_mrr_growth_rate holds one row per reporting period, so filter its period_start to one period. gasp.period_spine is a table of (period_start, period_end) rows the adopter provides."
+          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/core/mrr-growth-rate/. Staged (lag): gasp_staged_gasp_mrr_growth_rate holds one row per reporting period, so filter its period_start to one period. gasp.period_spine is a table of (period_start, period_end) rows the adopter provides."
         nonportable_extensions:
           - vendor_name: GASP
             data:

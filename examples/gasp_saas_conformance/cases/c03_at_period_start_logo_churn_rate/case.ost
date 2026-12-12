@@ -19,7 +19,7 @@
 # period beside events inside it.
 # Metric gasp_logo_churn_rate for the period 2026-01-01 to 2026-06-30. GASP formula:
 #   metric.churned_customers / metric.total_customers at period_start over cohort(field.customer_id, period_start)
-# https://gaspwiki.com/v1/metrics/core/logo-churn-rate-customer-churn
+# https://gaspwiki.com/v1/metrics/core/logo-churn-rate-customer-churn/
 #
 # A script for ost, the Apache Ossie SQL test runner (ost/docs/ost.md in apache/ossie).
 # executeExpand expands the query with the view expander into SQL over the tables created below and

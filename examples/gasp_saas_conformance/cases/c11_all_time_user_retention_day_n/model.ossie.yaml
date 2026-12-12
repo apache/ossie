@@ -179,7 +179,7 @@ datasets:
         description: User Retention (Day N). Percentage of users who return on day N after signup.
         datatype: Decimal
         ai_context:
-          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/product/user-retention-day-n. Staged (all_time): gasp_staged_gasp_user_retention_day_n holds one row per reporting period, so filter its period_start to one period. gasp.period_spine is a table of (period_start, period_end) rows the adopter provides."
+          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/product/user-retention-day-n/. Staged (all_time): gasp_staged_gasp_user_retention_day_n holds one row per reporting period, so filter its period_start to one period. gasp.period_spine is a table of (period_start, period_end) rows the adopter provides."
         nonportable_extensions:
           - vendor_name: GASP
             data:

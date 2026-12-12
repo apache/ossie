@@ -133,7 +133,7 @@ datasets:
         description: Ticket Backlog. Number of tickets open or pending at the end of the period.
         datatype: Integer
         ai_context:
-          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/support/ticket-backlog. Staged (to_date): gasp_staged_gasp_ticket_backlog holds one row per reporting period, so filter its period_start to one period. gasp.period_spine is a table of (period_start, period_end) rows the adopter provides."
+          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/support/ticket-backlog/. Staged (to_date): gasp_staged_gasp_ticket_backlog holds one row per reporting period, so filter its period_start to one period. gasp.period_spine is a table of (period_start, period_end) rows the adopter provides."
         nonportable_extensions:
           - vendor_name: GASP
             data:

@@ -19,7 +19,7 @@
 # other than the dataset's time field (opportunities by close date on a snapshot).
 # Metric gasp_win_rate for the period 2026-01-01 to 2026-06-30. GASP formula:
 #   count(field.opportunity_id where field.opportunity_stage = 'closed_won' and in_period(field.close_date)) / count(field.opportunity_id where field.opportunity_stage in ('closed_won', 'closed_lost') and in_period(field.close_date))
-# https://gaspwiki.com/v1/metrics/sales/win-rate
+# https://gaspwiki.com/v1/metrics/sales/win-rate/
 #
 # A script for ost, the Apache Ossie SQL test runner (ost/docs/ost.md in apache/ossie).
 # executeExpand expands the query with the view expander into SQL over the tables created below and

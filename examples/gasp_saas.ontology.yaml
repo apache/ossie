@@ -25,8 +25,8 @@ prefixes:
   dataset: https://gaspwiki.com/v1/datasets#
 annotations:
   gasp_ontology_version: "1.0"
-ontology:
-  - concept: RevenueEvent
+concepts:
+  - name: RevenueEvent
     type: EntityType
     description: "Revenue event (event dataset `revenue_event`). CEL class: Revenue_Event."
     iri: cel:revenue_event
@@ -124,7 +124,7 @@ ontology:
         multiplicity: ManyToOne
         verbalizes:
           - "{RevenueEvent} belongs to {Subscription}"
-  - concept: CostEvent
+  - name: CostEvent
     type: EntityType
     description: "Cost event (event dataset `cost_event`). CEL class: Cost_Event."
     iri: cel:cost_event
@@ -194,7 +194,7 @@ ontology:
         multiplicity: ManyToOne
         verbalizes:
           - "{CostEvent} has {LifecycleAttribution}"
-  - concept: Customer
+  - name: Customer
     type: EntityType
     description: 'Customer (snapshot dataset `customer`). A distinct billing entity with one or more subscriptions. The "who" of your business relationship. Also known as: Account, Organization.'
     iri: gasp:customer-account-organization
@@ -253,7 +253,7 @@ ontology:
         verbalizes:
           - "{Customer} is identified by {CustomerId}"
       - name: customer_status
-        description: Customer lifecycle status; active means at least one active subscription, pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once, and fixed_term an account whose only paid contracts are fixed-term revenue (under 12 months with no renewal) and which buys no usage
+        description: Customer lifecycle status; active means at least one active paid subscription (an account that moves from every paid plan to a free plan is churned), pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once, and fixed_term an account whose only paid contracts are fixed-term revenue (under 12 months with no renewal) and which buys no usage
         roles:
           - concept: Date
           - concept: CustomerStatus
@@ -327,7 +327,7 @@ ontology:
           - "{Customer} is parent of {Customer:child}"
         annotations:
           gasp_edge_class: structural
-  - concept: Subscription
+  - name: Subscription
     type: EntityType
     description: 'Subscription (snapshot dataset `subscription`). A billable agreement between a customer and your product, with defined terms, pricing, and status. The "what and when" of the relationship. Also known as: Contract, Agreement.'
     iri: gasp:subscription-contract-agreement
@@ -474,7 +474,7 @@ ontology:
         multiplicity: ManyToOne
         verbalizes:
           - "{Subscription} on {Date} has {SubscriptionStatus}"
-  - concept: SurveyResponse
+  - name: SurveyResponse
     type: EntityType
     description: Survey response (event dataset `survey_response`).
     iri: dataset:survey_response
@@ -551,7 +551,7 @@ ontology:
         multiplicity: ManyToOne
         verbalizes:
           - "{SurveyResponse} has {BrandAwareness}"
-  - concept: Financials
+  - name: Financials
     type: EntityType
     description: Income statement and cash flow (fact dataset `financials`).
     iri: dataset:financials
@@ -614,264 +614,264 @@ ontology:
         multiplicity: ManyToOne
         verbalizes:
           - "{Financials} has {RevenueType}"
-  - concept: AutoRenewed
+  - name: AutoRenewed
     type: ValueType
     description: Renewal happened without manual intervention
     extends:
       - Boolean
-  - concept: BadDebtExpense
+  - name: BadDebtExpense
     type: ValueType
     description: Bad debt written off in the period
     extends:
       - Decimal
-  - concept: CapitalExpenditures
+  - name: CapitalExpenditures
     type: ValueType
     description: Capital expenditure for the period
     extends:
       - Decimal
-  - concept: CesScore
+  - name: CesScore
     type: ValueType
     description: 1 to 7 effort score
     extends:
       - Integer
-  - concept: ChangeNature
+  - name: ChangeNature
     type: ValueType
     description: "permanent, temporary or scheduled_reversal. temporary marks revenue with an end date the contract states and no renewal: a contract or add-on of 12 months or more with no renewal, a discount with an end date. scheduled_reversal marks its end (Adjusted NRR/GRR, CARR net of known churn)"
     extends:
       - String
     requires:
       - ChangeNature == 'permanent' OR ChangeNature == 'temporary' OR ChangeNature == 'scheduled_reversal'
-  - concept: CompositeScore
+  - name: CompositeScore
     type: ValueType
     description: Health score on a 0 to 100 scale
     extends:
       - Decimal
-  - concept: Cost
+  - name: Cost
     type: ValueType
     description: Cost amount (CEL Cost_Event.amount)
     extends:
       - Decimal
-  - concept: CostCentre
+  - name: CostCentre
     type: ValueType
     description: Department or team that incurred the cost
     extends:
       - String
     requires:
       - CostCentre == 'marketing' OR CostCentre == 'sales' OR CostCentre == 'customer_success' OR CostCentre == 'support' OR CostCentre == 'engineering' OR CostCentre == 'product' OR CostCentre == 'finance' OR CostCentre == 'people' OR CostCentre == 'services' OR CostCentre == 'partnerships' OR CostCentre == 'general'
-  - concept: CostFunction
+  - name: CostFunction
     type: ValueType
     description: Purpose of cost (ATL cost function, extended to all cost events)
     extends:
       - String
     requires:
       - CostFunction == 'gtm' OR CostFunction == 'implementation' OR CostFunction == 'onboarding' OR CostFunction == 'infrastructure' OR CostFunction == 'support' OR CostFunction == 'success_engineering' OR CostFunction == 'account_management' OR CostFunction == 'research_development' OR CostFunction == 'general_administrative' OR CostFunction == 'services_delivery' OR CostFunction == 'recruiting' OR CostFunction == 'partner_program' OR CostFunction == 'partner_commission'
-  - concept: CostType
+  - name: CostType
     type: ValueType
     description: Nature of cost (CEL)
     extends:
       - String
     requires:
       - CostType == 'personnel' OR CostType == 'software' OR CostType == 'services' OR CostType == 'infrastructure' OR CostType == 'other'
-  - concept: CriteriaMet
+  - name: CriteriaMet
     type: ValueType
     description: Product-qualified criteria met
     extends:
       - Boolean
-  - concept: CsmId
+  - name: CsmId
     type: ValueType
     description: Assigned customer success manager
     extends:
       - String
-  - concept: Currency
+  - name: Currency
     type: ValueType
     description: ISO 4217 currency code
     extends:
       - String
-  - concept: CustomerId
+  - name: CustomerId
     type: ValueType
     description: Customer (account) identifier. Primary business noun; CEL name
     extends:
       - String
-  - concept: CustomerStatus
+  - name: CustomerStatus
     type: ValueType
-    description: Customer lifecycle status; active means at least one active subscription, pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once, and fixed_term an account whose only paid contracts are fixed-term revenue (under 12 months with no renewal) and which buys no usage
+    description: Customer lifecycle status; active means at least one active paid subscription (an account that moves from every paid plan to a free plan is churned), pay_as_you_go an open account with no active subscription that buys usage, on demand or as credits bought once, and fixed_term an account whose only paid contracts are fixed-term revenue (under 12 months with no renewal) and which buys no usage
     extends:
       - String
     requires:
       - CustomerStatus == 'trial' OR CustomerStatus == 'active' OR CustomerStatus == 'pay_as_you_go' OR CustomerStatus == 'fixed_term' OR CustomerStatus == 'churned' OR CustomerStatus == 'dormant'
-  - concept: Ebitda
+  - name: Ebitda
     type: ValueType
     description: EBITDA for the period
     extends:
       - Decimal
-  - concept: EngagementScore
+  - name: EngagementScore
     type: ValueType
     description: Engagement survey score
     extends:
       - Decimal
-  - concept: EventId
+  - name: EventId
     type: ValueType
     description: Unique, immutable event identifier
     extends:
       - String
-  - concept: EventType
+  - name: EventType
     type: ValueType
     description: Revenue movement classifier (CEL Revenue_Event.event_type)
     extends:
       - String
     requires:
       - EventType == 'new' OR EventType == 'expansion' OR EventType == 'contraction' OR EventType == 'churn' OR EventType == 'reactivation' OR EventType == 'renewal'
-  - concept: ExpansionClassification
+  - name: ExpansionClassification
     type: ValueType
     description: ATL expansion tag; read by ARR-O and NRR-O
     extends:
       - String
     requires:
       - ExpansionClassification == 'same_product' OR ExpansionClassification == 'new_module' OR ExpansionClassification == 'new_buying_centre' OR ExpansionClassification == 'pricing_adjustment' OR ExpansionClassification == 'recontracting'
-  - concept: ForecastRenewalAmount
+  - name: ForecastRenewalAmount
     type: ValueType
     description: Forecast annual recurring value of the subscription after its current term, zero when it is expected to end
     extends:
       - Decimal
-  - concept: LifecycleAttribution
+  - name: LifecycleAttribution
     type: ValueType
     description: ATL lifecycle tag
     extends:
       - String
     requires:
       - LifecycleAttribution == 'acquisition' OR LifecycleAttribution == 'activation' OR LifecycleAttribution == 'retention' OR LifecycleAttribution == 'expansion' OR LifecycleAttribution == 'reactivation' OR LifecycleAttribution == 'servicing'
-  - concept: Mrr
+  - name: Mrr
     type: ValueType
     description: "Monthly recurring revenue of the subscription. The dataset holds the contracts that count in MRR: a term of 12 months or more, or a shorter one that renews. A contract under 12 months with no renewal is fixed-term revenue and has no row"
     extends:
       - Decimal
-  - concept: MrrChange
+  - name: MrrChange
     type: ValueType
     description: Change in MRR; negative for contraction and churn
     extends:
       - Decimal
-  - concept: MrrEnd
+  - name: MrrEnd
     type: ValueType
     description: MRR at period end (cohort form)
     extends:
       - Decimal
-  - concept: MrrStart
+  - name: MrrStart
     type: ValueType
     description: MRR at period start (cohort form)
     extends:
       - Decimal
-  - concept: NetIncome
+  - name: NetIncome
     type: ValueType
     description: Net income for the period
     extends:
       - Decimal
-  - concept: NewMrr
+  - name: NewMrr
     type: ValueType
     description: MRR after the event
     extends:
       - Decimal
-  - concept: NpsScore
+  - name: NpsScore
     type: ValueType
     description: 0 to 10 recommend score
     extends:
       - Integer
-  - concept: OperatingCashFlow
+  - name: OperatingCashFlow
     type: ValueType
     description: Operating cash flow for the period
     extends:
       - Decimal
-  - concept: PriorMrr
+  - name: PriorMrr
     type: ValueType
     description: MRR before the event
     extends:
       - Decimal
-  - concept: QbrCompleted
+  - name: QbrCompleted
     type: ValueType
     description: A QBR was held in the period
     extends:
       - Boolean
-  - concept: QbrDue
+  - name: QbrDue
     type: ValueType
     description: A QBR was due in the period
     extends:
       - Boolean
-  - concept: RenewalAmount
+  - name: RenewalAmount
     type: ValueType
     description: Value up for renewal
     extends:
       - Decimal
-  - concept: RenewalNotifiedOnTime
+  - name: RenewalNotifiedOnTime
     type: ValueType
     description: Renewal notice sent within the agreed window
     extends:
       - Boolean
-  - concept: Renewed
+  - name: Renewed
     type: ValueType
     description: Renewed at the most recent term end
     extends:
       - Boolean
-  - concept: Renewable
+  - name: Renewable
     type: ValueType
     description: "The contract carries a renewal provision (it renews unless cancelled, or the customer holds an option to renew) or is itself the renewal of an earlier term, one that follows the term before with no break in access. A contract with neither that runs under 12 months is fixed-term revenue: it has no subscription row and its contract event carries no acv"
     extends:
       - Boolean
-  - concept: ResponseId
+  - name: ResponseId
     type: ValueType
     description: Survey response identifier
     extends:
       - String
-  - concept: RevenueValue
+  - name: RevenueValue
     type: ValueType
     description: GAAP recognised revenue for the period
     extends:
       - Decimal
-  - concept: RevenueType
+  - name: RevenueType
     type: ValueType
     description: "Revenue line type: subscription is the revenue MRR counts, support, maintenance and managed services on subscription terms included; services is delivered work (implementation, consulting, training) at any length; usage is consumption; fixed_term is product access sold for under 12 months with no renewal"
     extends:
       - String
     requires:
       - RevenueType == 'subscription' OR RevenueType == 'services' OR RevenueType == 'usage' OR RevenueType == 'fixed_term' OR RevenueType == 'other'
-  - concept: SatisfactionScore
+  - name: SatisfactionScore
     type: ValueType
     description: 1 to 5 satisfaction score
     extends:
       - Integer
-  - concept: SegmentValue
+  - name: SegmentValue
     type: ValueType
     description: Customer segment (SMB, Mid-Market, Enterprise or the organisation's own scheme) at the time of the event or snapshot. The field behind the Segment concept; carried on revenue tables so churn and movement metrics slice by it without a join. A metric over a cohort (NRR, GRR) reads it from the customer snapshot on the cohort's day.
     extends:
       - String
-  - concept: SubscriptionId
+  - name: SubscriptionId
     type: ValueType
     description: Subscription identifier
     extends:
       - String
-  - concept: SubscriptionStatus
+  - name: SubscriptionStatus
     type: ValueType
     description: Subscription status. A subscription with a payment overdue stays active until it is cancelled
     extends:
       - String
     requires:
       - SubscriptionStatus == 'active' OR SubscriptionStatus == 'cancelled' OR SubscriptionStatus == 'expired' OR SubscriptionStatus == 'paused'
-  - concept: SurveyCompleted
+  - name: SurveyCompleted
     type: ValueType
     description: Response completed
     extends:
       - Boolean
-  - concept: SurveyType
+  - name: SurveyType
     type: ValueType
     description: Survey programme the response belongs to
     extends:
       - String
     requires:
       - SurveyType == 'customer' OR SurveyType == 'onboarding' OR SurveyType == 'project' OR SurveyType == 'partner' OR SurveyType == 'employee' OR SurveyType == 'prospect'
-  - concept: UpgradeEligible
+  - name: UpgradeEligible
     type: ValueType
     description: Customer is on a plan with an upgrade path
     extends:
       - Boolean
-  - concept: BrandAwareness
+  - name: BrandAwareness
     type: ValueType
     description: "Answer to the brand awareness question: the respondent named the brand without a prompt, recognised it in a list or did neither; empty when the survey did not ask"
     extends:

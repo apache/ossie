@@ -19,7 +19,7 @@
 # (users who signed up in the period, active any time after).
 # Metric gasp_user_retention_day_n for the period 2026-01-01 to 2026-06-30. GASP formula:
 #   all_time(count_distinct(field.user_id where field.product_event_type = 'qualifying' and in_period(field.signup_date) and (field.event_date - field.signup_date) = 30)) / count_distinct(field.user_id where in_period(field.signup_date))
-# https://gaspwiki.com/v1/metrics/product/user-retention-day-n
+# https://gaspwiki.com/v1/metrics/product/user-retention-day-n/
 #
 # A script for ost, the Apache Ossie SQL test runner (ost/docs/ost.md in apache/ossie).
 # executeExpand expands the query with the view expander into SQL over the tables created below and

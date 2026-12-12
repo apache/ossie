@@ -139,7 +139,7 @@ datasets:
         ai_context:
           synonyms:
             - MRR
-          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/core/mrr-monthly-recurring-revenue."
+          instructions: "Canonical definition: https://gaspwiki.com/v1/metrics/core/mrr-monthly-recurring-revenue/."
         nonportable_extensions:
           - vendor_name: GASP
             data:

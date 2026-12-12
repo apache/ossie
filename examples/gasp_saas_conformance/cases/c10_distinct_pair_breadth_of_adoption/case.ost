@@ -19,7 +19,7 @@
 # and feature pairs).
 # Metric gasp_breadth_of_adoption for the period 2026-01-01 to 2026-06-30. GASP formula:
 #   count_distinct(field.customer_id, field.feature_id) / metric.active_accounts
-# https://gaspwiki.com/v1/metrics/product/breadth-of-adoption
+# https://gaspwiki.com/v1/metrics/product/breadth-of-adoption/
 #
 # A script for ost, the Apache Ossie SQL test runner (ost/docs/ost.md in apache/ossie).
 # executeExpand expands the query with the view expander into SQL over the tables created below and
