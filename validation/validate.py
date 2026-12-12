@@ -4011,7 +4011,11 @@ def required_source_interface(dataset: dict) -> tuple[frozenset[str], frozenset[
     for kind, member in members:
         if not isinstance(member, dict):
             continue
-        if any(e.dialect != PORTABLE_DIALECT for e in read_expressions(member, kind, dataset_name)):
+        # An opaque OSSIE_SQL_2026 entry is a dialect entry like any other
+        # (spec_changes.md, #868): its dependencies are just as unknown here.
+        if any(
+            e.dialect != PORTABLE_DIALECT or e.opaque for e in read_expressions(member, kind, dataset_name, include_opaque=True)
+        ):
             return None
         for expression in read_expressions(member, kind, dataset_name, PORTABLE_DIALECT):
             tree, _ = _parse_sql_expression(expression.text, PORTABLE_DIALECT, expression.label())
