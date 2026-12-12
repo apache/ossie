@@ -119,18 +119,23 @@ def _model() -> dict:
     }
 
 
-_REPORT = """\
+# The six entries hold 169 characters. The rest of the model holds 1140 and the
+# version, whose length changes from one release to the next.
+_REPORT_SHARE = 169 / (169 + 1140 + len(_model()["version"]))
+
+_REPORT = f"""\
 Portability report:
-  Fields: 7, by most portable form: OSSIE_SQL_2026 4, ANSI_SQL 2, other 1
+  Fields: 7, by most portable form: OSSIE_SQL_2026 3, ANSI_SQL 3, other 1
   Metrics: 3, by most portable form: OSSIE_SQL_2026 1, ANSI_SQL 1, other 1
   ANSI_SQL without OSSIE_SQL_2026:
+    Field 'orders.customer_id' (ANSI_SQL, OSSIE_SQL_2026)
     Field 'orders.status' (ANSI_SQL)
     Field 'orders.placed_on' (SNOWFLAKE, ANSI_SQL)
     Metric 'revenue' (ANSI_SQL)
   Other dialects only:
     Field 'orders.region' (SNOWFLAKE)
     Metric 'orders.order_count' (DAX, MDX)
-  nonportable_extensions: 6 entries, 12.8% of the document
+  nonportable_extensions: 6 entries, {_REPORT_SHARE:.1%} of the document
     on: model 2, dataset 1, field 1, metric 1, relationship 1
     vendors: ACME 2, MIDL 3, ZETA 1
 """
@@ -171,7 +176,8 @@ def test_each_field_and_metric_is_placed_by_its_most_portable_form() -> None:
 
     assert list(report.members) == [
         Member("field", "Field 'orders.id'", "OSSIE_SQL_2026", ("OSSIE_SQL_2026",)),
-        Member("field", "Field 'orders.customer_id'", "OSSIE_SQL_2026", ("ANSI_SQL", "OSSIE_SQL_2026")),
+        # An OSSIE_SQL_2026 entry is opaque like any other; only `sql` is portable.
+        Member("field", "Field 'orders.customer_id'", "ANSI_SQL", ("ANSI_SQL", "OSSIE_SQL_2026")),
         Member("field", "Field 'orders.amount'", "OSSIE_SQL_2026", ("OSSIE_SQL_2026", "ANSI_SQL", "SNOWFLAKE")),
         Member("field", "Field 'orders.status'", "ANSI_SQL", ("ANSI_SQL",)),
         Member("field", "Field 'orders.placed_on'", "ANSI_SQL", ("SNOWFLAKE", "ANSI_SQL")),
@@ -192,6 +198,14 @@ def test_a_dialect_with_two_entries_is_named_once() -> None:
     ]
 
     assert _VALIDATE.portability_report(model).members[5].dialects == ("SNOWFLAKE", "DAX")
+
+
+def test_an_ossie_sql_2026_entry_alone_is_not_a_portable_form() -> None:
+    model = _model()
+    model["metrics"][0]["expression"]["nonportable_dialects"] = [_entry("OSSIE_SQL_2026", "SUM(orders.amount)")]
+
+    member = _VALIDATE.portability_report(model).members[-1]
+    assert (member.form, member.dialects) == ("other", ("OSSIE_SQL_2026",))
 
 
 @pytest.mark.parametrize("dialect", ["ossie_sql_2026", "ansi_sql"])
@@ -362,6 +376,10 @@ def test_the_report_names_what_has_no_portable_form() -> None:
     lines = _VALIDATE.format_portability_report(_VALIDATE.portability_report(_model()))
 
     assert "\n".join(lines) + "\n" == _REPORT
+
+
+def test_the_share_in_the_expected_report_is_the_share_of_the_model() -> None:
+    assert _share(_model()) == _REPORT_SHARE
 
 
 def test_a_portable_model_lists_no_names() -> None:

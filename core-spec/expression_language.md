@@ -71,7 +71,7 @@ The core language is based on **ANSI SQL:2003 Core** (ISO/IEC 9075-2:2003), sele
 
 - Wide adoption across SQL database engines  
 - Well-defined semantics  
-- Support for modern analytical features (window functions, CTEs)
+- Support for modern analytical features (window functions)
 
 The language also requires optional SQL:2003 feature T612, the aggregate `<filter clause>` (`FILTER (WHERE ...)`), which is not part of Core. See [Conditional Aggregations](#conditional-aggregations-required).
 
@@ -165,7 +165,7 @@ Standard SQL operator precedence applies (highest to lowest):
 2. Unary operators: `+`, `-`  
 3. Multiplication/Division: `*`, `/`, `%`  
 4. Addition/Subtraction: `+`, `-`  
-5. Comparison: `=`, `<>`, `<`, `>`, `<=`, `>=`, `LIKE`, `IN`, `BETWEEN`, `IS NULL`  
+5. Comparison: `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `ILIKE`, `IN`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`  
 6. Logical NOT: `NOT`  
 7. Logical AND: `AND`  
 8. Logical OR: `OR`
@@ -299,7 +299,7 @@ Ossie SQL reserves the function name `METRIC` for metric definition, the constru
 
 ### Decomposability Reference
 
-For multi-stage aggregation (see [Ossie Analytical Context Extension](https://docs.google.com/document/d/1MKNySGmEv_C6CzBZ7um9Ym3_mMvmOolpDuwPvRzQ1bo/edit?usp=sharing)):
+For multi-stage aggregation:
 
 | Category | Functions |
 | :---- | :---- |
@@ -487,6 +487,7 @@ is not guaranteed identical across engines.
 
 **Fractional seconds** are available everywhere but the token and precision differ across
 engines; treat sub-second formatting as a dialect extension.
+
 ---
 
 ## String Functions
@@ -708,6 +709,7 @@ ROW_NUMBER() OVER (ORDER BY revenue DESC)  -- NULL, 10, 5
 Frame clause options:
 
 - `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`  
+- `ROWS BETWEEN n PRECEDING AND CURRENT ROW`  
 - `ROWS BETWEEN n PRECEDING AND n FOLLOWING`  
 - `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`
 
@@ -769,6 +771,7 @@ Supported target types:
 - `BOOLEAN`  \- Boolean  
 - `DATE` \- Date  
 - `TIMESTAMP` \- Timestamp  
+- `TIMESTAMP_NTZ` \- Wall-clock timestamp (no time zone)  
 - `TIME` \- Time
 
 ### TRY\_CAST (RECOMMENDED)
@@ -797,7 +800,7 @@ Ossie implementations MAY support additional functions through dialect-specific 
 
 The Ossie dialect should always be supported.  Other dialects MAY be ignored.  There is no guarantee that all different dialects for an expression will act the same, so implementations should be consistent with their dialect handling.  This means that if an Ossie model has an expression written in two dialects, the implementation should deterministically choose which dialect to use.  
 
-The `dialect` field is a free-form string; the core specification does not enumerate a closed set. For a non-normative catalog of dialects well-known tools use, see [extensions/dialects.md](../extensions/dialects.md).
+The `dialect` field is a free-form string; the core specification does not enumerate a closed set. For a non-normative catalog of dialects, see [extensions/nonportable_dialects.md](../extensions/nonportable_dialects.md).
 
 ### Declaring Dialect-Specific Expressions
 
