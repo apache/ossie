@@ -299,7 +299,7 @@ Ossie SQL reserves the function name `METRIC` for metric definition, the constru
 
 ### Decomposability Reference
 
-For multi-stage aggregation (see [Ossie Analytical Context Extension](https://docs.google.com/document/d/1MKNySGmEv_C6CzBZ7um9Ym3_mMvmOolpDuwPvRzQ1bo/edit?usp=sharing)):
+For multi-stage aggregation:
 
 | Category | Functions |
 | :---- | :---- |

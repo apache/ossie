@@ -19,19 +19,19 @@ version: "0.3.0.dev0"
 name: procurement
 description: Purchase order lines and the suppliers responsible for them.
 
-ontology:
-  - concept: SupplierCode
+concepts:
+  - name: SupplierCode
     type: ValueType
     extends: [String]
     description: Business code shared by a supplier record and its order lines.
 
-  - concept: ItemQuantity
+  - name: ItemQuantity
     type: ValueType
     extends: [Decimal]
     description: Quantity in the item's base unit.
     requires: ["ItemQuantity >= 0"]
 
-  - concept: Supplier
+  - name: Supplier
     type: EntityType
     identify_by: [id]
     relationships:
@@ -48,7 +48,7 @@ ontology:
         multiplicity: ManyToOne
         verbalizes: ["{Supplier} has display name {String}"]
 
-  - concept: PurchaseOrderLine
+  - name: PurchaseOrderLine
     type: EntityType
     identify_by: [id]
     relationships:

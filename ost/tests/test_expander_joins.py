@@ -200,6 +200,22 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
 
+def test_grouping_keys_with_the_same_name_keep_their_names(catalog, connection):
+    # Two SELECT items named deptno. The expansion keeps both names, in
+    # SELECT list order, as SQL does.
+    query = (
+        "SELECT e.deptno, d.deptno, AGG(e.sum_sal) AS sum_sal FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno, d.deptno"
+    )
+    reference = (
+        "SELECT e.deptno, d.deptno, SUM(e.sal) AS sum_sal FROM scott.emp e "
+        "JOIN scott.dept d ON e.deptno = d.deptno GROUP BY e.deptno, d.deptno"
+    )
+    result = connection.execute(expand(query, catalog))
+    assert [c[0] for c in result.description] == ["deptno", "deptno", "sum_sal"]
+    assert sorted(result.fetchall()) == sorted(connection.execute(reference).fetchall())
+
+
 @pytest.mark.parametrize(
     ("cte", "group_by"),
     [
@@ -217,6 +233,33 @@ def test_measure_join_avoids_user_cte_names(cte, group_by, catalog, connection):
     )
 
     assert connection.execute(expand(query, catalog)).fetchall() == [(8750,)]
+
+
+@pytest.mark.parametrize(
+    ("same_name_table", "group_by", "expected"),
+    [
+        (False, "", [(29025,)]),
+        (True, "", [(29025,)]),
+        (True, " GROUP BY e.deptno ORDER BY e.deptno", [(8750,), (10875,), (9400,)]),
+    ],
+)
+def test_measure_join_preserves_recursive_cte(same_name_table, group_by, expected, catalog, connection):
+    if same_name_table:
+        # Without RECURSIVE the second arm reads this table and stops at department 20.
+        connection.execute("CREATE TABLE ids AS SELECT 10 AS n")
+    query = (
+        "WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n + 10 FROM ids WHERE n < 30) "
+        "SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN ids ON e.deptno = ids.n" + group_by
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+def test_measure_join_keeps_nonrecursive_cte(catalog, connection):
+    connection.execute("CREATE TABLE ids AS SELECT 10 AS n")
+    query = "WITH ids(n) AS (SELECT n + 10 FROM ids) SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN ids ON e.deptno = ids.n"
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10875,)]
 
 
 @pytest.mark.parametrize(
@@ -429,6 +472,49 @@ def test_natural_join_still_rejects_logical_measure_keys(query, implicit_join_ca
 def test_natural_join_keeps_explicit_logical_field_keys(key, expected, implicit_join_catalog, connection):
     query = f"SELECT b.k FROM (SELECT k, m FROM m.a) t NATURAL JOIN (SELECT {key} AS k) b"
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize(
+    ("clause", "expected"),
+    [
+        ("WHERE FALSE GROUP BY ()", [(None, 0)]),
+        ("WHERE FALSE GROUP BY (())", [(None, 0)]),
+        ("WHERE FALSE GROUP BY (), ()", [(None, 0)]),
+        ("WHERE FALSE GROUP BY () HAVING AGG(e.emp_count) = 0", [(None, 0)]),
+        ("WHERE FALSE GROUP BY () HAVING AGG(e.emp_count) > 0", []),
+        ("WHERE FALSE GROUP BY e.deptno", []),
+        ("WHERE FALSE GROUP BY (), e.deptno", []),
+        ("WHERE FALSE", [(None, 0)]),
+        ("GROUP BY ()", [(29025, 14)]),
+    ],
+)
+def test_measure_join_empty_grouping_list(clause, expected, catalog, connection):
+    query = (
+        "SELECT AGG(e.sum_sal), AGG(e.emp_count) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno " + clause
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize("keys", ["(e.deptno, e.job)", "(1, 2)", "(e.deptno, (e.job, ()))", "e.deptno, e.job"])
+def test_measure_join_grouping_list(keys, catalog, connection):
+    query = (
+        "SELECT e.deptno, e.job, AGG(e.sum_sal) FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"WHERE e.deptno = 10 GROUP BY {keys} ORDER BY e.job"
+    )
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.sum_sal)", "SUM(e.sal)")
+
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+def test_measure_join_checks_positions_inside_grouping_list(catalog):
+    query = (
+        "SELECT e.deptno, AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY (1, 3)"
+    )
+
+    with pytest.raises(ValueError, match="GROUP BY position 3 is outside the SELECT list"):
+        expand(query, catalog)
 
 
 @pytest.mark.parametrize("position", [-1, 0, 3])

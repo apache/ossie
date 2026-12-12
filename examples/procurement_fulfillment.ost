@@ -50,7 +50,7 @@ set("doubleDigits", 2);
 executeLower("procurement_fulfillment", {
   "dimensions": ["suppliers.supplier_name"],
   "metrics": ["order_lines.eligible_lines", "order_lines.distinct_eligible_lines", "order_lines.accepted_units", "order_lines.ordered_units", "fulfillment_pct"],
-  "filter": "order_lines.supplier_code = 'V01' AND order_lines.planned_receipt_date >= DATE '2026-11-01' AND order_lines.planned_receipt_date < DATE '2026-12-01'"
+  "filters": ["order_lines.supplier_code = 'V01' AND order_lines.planned_receipt_date >= DATE '2026-11-01' AND order_lines.planned_receipt_date < DATE '2026-12-01'"]
 });
 > {_|
 SELECT
@@ -100,7 +100,7 @@ WHERE line_id = 'D';
 # October contains one confirmed zero-quantity line. Its rate is undefined.
 executeLower("procurement_fulfillment", {
   "metrics": ["order_lines.eligible_lines", "order_lines.ordered_units", "fulfillment_pct"],
-  "filter": "order_lines.line_id = 'F'"
+  "filters": ["order_lines.line_id = 'F'"]
 });
 > {_|
 SELECT

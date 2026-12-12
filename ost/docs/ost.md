@@ -506,6 +506,16 @@ that are deterministic:
   `connect` also forgets the models and views that the script has
   defined.
 
+  In the database that `connect` opens, an `ORDER BY` item that says
+  neither `NULLS FIRST` nor `NULLS LAST` sorts NULL as the largest
+  value: last for `ASC` and first for `DESC`, as *Window ORDER BY NULL
+  Placement* in `core-spec/expression_language.md` requires. DuckDB
+  puts NULL last in both directions by default, so `connect` sets
+  `default_null_order` to `nulls_last_on_asc_first_on_desc`. The
+  setting also applies to the `ORDER BY` of an aggregate function, and
+  to DuckDB functions that sort in descending order, such as
+  `list_sort(l, 'DESC')`.
+
 `createView(name, sql)`
 : Defines a view *name* whose query is *sql*. The query may define
   measures, using `METRIC()`. A query that reads the view is
@@ -570,8 +580,8 @@ that are deterministic:
 
 `lower(model, query)`
 : Returns the lowering of *query*, a query of the Wide Table Query
-  Interface (Layer 3) over the model *model*, in the JSON binding of
-  Section 3.7 of `core-spec/wide_table_semantics.md`. The lowering is
+  Interface (Layer 3) over the model *model*, in the JSON query
+  representation of Section 3.7 of `core-spec/wide_table_semantics.md`. The lowering is
   the Layer 2 query of Section 5 of that specification: a `SELECT`
   over the relations of *model*, with a `LEFT JOIN` for each step of
   each path, that evaluates each metric with `AGG()`. A query whose
