@@ -27,6 +27,7 @@ PYTHON_DIR := python
 OST_DIR := ost
 ONTOLOGY_SCHEMA := ontology/ontology.json
 MAPPING_SCHEMA := ontology/mapping.json
+DEPLOYMENT_SCHEMA := deployment/deployment.json
 DEPENDENCIES ?= uv git
 OPTIONAL_DEPENDENCIES := java
 
@@ -101,6 +102,9 @@ validate: ## Validate all canonical example documents
 	@$(UV) run --no-project validation/validate.py examples/people.ontology.yaml --schema $(ONTOLOGY_SCHEMA)
 	@$(UV) run --no-project validation/validate.py examples/people.semantic_model.yaml
 	@$(UV) run --no-project validation/validate.py examples/people.mapping.yaml --schema $(MAPPING_SCHEMA)
+	@$(UV) run --no-project validation/validate.py examples/sales.semantic_model.yaml
+	@$(UV) run --no-project validation/validate.py examples/sales.prod.deployment.yaml --schema $(DEPLOYMENT_SCHEMA)
+	@$(UV) run --no-project validation/validate.py examples/sales.dev.deployment.yaml --schema $(DEPLOYMENT_SCHEMA)
 	@echo "--- Canonical example validation complete ---"
 
 .PHONY: test-validation

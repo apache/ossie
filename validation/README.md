@@ -20,8 +20,8 @@
 # Ossie validator
 
 `validate.py` validates an Ossie YAML or JSON document against the JSON schema and
-additional semantic checks. It supports semantic models, ontology documents, and
-mapping documents.
+additional semantic checks. It supports semantic models, ontology documents,
+mapping documents, and deployment documents.
 
 The validator reads `.json` files as JSON, including documents referenced by
 mappings. For example, `1e-7` is a number and `"1e-7"` is a string. Other
@@ -36,6 +36,7 @@ uv run validation/validate.py examples/minimal.yaml
 uv run validation/validate.py examples/tpcds_semantic_model.yaml --report
 uv run validation/validate.py examples/flights.yaml --schema ontology/ontology.json
 uv run validation/validate.py examples/flights.mapping.yaml --schema ontology/mapping.json
+uv run validation/validate.py examples/sales.dev.deployment.yaml --schema deployment/deployment.json
 ```
 
 You can also run it directly with Python if `jsonschema`, `pyyaml`, and `sqlglot` are installed:

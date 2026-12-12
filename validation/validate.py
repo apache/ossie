@@ -59,6 +59,15 @@ expression_language.md compares them. An expression alone can map a value type
 or an entity with a simple identifier. A referenced document is checked
 against its own schema first.
 
+Deployment documents (--schema deployment/deployment.json) are cross-checked
+against the semantic model their semantic_model_ref points at: the reference
+names the document it resolves to, every binding names a base dataset of that
+model, no dataset is bound twice, every base dataset has a binding, no binding
+names a derived dataset, and each binding's own source names a table or view.
+Where the portable required source interface of a dataset can be derived, a
+columns or measures entry that matches none of its members is a warning
+(deployment/deployment.md).
+
 nonportable_extensions payloads are not interpreted unless a vendor is named.
 With --vendor NAME the entries of a semantic model or a mapping document carrying
 that vendor_name go to the vendor's own validator, and so do the entries of each
@@ -2906,6 +2915,38 @@ def validate_metric_scoping(data: dict) -> list[str]:
     return errors
 
 
+# One shorthand table-name part (see "String Shorthand" in core-spec/spec.md). Parts
+# exclude ".", so the full match runs in linear time. Keep in step with ossie.models.
+_SHORTHAND_PART = "[^.\\s\"'`\\[\\]();,\u0000-\u001f\u007f-\u009f]+"
+_SHORTHAND_SOURCE = re.compile(f"{_SHORTHAND_PART}(?:\\.{_SHORTHAND_PART})*")
+
+
+def validate_dataset_sources(data: dict) -> list[str]:
+    """Warn about string sources that are not table shorthand.
+
+    Such strings (a query, a quoted name, "db..table") stay valid and keep their
+    meaning. Their interpretation is consumer-specific, so this is a warning.
+    A table name can use kind: table; a query string is not told to.
+    """
+    if not isinstance(data, dict):
+        return []
+    warnings = []
+    for dataset in as_list(data.get("datasets")):
+        if not isinstance(dataset, dict):
+            continue
+        source = dataset.get("source")
+        if isinstance(source, str) and not _SHORTHAND_SOURCE.fullmatch(source):
+            name = dataset.get("name", "<unnamed>")
+            warnings.append(
+                ValidationWarning(
+                    f"[Source] Warning: dataset '{name}' has a string source that is not a table name "
+                    f"in shorthand form, so consumers may read it differently or reject it. "
+                    f"Use kind: table if this names a table; query strings stay valid."
+                )
+            )
+    return warnings
+
+
 FIELD_SCOPE_RULE = (
     "A field expression refers only to columns of its own dataset's source, by unqualified name, "
     "and this version does not support one that refers to a field (spec.md, Name Resolution)."
@@ -3272,6 +3313,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_metric_references(data))
     errors.extend(validate_field_shadowing(data))
     errors.extend(validate_metric_scoping(data))
+    errors.extend(validate_dataset_sources(data))
     errors.extend(validate_field_scoping(data))
     errors.extend(validate_agg_placement(data))
     errors.extend(validate_field_aggregates(data))
@@ -3964,6 +4006,321 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
     return errors
 
 
+def dataset_is_base(dataset: dict) -> bool | None:
+    """Return whether a dataset's own source names a table or view.
+
+    True is a base dataset: a structured kind table source or a string in
+    table shorthand form (deployment/deployment.md, Base and Derived
+    Datasets). False is a derived dataset, whose string source is not table
+    shorthand, such as a query. None when the shape says nothing; the model's
+    own schema reports that.
+    """
+    source = dataset.get("source")
+    if isinstance(source, str):
+        return bool(_SHORTHAND_SOURCE.fullmatch(source))
+    if isinstance(source, dict):
+        return source.get("kind") == "table"
+    return None
+
+
+def required_source_interface(dataset: dict) -> tuple[frozenset[str], frozenset[str]] | None:
+    """Return the portable required source interface of one dataset.
+
+    The columns are the source columns the dataset's portable field
+    expressions name, plus every source.column a portable dataset-scoped
+    metric names outside AGG; the measures are the source measures named in
+    AGG(source.measure) calls (deployment/deployment.md, The Required Source
+    Interface). Names come back in normalized identifier form, the form a
+    deployment's map keys are written in. None when the interface cannot be
+    told: sqlglot is unavailable, a portable expression does not parse, or a
+    member also carries a non-portable dialect entry, whose dependencies only
+    a consumer of that dialect can derive.
+    """
+    if not SQLGLOT_AVAILABLE:
+        return None
+    columns: set[str] = set()
+    measures: set[str] = set()
+    dataset_name = dataset.get("name", "<unnamed>")
+    field_names = _expression_field_names(dataset, PORTABLE_DIALECT)
+    members = [("field", field) for field in as_list(dataset.get("fields"))]
+    members += [("dataset_metric", metric) for metric in as_list(dataset.get("metrics"))]
+    for kind, member in members:
+        if not isinstance(member, dict):
+            continue
+        # An opaque OSSIE_SQL_2026 entry is a dialect entry like any other
+        # (spec_changes.md, #868): its dependencies are just as unknown here.
+        if any(
+            e.dialect != PORTABLE_DIALECT or e.opaque for e in read_expressions(member, kind, dataset_name, include_opaque=True)
+        ):
+            return None
+        for expression in read_expressions(member, kind, dataset_name, PORTABLE_DIALECT):
+            tree, _ = _parse_sql_expression(expression.text, PORTABLE_DIALECT, expression.label())
+            if tree is None:
+                return None
+            inside_agg: set[int] = set()
+            if kind == "dataset_metric":
+                for call in tree.find_all(exp.Agg):
+                    arg = call.this
+                    if source_agg_problem(call, field_names) is None and isinstance(arg, exp.Column):
+                        measures.add(normalized_identifier(_column_idents(arg)[-1]))
+                    inside_agg.update(id(c) for c in call.find_all(exp.Column))
+            for col in iter_columns(tree, PORTABLE_DIALECT):
+                if id(col) in inside_agg:
+                    continue
+                idents = _column_idents(col)
+                if not idents:
+                    continue
+                if kind == "field":
+                    # A field expression's identifiers name source columns
+                    # (spec.md, Name Resolution); a qualified one is reported
+                    # by the field checks and read by nothing.
+                    if not col.table:
+                        columns.add(normalized_identifier(idents[-1]))
+                elif (
+                    col.table and not col.db and _sql_ident(idents[0]) == SOURCE_QUALIFIER and SOURCE_QUALIFIER not in field_names
+                ):
+                    columns.add(normalized_identifier(idents[-1]))
+    return frozenset(columns), frozenset(measures)
+
+
+def _table_source_parts(source) -> tuple[str, ...] | None:
+    """Return the identifier parts of a table source, exactly as written.
+
+    A string in shorthand form splits on its dots; a structured kind table
+    source lists its identifier entries, each a string or an object whose
+    name is one. Any other shape, including a query string, is None.
+    """
+    if isinstance(source, str):
+        if _SHORTHAND_SOURCE.fullmatch(source):
+            return tuple(source.split("."))
+        return None
+    if isinstance(source, dict) and source.get("kind") == "table":
+        parts = []
+        for part in as_list(source.get("identifier")):
+            name = part.get("name") if isinstance(part, dict) else part
+            if not isinstance(name, str):
+                return None
+            parts.append(name)
+        return tuple(parts) if parts else None
+    return None
+
+
+def _ctes_in_scope(table) -> set[tuple[str, bool]]:
+    """Return (written name, quoted) of the CTEs visible to a table reference.
+
+    A CTE binds references in the query it is attached to and, among its
+    sibling CTE definitions, in the ones declared after it; under WITH
+    RECURSIVE a definition also sees itself and its later siblings
+    (PostgreSQL, SELECT, WITH clause). A CTE of an unrelated scope binds
+    nothing. So only WITH clauses found on the reference's own ancestors
+    count, and a non-recursive one entered through a CTE definition offers
+    that definition only the CTEs before it. Engines without a RECURSIVE
+    keyword read a self-reference as recursion where this reads a relation;
+    the caller's check warns rather than fails, so that ambiguity stays a
+    reviewable warning instead of a silent read of the original relation.
+    """
+    exp = sqlglot.exp
+    names: set[tuple[str, bool]] = set()
+    child = table
+    seen: set[int] = set()
+    node = table.parent
+    while node is not None:
+        with_ = node if isinstance(node, exp.With) else (node.args.get("with") or node.args.get("with_"))
+        if isinstance(with_, exp.With) and id(with_) not in seen:
+            seen.add(id(with_))
+            ctes = with_.expressions
+            if node is with_ and isinstance(child, exp.CTE) and not with_.args.get("recursive"):
+                # The reference sits inside a non-recursive CTE definition:
+                # it sees only the CTEs declared before its own.
+                index = next((i for i, cte in enumerate(ctes) if cte is child), len(ctes))
+                ctes = ctes[:index]
+            for cte in ctes:
+                alias = cte.args.get("alias")
+                ident = alias.this if isinstance(alias, exp.TableAlias) else None
+                if isinstance(ident, exp.Identifier) and ident.name:
+                    names.add((ident.name, bool(ident.quoted)))
+        child = node
+        node = node.parent
+    return names
+
+
+def _cte_binds(ident, aliases: set[tuple[str, bool]]) -> bool:
+    """Say whether a one-part reference is bound by one of the visible CTEs.
+
+    The query names no dialect, so a reference counts as bound only when it
+    binds in every engine: two unquoted names compare folded to upper case,
+    since each engine folds both the same way, and two quoted names compare
+    as written. A quoted name next to an unquoted one binds under one
+    engine's folding convention and not another's (lower in PostgreSQL,
+    upper in Snowflake), so the pair is read as the original relation and
+    becomes the caller's reviewable warning rather than a suppression that
+    is wrong somewhere.
+    """
+    for name, quoted in aliases:
+        if quoted != bool(ident.quoted):
+            continue
+        if name == ident.name or (not quoted and name.upper() == ident.name.upper()):
+            return True
+    return False
+
+
+@_quiet_sqlglot()
+def _query_relations(query: str) -> frozenset[tuple[str, ...]]:
+    """Return the relations a query reads, as upper-folded identifier part tuples.
+
+    A one-part reference that names a CTE visible in its own scope is bound
+    there, not read from storage; a CTE of some other scope does not bind it.
+    Needs sqlglot; without it, or when the query does not parse, the query
+    reads as no relations, so the check that uses this degrades to silence
+    rather than guessing.
+    """
+    if not SQLGLOT_AVAILABLE:
+        return frozenset()
+    try:
+        statements = sqlglot.parse(query)
+    except Exception:
+        return frozenset()
+    exp = sqlglot.exp
+    relations = set()
+    for tree in statements:
+        if tree is None:
+            continue
+        for table in tree.find_all(exp.Table):
+            idents = [part for part in table.parts if isinstance(part, exp.Identifier)]
+            if not idents or len(idents) != len(table.parts):
+                continue
+            parts = tuple(ident.name.upper() for ident in idents)
+            if len(idents) == 1 and _cte_binds(idents[0], _ctes_in_scope(table)):
+                continue
+            relations.add(parts)
+    return frozenset(relations)
+
+
+def validate_deployment(data: dict, base: Path | None) -> list[str]:
+    """Cross-check a deployment document against the model it references.
+
+    semantic_model_ref must name the document it points at, every binding must
+    name a base dataset of that model, exactly as the model declares it, no
+    dataset may be bound twice, every base dataset must have a binding, and a
+    derived dataset must have none (deployment/deployment.md, Stage 2 Rules).
+    A binding's own source must name a table or view: a string that is not
+    table shorthand cannot be retargeted in this version, so here it is an
+    error, where the same string on a model's dataset is a warning. Where the
+    portable required source interface of a dataset can be derived, a columns
+    or measures entry that matches none of its members is a warning, the
+    first sign that the model moved on without its deployment. A derived
+    dataset's query whose text reads a relation this deployment retargets,
+    the declared source of a base dataset bound to a different relation, is
+    a warning too: the query is not retargeted, so it still reads the
+    original relation (deployment/deployment.md, Stage 2 Rules). Identifier
+    parts compare folded to upper case there, and the check needs sqlglot:
+    without it, or when a query does not parse, it stays silent.
+    Relative iri are read from base, the deployment document's own directory.
+    A reference that cannot be followed, or whose document fails its schema,
+    skips the cross-checks, see resolve_document_reference and
+    schema_checked_document.
+    """
+    if not isinstance(data, dict) or "sources" not in data or "semantic_model_ref" not in data:
+        return []
+
+    errors: list[str] = []
+    for binding in as_list(data.get("sources")):
+        if not isinstance(binding, dict):
+            continue
+        source = binding.get("source")
+        if isinstance(source, str) and not _SHORTHAND_SOURCE.fullmatch(source):
+            errors.append(
+                f"[Binding] Binding for dataset '{binding.get('dataset', '<unnamed>')}' has a string "
+                f"source that is not a table name in shorthand form. A deployment binds tables and "
+                f"views; a query cannot be retargeted in this version."
+            )
+
+    model_ref = data.get("semantic_model_ref") or {}
+    model, diagnostics = resolve_document_reference(model_ref, base, "semantic_model_ref")
+    errors.extend(diagnostics)
+    model, diagnostics = schema_checked_document(
+        model, "core-spec/ossie-schema.json", "semantic_model_ref", model_ref.get("iri"), "bindings"
+    )
+    errors.extend(diagnostics)
+    if model is None:
+        return errors
+
+    model_name = model.get("name", "<unnamed>")
+    datasets = {d["name"]: d for d in model["datasets"]}
+    bound: set[str] = set()
+    for binding in as_list(data.get("sources")):
+        if not isinstance(binding, dict):
+            continue
+        name = binding.get("dataset")
+        dataset = datasets.get(name)
+        if dataset is None:
+            errors.append(f"[Binding] Binding names dataset '{name}', which model '{model_name}' does not declare")
+            continue
+        if name in bound:
+            errors.append(f"[Binding] Dataset '{name}' is bound more than once")
+        bound.add(name)
+        if dataset_is_base(dataset) is False:
+            errors.append(
+                f"[Binding] Dataset '{name}' is a derived dataset: its source is not a table, and a "
+                f"deployment binds base datasets only. A query cannot be retargeted in this version."
+            )
+            continue
+        interface = required_source_interface(dataset)
+        if interface is None:
+            continue
+        columns, measures = interface
+        for map_key, known, kind_label in (("columns", columns, "column"), ("measures", measures, "measure")):
+            mapping = binding.get(map_key)
+            if not isinstance(mapping, dict):
+                continue
+            for entry in mapping:
+                if entry not in known:
+                    errors.append(
+                        ValidationWarning(
+                            f"[Binding] Warning: {map_key} entry '{entry}' on dataset '{name}' matches "
+                            f"no source {kind_label} the dataset's portable expressions name, so it "
+                            f"renames nothing; the model may have moved on without this deployment"
+                        )
+                    )
+    for name, dataset in datasets.items():
+        if dataset_is_base(dataset) and name not in bound:
+            errors.append(
+                f"[Binding] Base dataset '{name}' has no binding; a deployment binds every base dataset of model '{model_name}'"
+            )
+
+    retargeted: dict[tuple[str, ...], tuple[str, str]] = {}
+    for binding in as_list(data.get("sources")):
+        if not isinstance(binding, dict):
+            continue
+        dataset = datasets.get(binding.get("dataset"))
+        if dataset is None or dataset_is_base(dataset) is not True:
+            continue
+        declared = _table_source_parts(dataset.get("source"))
+        target = _table_source_parts(binding.get("source"))
+        if declared is None or target is None:
+            continue
+        folded = tuple(part.upper() for part in declared)
+        if folded != tuple(part.upper() for part in target):
+            retargeted[folded] = (binding["dataset"], ".".join(declared))
+    if retargeted:
+        for name, dataset in datasets.items():
+            if dataset_is_base(dataset) is not False:
+                continue
+            for relation in sorted(_query_relations(dataset.get("source", ""))):
+                hit = retargeted.get(relation)
+                if hit is not None:
+                    base_name, declared_text = hit
+                    errors.append(
+                        ValidationWarning(
+                            f"[Binding] Warning: derived dataset '{name}' reads '{declared_text}', the "
+                            f"declared source of base dataset '{base_name}', which this deployment binds "
+                            f"to a different relation; a query is not retargeted, so it still reads the "
+                            f"original relation"
+                        )
+                    )
+    return errors
+
+
 VENDOR_VALIDATOR_GROUP = "ossie.vendor_validators"
 
 
@@ -4479,6 +4836,11 @@ def validate_document(
         errors.extend(validate_ontology(data))
     if clean() and isinstance(data, dict) and "concept_mappings" in data:
         errors.extend(validate_mapping(data, base))
+    # A deployment document is recognized by semantic_model_ref together with
+    # sources (deployment/deployment.md); a mapping document carries
+    # semantic_model_ref but never sources.
+    if clean() and isinstance(data, dict) and "sources" in data and "semantic_model_ref" in data:
+        errors.extend(validate_deployment(data, base))
     # A validator is promised a document the checks above accepted; a warning
     # from them does not withhold it.
     if vendors and clean() and isinstance(data, dict):
