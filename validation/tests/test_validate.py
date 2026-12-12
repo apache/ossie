@@ -2716,10 +2716,75 @@ def _ontology_relationship(name: str, role: str, **fields) -> dict:
     }
 
 
+_UNPARSED = "[Reference] Warning: this validator has no parser for derived_by and requires; {} not syntax-checked"
+
+
 def test_ontology_checks_accept_the_flights_example() -> None:
     flights = yaml.safe_load((Path(__file__).parents[2] / "examples/flights.yaml").read_text())
 
-    assert validate_ontology(flights) == []
+    # The one finding counts the example's derived_by and requires expressions.
+    assert validate_ontology(flights) == [_UNPARSED.format("20 expressions")]
+
+
+def test_derived_by_and_requires_expressions_are_counted_in_one_warning() -> None:
+    net = _ontology_relationship("net", "Integer", requires=["Integer >= 0"])
+    total = _ontology_relationship(
+        "total", "Integer", derived_by=["Order.net + Order.tax", "Order.gross"], requires=["Integer >= 0"]
+    )
+    order = _concept("Order", derived_by=["EXISTS ( Order.total )"], requires=["Order.total > 0"], relationships=[net, total])
+    price = _ontology_relationship("price", "Integer", requires=["Integer >= 0"])
+    item = _concept(
+        "Item",
+        derived_by=["EXISTS ( Order.total )"],
+        requires=["Item.price > 0", "Item.quantity > 0"],
+        relationships=[price],
+    )
+    document = _ontology([order, item], requires=["COUNT[Order] > 0", "COUNT[Item] > 0"])
+
+    findings = validate_ontology(document)
+
+    # 2 on the ontology, 2 on Order, 1 on Order.net, 3 on Order.total, 3 on Item, 1 on Item.price
+    assert findings == [_UNPARSED.format("12 expressions")]
+    assert isinstance(findings[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.parametrize(
+    ("requires", "counted"),
+    [(["Order.total > 0"], "1 expression"), (["Order.total > 0", "Order.total < 100"], "2 expressions")],
+)
+def test_the_unparsed_warning_agrees_in_number(requires: list[str], counted: str) -> None:
+    assert validate_ontology(_ontology([_concept("Order", requires=requires)])) == [_UNPARSED.format(counted)]
+
+
+def test_an_ontology_with_no_derived_by_or_requires_expression_gets_no_warning() -> None:
+    order = _concept("Order", derived_by=[], relationships=[_ontology_relationship("nr", "Integer")])
+
+    assert validate_ontology(_ontology([order], requires=[])) == []
+
+
+def test_shapes_that_are_not_lists_or_mappings_are_not_counted() -> None:
+    order = _concept("Order", derived_by="EXISTS ( Order.nr )", relationships=["nr", {"name": "total", "requires": 3}])
+    item = _concept("Item", requires=None, relationships=3)
+
+    assert validate_ontology(_ontology([order, item, "Customer"], requires={"all": "Order.nr > 0"})) == []
+
+
+def test_an_ontology_with_errors_still_gets_the_unparsed_warning() -> None:
+    order = _concept("Order", extends=["Ghost"], requires=["Order.total > 0"])
+
+    assert validate_ontology(_ontology([order])) == [
+        "[Reference] Concept 'Order' extends unknown concept 'Ghost'",
+        _UNPARSED.format("1 expression"),
+    ]
+
+
+def test_ontology_cli_passes_an_expression_it_cannot_read_with_the_warning(run_validator, offline) -> None:
+    document = _ontology([_concept("Order", derived_by=[")) AND AND (( ."])])
+
+    exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 0
+    assert output == f"  {_UNPARSED.format('1 expression')}\nValidation PASSED: model.json\n"
 
 
 @pytest.mark.parametrize("data", [None, [], {}, {"datasets": []}, {"concepts": {"name": "A"}}])

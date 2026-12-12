@@ -805,3 +805,22 @@ def test_quoted_date_under_extension_data_still_loads() -> None:
     document = OssieSemanticModel.from_ossie_yaml(_extension_data_document('    released: "2024-01-01"\n'))
 
     assert document.nonportable_extensions[0].data == {"released": "2024-01-01"}
+
+
+@pytest.mark.parametrize("value", ["1e3", "1.2E5", "-.5", "+12e-3", "08", "0o77", "1.e4", ".5e+3"])
+def test_yaml_quotes_strings_that_yaml_12_reads_as_numbers(document_data: dict, value: str) -> None:
+    document_data["nonportable_extensions"] = [{"vendor_name": "V", "data": {value: [value, 1000]}}]
+    text = OssieSemanticModel.model_validate(document_data).to_ossie_yaml()
+
+    # PyYAML reads an unquoted 1e3 as a string, so a PyYAML round trip alone would miss this.
+    scalars = [token for token in yaml.scan(text) if isinstance(token, yaml.ScalarToken) and token.value == value]
+    assert len(scalars) == 2
+    assert all(not token.plain for token in scalars)
+    assert yaml.safe_load(text) == document_data
+
+
+def test_yaml_preserves_unicode_next_line_in_strings(document_data: dict) -> None:
+    document_data["description"] = "first\u0085second"
+    document = OssieSemanticModel.model_validate(document_data)
+
+    assert OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml()) == document

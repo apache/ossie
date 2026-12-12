@@ -315,12 +315,16 @@ def test_json_open_objects_preserve_decimal_numbers(document_type, document: str
     assert json.loads(round_tripped, parse_float=Decimal) == json.loads(document, parse_float=Decimal)
 
 
-def test_json_decimal_exports_as_a_yaml_number() -> None:
+def test_yaml_export_preserves_a_decimal_and_a_numeric_looking_string() -> None:
     document = OssieSemanticModel.from_ossie_json(
-        """{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],"ai_context":{"precise":1.0000000000000001}}"""
+        """{"version":"0.3.0.dev0","name":"1e3","datasets":[{"name":"orders","source":"orders"}],"ai_context":{"precise":1.0000000000000001}}"""
     )
     root = yaml.compose(document.to_ossie_yaml())
     assert isinstance(root, yaml.MappingNode)
+    name = next(value for key, value in root.value if key.value == "name")
+    assert name.value == "1e3"
+    assert name.tag == "tag:yaml.org,2002:str"
+    assert name.style in {"'", '"'}
     ai_context = next(value for key, value in root.value if key.value == "ai_context")
     assert isinstance(ai_context, yaml.MappingNode)
     precise = next(value for key, value in ai_context.value if key.value == "precise")
@@ -483,3 +487,37 @@ def test_subclass_validators_can_read_the_loader_context_as_a_dict(load, dump) -
         {"name": "parent", "from": "orders", "to": "orders", "from_columns": ["parent_id"], "to_columns": ["id"]}
     ]
     assert load(dump(data)).relationships[0].from_dataset == "orders"
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("!!set {a: null}", "the root"),
+        (_YAML_MODEL.replace("name: sales", "name: !!binary c2FsZXM="), "name"),
+        (_YAML_MODEL + "    primary_key: !!set {a: null, b: null}\n", "datasets[0].primary_key"),
+        (_YAML_MODEL + "ai_context: {synonyms: !!set {a: null}}\n", "ai_context.synonyms"),
+        (
+            _YAML_MODEL + "relationships:\n"
+            "- name: parent\n"
+            "  from: orders\n"
+            "  to: orders\n"
+            "  from_columns: !!set {parent_id: null, region: null}\n"
+            "  to_columns: [id, region]\n",
+            "relationships[0].from_columns",
+        ),
+    ],
+)
+def test_document_loader_rejects_yaml_values_that_pydantic_coerces(text: str, path: str) -> None:
+    with pytest.raises(ValueError, match="JSON cannot represent") as error:
+        OssieSemanticModel.from_ossie_yaml(text)
+    assert path in str(error.value)
+
+
+def test_python_construction_still_accepts_bytes_and_sets() -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["name"] = b"sales"
+    data["datasets"][0]["primary_key"] = {"id"}
+
+    model = OssieSemanticModel.model_validate(data)
+    assert model.name == "sales"
+    assert model.datasets[0].primary_key == ["id"]
