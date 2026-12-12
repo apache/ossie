@@ -97,8 +97,11 @@ def _invalid_below(
     """
     if isinstance(node, float) and not math.isfinite(node):
         return [(path, _NON_FINITE)]
-    if extension_data and node is not None and not isinstance(node, _JSON_TYPES):
-        return [(path, _NOT_JSON)]
+    # Pydantic would decode !!binary into a string or turn an unordered
+    # !!set into a list. Only free-form ai_context extras allow YAML types.
+    require_json = extension_data or not free_form
+    if require_json and node is not None and not isinstance(node, _JSON_TYPES):
+        return [(path or "the root", _NOT_JSON)]
     if not isinstance(node, (dict, list)):
         return []
     if id(node) in active:
@@ -111,7 +114,7 @@ def _invalid_below(
     found: list[tuple[str, str]] = []
     if isinstance(node, dict):
         for key, value in node.items():
-            if extension_data and not isinstance(key, str):
+            if require_json and not isinstance(key, str):
                 where = f"{path}[{key!r}]" if path else repr(key)
                 found.append((where, _NOT_STRING_KEY))
             else:
@@ -124,10 +127,10 @@ def _invalid_below(
                 # Null is legal inside nonportable_extensions data. The data
                 # property itself stays required; only values under that object
                 # may be null. A non-finite number is still rejected. A YAML
-                # date, set, or bytes value is rejected only under data, not
-                # under ai_context extras. Nested extras reset ai_context, so
-                # the first turn-on also requires not free_form. An ontology's
-                # annotations hold any JSON too, so they follow the same rules.
+                # date, set, or bytes value is allowed only under ai_context
+                # extras. Nested extras reset ai_context, so the first turn-on
+                # also requires not free_form. An ontology's annotations hold
+                # any JSON too, so they follow the same rules.
                 found += _invalid_below(
                     value,
                     where,
@@ -592,10 +595,10 @@ class OssieDocument(BaseModel):
         ontology mapping's ``semantic_model``), a non-finite number, a cyclic alias,
         a relationship keyed by the Python field name ``from_dataset`` rather than
         ``from`` (``model_validate`` and ``model_validate_json`` accept either), and
-        under ``nonportable_extensions`` ``data`` or an ontology's ``annotations``
-        any non-JSON value (such as a YAML date, timestamp, time, set, bytes, or
-        ``!!omap``/``!!pairs`` tuple) or a non-string mapping key. A
-        null inside those objects is kept; they hold arbitrary JSON. YAML merge
+        outside free-form ``ai_context`` extras any non-JSON value (such as a YAML
+        date, timestamp, set, bytes, or ``!!omap``/``!!pairs`` tuple) or a non-string
+        mapping key. A null inside ``nonportable_extensions`` ``data`` or an
+        ontology's ``annotations`` is kept; they hold arbitrary JSON. YAML merge
         overrides remain supported. The field types reject the rest of the schema.
 
         A diagnostic lists at most :data:`_MAX_REPORTED` paths and counts the rest, so
