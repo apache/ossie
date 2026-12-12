@@ -395,3 +395,37 @@ def test_subclass_validators_can_read_the_loader_context_as_a_dict(load, dump) -
         {"name": "parent", "from": "orders", "to": "orders", "from_columns": ["parent_id"], "to_columns": ["id"]}
     ]
     assert load(dump(data)).relationships[0].from_dataset == "orders"
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("!!set {a: null}", "the root"),
+        (_YAML_MODEL.replace("name: sales", "name: !!binary c2FsZXM="), "name"),
+        (_YAML_MODEL + "    primary_key: !!set {a: null, b: null}\n", "datasets[0].primary_key"),
+        (_YAML_MODEL + "ai_context: {synonyms: !!set {a: null}}\n", "ai_context.synonyms"),
+        (
+            _YAML_MODEL + "relationships:\n"
+            "- name: parent\n"
+            "  from: orders\n"
+            "  to: orders\n"
+            "  from_columns: !!set {parent_id: null, region: null}\n"
+            "  to_columns: [id, region]\n",
+            "relationships[0].from_columns",
+        ),
+    ],
+)
+def test_document_loader_rejects_yaml_values_that_pydantic_coerces(text: str, path: str) -> None:
+    with pytest.raises(ValueError, match="JSON cannot represent") as error:
+        OssieSemanticModel.from_ossie_yaml(text)
+    assert path in str(error.value)
+
+
+def test_python_construction_still_accepts_bytes_and_sets() -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+    data["name"] = b"sales"
+    data["datasets"][0]["primary_key"] = {"id"}
+
+    model = OssieSemanticModel.model_validate(data)
+    assert model.name == "sales"
+    assert model.datasets[0].primary_key == ["id"]
