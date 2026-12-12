@@ -48,6 +48,12 @@ including keys in nested objects, so an earlier value is not silently lost.
 The YAML loader preserves aliases, repeated merge directives and explicit
 overrides of merged keys.
 
+In a document, write the relationship key as `from`: `from_ossie_yaml()` and
+`from_ossie_json()` reject the Python name `from_dataset`, and so does the schema.
+Constructors, `model_validate()` and `model_validate_json()` accept either name.
+Output written with `by_alias=False` uses `from_dataset`, so it does not load back
+as a document.
+
 `OssieOntologyModel` mirrors `ontology/ontology.json`: concepts
 (`OssieConceptComponent`), the relationships among them
 (`OssieOntologyRelationship`, distinct from the dataset join `OssieRelationship`),
