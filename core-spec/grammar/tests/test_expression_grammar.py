@@ -87,7 +87,7 @@ def portable_expressions(node):
 
 
 def example_expressions():
-    for path in sorted(EXAMPLES.glob("*.yaml")):
+    for path in sorted([*EXAMPLES.glob("*.yaml"), *EXAMPLES.glob("*.json")]):
         for text in portable_expressions(yaml.safe_load(path.read_text(encoding="utf-8"))):
             yield f"{path.name}: {text}", text
 

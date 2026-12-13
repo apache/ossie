@@ -119,7 +119,11 @@ def _model() -> dict:
     }
 
 
-_REPORT = """\
+# The six entries hold 169 characters. The rest of the model holds 1140 and the
+# version, whose length changes from one release to the next.
+_REPORT_SHARE = 169 / (169 + 1140 + len(_model()["version"]))
+
+_REPORT = f"""\
 Portability report:
   Fields: 7, by most portable form: OSSIE_SQL_2026 3, ANSI_SQL 3, other 1
   Metrics: 3, by most portable form: OSSIE_SQL_2026 1, ANSI_SQL 1, other 1
@@ -131,7 +135,7 @@ Portability report:
   Other dialects only:
     Field 'orders.region' (SNOWFLAKE)
     Metric 'orders.order_count' (DAX, MDX)
-  nonportable_extensions: 6 entries, 12.8% of the document
+  nonportable_extensions: 6 entries, {_REPORT_SHARE:.1%} of the document
     on: model 2, dataset 1, field 1, metric 1, relationship 1
     vendors: ACME 2, MIDL 3, ZETA 1
 """
@@ -372,6 +376,10 @@ def test_the_report_names_what_has_no_portable_form() -> None:
     lines = _VALIDATE.format_portability_report(_VALIDATE.portability_report(_model()))
 
     assert "\n".join(lines) + "\n" == _REPORT
+
+
+def test_the_share_in_the_expected_report_is_the_share_of_the_model() -> None:
+    assert _share(_model()) == _REPORT_SHARE
 
 
 def test_a_portable_model_lists_no_names() -> None:

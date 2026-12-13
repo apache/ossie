@@ -106,14 +106,14 @@ the first one does not already say.
 | `description` | string | No | Human-readable description |
 | `ai_context` | string/object | No | Additional context for AI tools |
 | `requires` | list | No | Expressions that constrain the population of this ontology; each must be non-empty and listed once |
-| `ontology` | list | Yes | Concepts and relationships they group that form this ontology |
+| `concepts` | list | Yes | Concepts and relationships they group that form this ontology |
 | `prefixes` | object | No | Namespace prefixes used to abbreviate [IRIs](#global-identifiers); each prefix's IRI must be non-empty |
 | `ontology_mappings` | list | No | Deprecated; accepted only so existing documents continue to validate. Write mappings as [mapping documents](#mapping-documents) instead |
 | `annotations` | object | No | Open set of annotations for data not covered by this spec (see [Annotations](#annotations)) |
 
-Each component of an ontology declares a concept and lists the relationships where that
-concept plays the first role. The concept's name is the value of the `concept` field, and
-the concept's remaining fields are declared alongside it.
+Each entry of `concepts` declares a concept and lists the relationships where that concept
+plays the first role. The concept's name is the value of the `name` field, and the concept's
+remaining fields are declared alongside it.
 
 ### Concepts
 
@@ -125,7 +125,7 @@ Concepts have the following schema:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `concept` | string | Yes | Unique name of this concept; must be non-empty |
+| `name` | string | Yes | Unique name of this concept; must be non-empty |
 | `type` | ConceptType | Yes | Entity type or value type |
 | `description` | string | No | Human-readable description |
 | `extends` | list | No | Names of this concept's supertypes; each must be non-empty and listed once |
@@ -152,11 +152,11 @@ implicitly extends the built-in concept `Any`.
 This ontology snippet:
 ```yaml
 name: EnterpriseOntology
-ontology:
-  - concept: SocialSecurityNr
+concepts:
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]
-  - concept: Employee
+  - name: Employee
     type: EntityType
     extends: [Person]
 ```
@@ -186,8 +186,8 @@ Each relationship is uniquely identified by prepending its declared name with th
 concept. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     identify_by: [ nr ]
     relationships:
@@ -229,8 +229,8 @@ using this schema:
 For instance, in:
 
 ```yaml
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     relationships:
       - name: files_married_joint
@@ -253,8 +253,8 @@ any additional role whose player's name does not distinguish it from other roles
 the same relationship. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Store
+concepts:
+  - name: Store
     type: EntityType
     relationships:
       - name: ships_to_in_days
@@ -309,8 +309,8 @@ relationship as a view whose objects or links are derived from those of other co
 relationships. For instance:
 
 ```yaml
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     relationships:
       - name: parent_of
@@ -359,8 +359,8 @@ A derived concept is one whose population is derived from that of its supertype 
 using one or more expressions. For instance:
 
 ```yaml
-ontology:
-  - concept: Employee
+concepts:
+  - name: Employee
     type: EntityType
     extends: [Person]
     derived_by: [ "EXISTS ( Person.earns )" ]
@@ -376,8 +376,8 @@ by declaring conditions that must hold over their populations. When applied to a
 expression must reference the concept, as in:
 
 ```yaml
-ontology:
-  - concept: SocialSecurityNr
+concepts:
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]
     requires: [ "0 < SocialSecurityNr", "SocialSecurityNr <= 999999999" ]
@@ -387,8 +387,8 @@ When applied to a relationship, each expression must reference one or more roles
 relationship. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Item
+concepts:
+  - name: Item
     type: EntityType
     relationships:
       - name: offers_in
@@ -431,8 +431,8 @@ name: OrganizationOntology
 prefixes:
   foaf: http://xmlns.com/foaf/0.1/
   org: http://www.w3.org/ns/org#
-ontology:
-  - concept: Agent
+concepts:
+  - name: Agent
     type: EntityType
     iri: foaf:Agent
     description: "A generic agent (person, organization, etc.)"
@@ -443,10 +443,10 @@ ontology:
           - concept: Homepage
         multiplicity: ManyToOne
         verbalizes: [ "{Agent} has {Homepage}" ]
-  - concept: Homepage
+  - name: Homepage
     type: ValueType
     extends: [String]
-  - concept: Organization
+  - name: Organization
     type: EntityType
     extends: [Agent]
     iri: http://www.w3.org/ns/org#Organization
@@ -486,8 +486,8 @@ prefixes:
   rdfs: "http://www.w3.org/2000/01/rdf-schema#"
   owl: "http://www.w3.org/2002/07/owl#"
   vs: "http://www.w3.org/2003/06/sw-vocab-status/ns#"
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     description: A person.
     iri: foaf:Person
@@ -584,12 +584,12 @@ When the concept is a value type or an entity type with a simple identifier, the
 a SQL expression. For instance, given this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: SocialSecurityNr
+concepts:
+  - name: SocialSecurityNr
     type: ValueType
     extends: [ Integer ]
     requires: [ "0 < SocialSecurityNr", "SocialSecurityNr <= 999999999" ]
-  - concept: Person
+  - name: Person
     type: EntityType
     identify_by: [ nr ]
     relationships:
@@ -632,8 +632,8 @@ Referent mappings have the following schema:
 For instance, consider this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: OrderLineItem
+concepts:
+  - name: OrderLineItem
     type: EntityType
     identify_by: [ "nr", "order" ]
     requires: [ "OrderLineItem.nr", "OrderLineItem.order" ]
@@ -694,8 +694,8 @@ relationship, and so forth.
 For instance, this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: Item
+concepts:
+  - name: Item
     type: EntityType
     identify_by: [ nr ]
     relationships:
@@ -756,6 +756,10 @@ though `Store` plays a role in three of the relationships.
 ## Version History
 
 - **0.3.0.dev0** (Unreleased; started as 0.2.0.dev0 on 2026-05-29): Basic support for ontologies and logical schema mappings
+  - Breaking: the root `ontology` list is renamed to `concepts`.
+  - Breaking: a concept declares its name in `name`, not `concept`, like relationships, roles
+    and the ontology itself. `concept` keeps its meaning wherever it refers to a concept: a role's
+    player, and the concept a concept mapping or object mapping maps to.
   - Breaking: each ontology map's `semantic_model` now requires its own `version`.
   - Breaking: names, IRIs, prefix IRIs and expressions can no longer be empty strings.
   - Breaking: `extends`, `identify_by`, `verbalizes`, and `requires` and `derived_by` wherever
