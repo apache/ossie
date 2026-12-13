@@ -1008,6 +1008,45 @@ FROM scott.emp AS staff
 executeExpand(select agg(nope) from m.staff);
 > error: unknown measure nope
 
+expand(select distinct sum_sal from m.staff);
+> error: DISTINCT over unevaluated measure sum_sal
+expand((select sum_sal from m.staff) union all (select sum_sal from m.staff));
+> error: UNION ALL over unevaluated measure sum_sal
+expand(select sum_sal from m.staff union select sum_sal from m.staff);
+> error: UNION over unevaluated measure sum_sal
+expand((select sum_sal from m.staff) intersect (select sum_sal from m.staff));
+> error: INTERSECT over unevaluated measure sum_sal
+expand(select sum_sal from m.staff except select sum_sal from m.staff);
+> error: EXCEPT over unevaluated measure sum_sal
+expand((select agg(sum_sal) as s from m.staff) union all (select agg(sum_sal) as s from m.staff));
+> {_|
+(
+  SELECT
+    SUM(sal) AS s
+  FROM scott.emp AS staff
+)
+UNION ALL
+(
+  SELECT
+    SUM(sal) AS s
+  FROM scott.emp AS staff
+)
+|_} : string
+expand((select deptno from m.staff) union all (select deptno from m.staff));
+> {_|
+(
+  SELECT
+    deptno
+  FROM scott.emp AS staff
+)
+UNION ALL
+(
+  SELECT
+    deptno
+  FROM scott.emp AS staff
+)
+|_} : string
+
 # Errors.
 expand(select agg(nope) from m.staff);
 > error: unknown measure nope

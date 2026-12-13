@@ -432,7 +432,30 @@ def _expand_select(
     output = _project_measures(select, alias, measures)
     if output and select.args.get("distinct"):
         raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
+    if output and (set_op := _enclosing_set_operator(select)) is not None:
+        raise ValueError(f"{_set_operator_label(set_op)} over unevaluated measure " + ", ".join(output))
     return output
+
+
+def _enclosing_set_operator(select: exp.Select) -> exp.Union | exp.Intersect | exp.Except | None:
+    """Return the set operator of which ``select`` is a branch, if any.
+
+    Parentheses around a branch are a Subquery wrapper in sqlglot; walk
+    through those only, so a SELECT inside a derived table used by an
+    outer query is not treated as a set-operator branch.
+    """
+    node = select.parent
+    while isinstance(node, exp.Subquery):
+        node = node.parent
+    if isinstance(node, (exp.Union, exp.Intersect, exp.Except)):
+        return node
+    return None
+
+
+def _set_operator_label(node: exp.Union | exp.Intersect | exp.Except) -> str:
+    """Return the SQL spelling of a set operator for error messages."""
+    name = {exp.Union: "UNION", exp.Intersect: "INTERSECT", exp.Except: "EXCEPT"}[type(node)]
+    return name if node.args.get("distinct") else f"{name} ALL"
 
 
 def _uses_measures(
