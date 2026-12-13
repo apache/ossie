@@ -97,7 +97,7 @@ datasets:
         ai_context:
           synonyms:
             - "store"
-            - "store location"
+            - "store key"
 
       - name: ss_quantity
         expression:
@@ -136,7 +136,7 @@ datasets:
         datatype: Decimal
         ai_context:
           synonyms:
-            - "net profit"
+            - "profit per sale"
             - "margin"
 
     # Dataset-scoped metric: aggregates this dataset's own declared field by
@@ -433,7 +433,7 @@ datasets:
         ai_context:
           synonyms:
             - "city"
-            - "store city"
+            - "store location"
 
       - name: s_state
         expression:
@@ -519,7 +519,7 @@ metrics:
     datatype: Decimal
     ai_context:
       synonyms:
-        - "total profit"
+        - "net profit"
         - "total earnings"
 
   - name: customer_lifetime_value
