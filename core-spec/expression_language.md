@@ -625,7 +625,7 @@ because the rules are fixed a converter can emit it:
 | `GREATEST` | `GREATEST(x, y, ...)` | Maximum of arguments |
 | `LEAST` | `LEAST(x, y, ...)` | Minimum of arguments |
 
-Ossie supports the `GREATEST` and `LEAST` functions as defined by SQL:2023 (ISO/IEC 9075-2:2023, optional feature T054).
+Ossie supports the `GREATEST` and `LEAST` functions as defined by SQL:2023 (ISO/IEC 9075-2:2023, optional feature T054): the result is NULL if any argument is NULL.
 
 ---
 

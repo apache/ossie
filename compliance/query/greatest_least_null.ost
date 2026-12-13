@@ -88,11 +88,49 @@ ORDER BY
 +--------+---------+---------+---------+---------+
 
 # ----------------------------------------------------------------------------
+# A NULL argument in any position makes the result NULL.
+# Question: What is the greater of commission and salary, and the greatest and
+#   least of salary, commission and 1000, for each employee of department 30?
+# The NULL commission of BLAKE and JAMES is the first argument of g_first and
+# the second of three in g3 and l3. All three are NULL for them.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         GREATEST(comm, sal) AS g_first,
+         GREATEST(sal, comm, 1000) AS g3,
+         LEAST(comm, sal, 1000) AS l3
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY ename);
+> {_|
+SELECT
+  ename,
+  CASE WHEN comm IS NULL OR sal IS NULL THEN NULL ELSE GREATEST(comm, sal) END AS g_first,
+  CASE WHEN sal IS NULL OR comm IS NULL OR 1000 IS NULL THEN NULL ELSE GREATEST(sal, comm, 1000) END AS g3,
+  CASE WHEN comm IS NULL OR sal IS NULL OR 1000 IS NULL THEN NULL ELSE LEAST(comm, sal, 1000) END AS l3
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  ename
+|_} : string
++--------+---------+---------+---------+
+| ename  | g_first | g3      | l3      |
++--------+---------+---------+---------+
+| ALLEN  | 1600.00 | 1600.00 |  300.00 |
+| BLAKE  |         |         |         |
+| JAMES  |         |         |         |
+| MARTIN | 1400.00 | 1400.00 | 1000.00 |
+| TURNER | 1500.00 | 1500.00 |    0.00 |
+| WARD   | 1250.00 | 1250.00 |  500.00 |
++--------+---------+---------+---------+
+
+# ----------------------------------------------------------------------------
 # NULL results are not counted.
 # Question: For how many employees is the greater of salary and commission
 #   known?
-# Four of the 14 employees have a commission. An engine that skips NULLs
-# counts all 14.
+# Four of the 14 employees have a non-NULL commission. An engine that skips
+# NULLs counts all 14.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT COUNT(GREATEST(sal, comm)) AS g_count,

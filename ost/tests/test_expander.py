@@ -427,3 +427,14 @@ def test_greatest_and_least_are_null_if_any_argument_is_null(expression: str, ex
     # feature T054, NULL if any argument is NULL. DuckDB's skip NULLs.
     result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
     assert f"  {expected} AS x\n" in result
+
+
+def test_greatest_and_least_are_wrapped_once_on_a_second_expansion() -> None:
+    # executeLower expands the SQL that the lowering wrote in the same
+    # dialect, so a call the expander already wrapped stays as it is.
+    once = expand("SELECT GREATEST(sal, comm) AS g, LEAST(comm, sal, 1000) AS l FROM m.staff", staff_catalog())
+    twice = expand(once, staff_catalog())
+    # The second expansion may lay the CASE out on several lines.
+    for sql in (once, twice):
+        assert sql.count("CASE") == 2
+        assert "ELSE CASE" not in " ".join(sql.split())
