@@ -117,6 +117,20 @@ def test_star_keeps_a_hidden_measure_input_separate(items, cte, staff_connection
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(0, 70)]
 
 
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal", "0 AS sal, *", "0 AS sal, deptno, s"])
+@pytest.mark.parametrize(
+    ("prefix", "relation"),
+    [
+        ("", "(SELECT * FROM (SELECT deptno, sum_sal AS s FROM m.staff) v) t"),
+        ("WITH v AS (SELECT deptno, sum_sal AS s FROM m.staff), t AS (SELECT v.* FROM v) ", "t"),
+        ("WITH v AS (SELECT deptno, sum_sal AS s FROM m.staff), w AS (SELECT * FROM v) ", "(SELECT w.* FROM w) t"),
+    ],
+)
+def test_plain_star_forwards_logical_names_through_subqueries(prefix, relation, items, staff_connection):
+    query = f"{prefix}SELECT deptno, SUM(sal), AGG(s) FROM (SELECT {items} FROM {relation}) u GROUP BY deptno ORDER BY deptno"
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 0, 30), (20, 0, 40)]
+
+
 @pytest.mark.parametrize(
     ("items", "outer", "expected"),
     [

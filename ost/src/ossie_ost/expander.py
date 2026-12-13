@@ -919,6 +919,15 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     return source
 
 
+def _plain_star(item: exp.Expression, relation: exp.Expression) -> bool:
+    star = item.this if isinstance(item, exp.Column) else item
+    return (
+        isinstance(star, exp.Star)
+        and not any(star.args.values())
+        and (not isinstance(item, exp.Column) or item.table.lower() == relation.alias_or_name.lower())
+    )
+
+
 def _expand_shadowed_star(
     select: exp.Select,
     relation: exp.Expression,
@@ -926,8 +935,7 @@ def _expand_shadowed_star(
     outputs: dict[int, _QueryOutput],
 ) -> None:
     """Expand a plain star if a SELECT alias would shadow a hidden measure input."""
-    aliases = {item.alias.lower() for item in select.expressions if item.alias}
-    if not aliases or not any(item.is_star for item in select.expressions):
+    if not any(item.is_star for item in select.expressions):
         return
     output, column_aliases = _query_output(relation, ctes, outputs)
     if output is None or column_aliases or "*" in output.columns:
@@ -937,8 +945,15 @@ def _expand_shadowed_star(
     if len(visible) != len(output.columns):
         return  # Unknown or duplicate names cannot be expanded unambiguously.
 
+    # A plain SELECT * forwards the same logical names. An outer star
+    # must not see the backing columns introduced by measure projection.
+    if len(select.expressions) == 1 and _plain_star(select.expressions[0], relation):
+        outputs[id(select)].columns = output.columns.copy()
+        return
+
     # For example, (SELECT sum_sal FROM emp) projects sal for SUM(sal).
     # In SELECT 0 AS sal, t.*, only sum_sal belongs to the logical star.
+    aliases = {item.alias.lower() for item in select.expressions if item.alias}
     hidden = aliases - visible
     if not any(
         column.name.lower() in hidden
@@ -951,12 +966,7 @@ def _expand_shadowed_star(
     # Let _project_measures allocate aliases as it would for an explicit list.
     items = []
     for item in select.expressions:
-        star = item.this if isinstance(item, exp.Column) else item
-        if (
-            isinstance(star, exp.Star)
-            and not any(star.args.values())
-            and (not isinstance(item, exp.Column) or item.table.lower() == relation.alias_or_name.lower())
-        ):
+        if _plain_star(item, relation):
             items.extend(exp.column(name, quoted=True) for name in names)
         else:
             items.append(item)
