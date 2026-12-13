@@ -120,12 +120,27 @@ def test_cli_compares_json_numbers_exactly(tmp_path, monkeypatch, capsys, value,
     assert caught.value.code == expected_exit
 
 
-@pytest.mark.parametrize(("value", "expected_exit"), [("0.29", 0), ("0.291", 1)])
-def test_cli_validates_yaml_floats_against_decimal_schema(tmp_path, monkeypatch, capsys, value, expected_exit):
+@pytest.mark.parametrize(
+    ("value", "constraint", "expected_exit"),
+    [
+        ("0.29", '"multipleOf": 0.01', 0),
+        ("0.291", '"multipleOf": 0.01', 1),
+        ("1.0000000000000001", '"maximum": 1', 1),
+        ("12345678901234567890.12345", '"const": 12345678901234567890.12345', 0),
+        ("12345678901234567890.12345", '"enum": [12345678901234567890.12345]', 0),
+        ("12345678901234567890.12346", '"enum": [12345678901234567890.12345]', 1),
+        ("1:30.5", '"const": 90.5', 0),
+        ("1.0e+400", '"const": 1e400', 0),
+        ("1.0e-400", '"exclusiveMinimum": 0', 0),
+        ('"1e3"', '"type": "string"', 0),
+        ("1e3", '"type": "string"', 0),
+    ],
+)
+def test_cli_validates_yaml_floats_against_decimal_schema(tmp_path, monkeypatch, value, constraint, expected_exit):
     model_path = tmp_path / "model.yaml"
     schema_path = tmp_path / "schema.json"
     model_path.write_text(f"value: {value}\n", encoding="utf-8")
-    schema_path.write_text('{"properties": {"value": {"multipleOf": 0.01}}}', encoding="utf-8")
+    schema_path.write_text('{"properties": {"value": {' + constraint + "}}}", encoding="utf-8")
     monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model_path), "--schema", str(schema_path)])
 
     with pytest.raises(SystemExit) as caught:

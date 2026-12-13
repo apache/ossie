@@ -505,7 +505,24 @@ class _ValidatingLoader(UniqueKeyLoader):
             raise yaml.constructor.ConstructorError(None, None, f"cannot build {node.value!r} as {tag}", node.start_mark) from e
 
 
-def load_yaml_named(text: str, name: str):
+class _SchemaLoader(_ValidatingLoader):
+    """Read decimal YAML float tokens without first rounding them to binary floats."""
+
+    def construct_decimal(self, node):
+        text = self.construct_scalar(node).replace("_", "")
+        try:
+            value = Decimal(text)
+        except InvalidOperation:
+            # Let PyYAML handle its own syntax, such as .inf and sexagesimal values.
+            number = self.construct_yaml_float(node)
+            return Decimal(str(number)) if math.isfinite(number) else number
+        return value if value.is_finite() else self.construct_yaml_float(node)
+
+
+_SchemaLoader.add_constructor("tag:yaml.org,2002:float", _SchemaLoader.construct_decimal)
+
+
+def load_yaml_named(text: str, name: str, *, exact_numbers: bool = False):
     """Parse text with _ValidatingLoader, naming the source in any parser mark.
 
     yaml.load() names a str source "<unicode string>", which drops the path from
@@ -515,7 +532,7 @@ def load_yaml_named(text: str, name: str):
     a stream, so a named StringIO would name the file but lose the snippet.
     """
     try:
-        loader = _ValidatingLoader(text)
+        loader = (_SchemaLoader if exact_numbers else _ValidatingLoader)(text)
     except yaml.reader.ReaderError as e:
         # Reader.__init__ rejects an unprintable character (a NUL decodes as
         # valid UTF-8 and gets this far) before the name below can be set.
@@ -539,7 +556,7 @@ def _load_document(text: str, path: Path, *, exact_numbers: bool = False):
         if exact_numbers:
             options["parse_float"] = Decimal
         return json.loads(text, **options)
-    return load_yaml_named(text, str(path))
+    return load_yaml_named(text, str(path), exact_numbers=exact_numbers)
 
 
 # Ossie schemas reference one another by raw GitHub URL or canonical $id.
@@ -604,7 +621,7 @@ def _decimal_number(value: object) -> Decimal | None:
 
 def _schema_numbers(value: object, seen: dict[int, object] | None = None) -> object:
     """Copy finite floats as decimals for schema validation without changing runtime data."""
-    if seen is None and not _has_finite_float(value):
+    if seen is None and not _has_float(value):
         return value
     if isinstance(value, float) and math.isfinite(value):
         return Decimal(str(value))
@@ -626,9 +643,9 @@ def _schema_numbers(value: object, seen: dict[int, object] | None = None) -> obj
     return copied_list
 
 
-def _has_finite_float(value: object, seen: set[int] | None = None) -> bool:
+def _has_float(value: object, seen: set[int] | None = None) -> bool:
     if isinstance(value, float):
-        return math.isfinite(value)
+        return True
     if not isinstance(value, (dict, list)):
         return False
     if seen is None:
@@ -638,7 +655,7 @@ def _has_finite_float(value: object, seen: set[int] | None = None) -> bool:
         return False
     seen.add(identity)
     values = value.values() if isinstance(value, dict) else value
-    return any(_has_finite_float(item, seen) for item in values)
+    return any(_has_float(item, seen) for item in values)
 
 
 def _exact_multiple_of(validator, divisor, instance, schema):
@@ -4562,7 +4579,7 @@ def validate_document(
     # Same severity as a schema type error. The schema does not describe keys
     # under data, so dates and non-finite floats are caught here. Portable
     # checks below still do not read the payload.
-    errors.extend(validate_extension_data(data if schema_data is None else schema_data))
+    errors.extend(validate_extension_data(schema_data))
 
     def clean() -> bool:
         # A warning is in the same list but must not stop the checks that follow.
@@ -4606,8 +4623,8 @@ def validate_file(
         data = _load_document(model_text, yaml_path)
         schema_data = (
             _load_document(model_text, yaml_path, exact_numbers=True)
-            if yaml_path.suffix.lower() == ".json"
-            else _schema_numbers(data)
+            if yaml_path.suffix.lower() == ".json" or _has_float(data)
+            else data
         )
     except ValueError as e:
         print(f"Error: Invalid JSON: {yaml_path}: {e}")
