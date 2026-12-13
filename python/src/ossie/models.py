@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterator
 from enum import Enum
 from typing import Annotated, Any, Literal, Self
@@ -97,8 +98,11 @@ def _invalid_below(
     """
     if isinstance(node, float) and not math.isfinite(node):
         return [(path, _NON_FINITE)]
-    if extension_data and node is not None and not isinstance(node, _JSON_TYPES):
-        return [(path, _NOT_JSON)]
+    # Pydantic would decode !!binary into a string or turn an unordered
+    # !!set into a list. Only free-form ai_context extras allow YAML types.
+    require_json = extension_data or not free_form
+    if require_json and node is not None and not isinstance(node, _JSON_TYPES):
+        return [(path or "the root", _NOT_JSON)]
     if not isinstance(node, (dict, list)):
         return []
     if id(node) in active:
@@ -111,7 +115,7 @@ def _invalid_below(
     found: list[tuple[str, str]] = []
     if isinstance(node, dict):
         for key, value in node.items():
-            if extension_data and not isinstance(key, str):
+            if require_json and not isinstance(key, str):
                 where = f"{path}[{key!r}]" if path else repr(key)
                 found.append((where, _NOT_STRING_KEY))
             else:
@@ -124,10 +128,10 @@ def _invalid_below(
                 # Null is legal inside nonportable_extensions data. The data
                 # property itself stays required; only values under that object
                 # may be null. A non-finite number is still rejected. A YAML
-                # date, set, or bytes value is rejected only under data, not
-                # under ai_context extras. Nested extras reset ai_context, so
-                # the first turn-on also requires not free_form. An ontology's
-                # annotations hold any JSON too, so they follow the same rules.
+                # date, set, or bytes value is allowed only under ai_context
+                # extras. Nested extras reset ai_context, so the first turn-on
+                # also requires not free_form. An ontology's annotations hold
+                # any JSON too, so they follow the same rules.
                 found += _invalid_below(
                     value,
                     where,
@@ -437,6 +441,21 @@ class OssieMetric(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
+class OssieTableSource(BaseModel):
+    """A table or view, named by its parts, outermost first."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["table"]
+    identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+# Only `table` is defined; later kinds join this alias as a discriminated union.
+OssieStructuredSource = OssieTableSource
+# A string keeps its consumer-specific meaning: a table reference or a query.
+OssieSource = Annotated[str, Field(min_length=1)] | OssieStructuredSource
+
+
 def _distinct(names: list[str]) -> list[str]:
     """Mirror the schema's `uniqueItems`, which `Field` cannot express.
 
@@ -459,7 +478,7 @@ class OssieDataset(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(..., min_length=1)
-    source: str = Field(..., min_length=1)
+    source: OssieSource
     # The schema gives both `minItems: 1`, as it does the relationship column arrays.
     # An empty key names nothing, and `Field` mirrors minItems as `min_length` here.
     # Each key is also `uniqueItems`: one that names a field twice declares fewer
@@ -533,6 +552,24 @@ class OssieRelationship(BaseModel):
 OssieVersion = Literal["0.3.0.dev0"]
 
 
+# PyYAML leaves some YAML 1.2 Core numbers plain when writing strings,
+# e.g. 1e3, 08 and 0o77. A 1.2 reader then changes their type, even as keys.
+_YAML_12_NUMBER = re.compile(r"0o[0-7]+|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+
+
+class _DocumentDumper(yaml.SafeDumper):
+    """Preserve string keys and values across YAML readers."""
+
+    def represent_scalar(self, tag: str, value: str, style: str | None = None) -> yaml.ScalarNode:
+        if tag == "tag:yaml.org,2002:str":
+            if "\x85" in value:
+                # A literal NEXT LINE is folded into whitespace by YAML 1.1 readers.
+                style = '"'
+            elif _YAML_12_NUMBER.fullmatch(value):
+                style = "'"
+        return super().represent_scalar(tag, value, style)
+
+
 class OssieDocument(BaseModel):
     """The root of an Ossie file: the `version` it declares and how it is read and written.
 
@@ -563,7 +600,7 @@ class OssieDocument(BaseModel):
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
         data = self.model_dump(mode="json", **kwargs)
-        return yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        return yaml.dump(data, Dumper=_DocumentDumper, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def to_ossie_json(self, **kwargs: Any) -> str:
         """Serialize to Ossie JSON using aliases and omitting optional fields set to None.
@@ -592,10 +629,10 @@ class OssieDocument(BaseModel):
         ontology mapping's ``semantic_model``), a non-finite number, a cyclic alias,
         a relationship keyed by the Python field name ``from_dataset`` rather than
         ``from`` (``model_validate`` and ``model_validate_json`` accept either), and
-        under ``nonportable_extensions`` ``data`` or an ontology's ``annotations``
-        any non-JSON value (such as a YAML date, timestamp, time, set, bytes, or
-        ``!!omap``/``!!pairs`` tuple) or a non-string mapping key. A
-        null inside those objects is kept; they hold arbitrary JSON. YAML merge
+        outside free-form ``ai_context`` extras any non-JSON value (such as a YAML
+        date, timestamp, set, bytes, or ``!!omap``/``!!pairs`` tuple) or a non-string
+        mapping key. A null inside ``nonportable_extensions`` ``data`` or an
+        ontology's ``annotations`` is kept; they hold arbitrary JSON. YAML merge
         overrides remain supported. The field types reject the rest of the schema.
 
         A diagnostic lists at most :data:`_MAX_REPORTED` paths and counts the rest, so

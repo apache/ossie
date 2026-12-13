@@ -108,9 +108,16 @@ datasets:
   # Required: Unique identifier for the logical dataset
   - name: string
 
-    # Required: Reference to the underlying physical table/view or query
-    # Format should be either database_name.schema_name.table_name or query
-    source: string
+    # Required: The table or view that holds the dataset's rows.
+    # A string (a table reference or a query; its meaning is consumer-specific),
+    # or a table-source object whose identifier lists the name parts, outermost first.
+    #
+    # source: database.schema.table
+    #
+    # source:
+    #   kind: table
+    #   identifier: [database, schema, table]
+    source: string | table-source object
 
     # Optional: Dataset fields that uniquely identify rows
     # These are fields declared in the dataset, not columns of its source
