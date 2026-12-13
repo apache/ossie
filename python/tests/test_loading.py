@@ -319,7 +319,8 @@ def test_yaml_export_preserves_a_decimal_and_a_numeric_looking_string() -> None:
     document = OssieSemanticModel.from_ossie_json(
         """{"version":"0.3.0.dev0","name":"1e3","datasets":[{"name":"orders","source":"orders"}],"ai_context":{"precise":1.0000000000000001}}"""
     )
-    root = yaml.compose(document.to_ossie_yaml())
+    output = document.to_ossie_yaml()
+    root = yaml.compose(output)
     assert isinstance(root, yaml.MappingNode)
     name = next(value for key, value in root.value if key.value == "name")
     assert name.value == "1e3"
@@ -331,6 +332,39 @@ def test_yaml_export_preserves_a_decimal_and_a_numeric_looking_string() -> None:
 
     assert precise.tag == "tag:yaml.org,2002:float"
     assert precise.value == "1.0000000000000001"
+
+    reloaded = OssieSemanticModel.from_ossie_yaml(output)
+    assert reloaded.name == "1e3"
+    assert reloaded.ai_context.precise == Decimal("1.0000000000000001")
+
+
+def test_yaml_decimal_values_survive_export_and_reload() -> None:
+    text = _YAML_MODEL + (
+        "ai_context: {tiny: 1.0e-400, normal: 0.29}\n"
+        "nonportable_extensions: [{vendor_name: TEST, data: {large: 12345678901234567890.12345}}]\n"
+    )
+    original = OssieSemanticModel.from_ossie_yaml(text)
+    reloaded = OssieSemanticModel.from_ossie_yaml(original.to_ossie_yaml())
+    for document in (original, reloaded):
+        assert document.ai_context.tiny == Decimal("1e-400")
+        assert isinstance(document.ai_context.normal, float)
+        assert document.nonportable_extensions[0].data["large"] == Decimal("12345678901234567890.12345")
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), -float("inf")], ids=["nan", "inf", "-inf"])
+def test_nonfinite_float_writes_null_with_or_without_a_decimal(number: float) -> None:
+    for extras in ({}, {"precise": Decimal("1.0000000000000001")}):
+        document = OssieSemanticModel(
+            name="sales", datasets=[{"name": "orders", "source": "orders"}], ai_context={"number": number, **extras}
+        )
+        assert json.loads(document.to_ossie_json(), parse_float=Decimal)["ai_context"] == {"number": None, **extras}
+
+
+def test_nonfinite_python_decimal_writes_valid_json() -> None:
+    document = OssieSemanticModel(
+        name="sales", datasets=[{"name": "orders", "source": "orders"}], ai_context={"number": Decimal("NaN")}
+    )
+    assert json.loads(document.to_ossie_json())["ai_context"]["number"] is None
 
 
 def test_json_decimal_round_trip_honors_json_formatting_options() -> None:

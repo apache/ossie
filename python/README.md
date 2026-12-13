@@ -41,6 +41,11 @@ including keys in nested objects, so an earlier value is not silently lost.
 The YAML loader preserves aliases, repeated merge directives and explicit
 overrides of merged keys.
 
+When either loader reads an open object such as extension `data`, a decimal
+number stays a Python `float` if its decimal text round-trips (for example,
+`0.29`). Otherwise the value is a `decimal.Decimal` (for example,
+`1.0000000000000001`). Both writers preserve its value as a number.
+
 In a document, write the relationship key as `from`: `from_ossie_yaml()` and
 `from_ossie_json()` reject the Python name `from_dataset`, and so does the schema.
 Constructors, `model_validate()` and `model_validate_json()` accept either name.
