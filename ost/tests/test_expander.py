@@ -403,3 +403,38 @@ def test_weekday_numbers_survive_a_second_expansion(expression: str, sunday: int
     with duckdb.connect() as db:
         assert db.execute(once).fetchone() == (sunday,)
         assert db.execute(twice).fetchone() == (sunday,)
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        (
+            "GREATEST(sal, comm)",
+            "CASE WHEN sal IS NULL OR comm IS NULL THEN NULL ELSE GREATEST(sal, comm) END",
+        ),
+        (
+            "least(sal, comm, 1000)",
+            "CASE WHEN sal IS NULL OR comm IS NULL OR 1000 IS NULL THEN NULL ELSE LEAST(sal, comm, 1000) END",
+        ),
+        (
+            "GREATEST(sal + comm, sal)",
+            "CASE WHEN (sal + comm) IS NULL OR sal IS NULL THEN NULL ELSE GREATEST(sal + comm, sal) END",
+        ),
+    ],
+)
+def test_greatest_and_least_are_null_if_any_argument_is_null(expression: str, expected: str) -> None:
+    # OSSIE_SQL_2026: GREATEST and LEAST are the functions of SQL:2023
+    # feature T054, NULL if any argument is NULL. DuckDB's skip NULLs.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expected} AS x\n" in result
+
+
+def test_greatest_and_least_are_wrapped_once_on_a_second_expansion() -> None:
+    # executeLower expands the SQL that the lowering wrote in the same
+    # dialect, so a call the expander already wrapped stays as it is.
+    once = expand("SELECT GREATEST(sal, comm) AS g, LEAST(comm, sal, 1000) AS l FROM m.staff", staff_catalog())
+    twice = expand(once, staff_catalog())
+    # The second expansion may lay the CASE out on several lines.
+    for sql in (once, twice):
+        assert sql.count("CASE") == 2
+        assert "ELSE CASE" not in " ".join(sql.split())
