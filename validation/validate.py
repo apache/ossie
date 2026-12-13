@@ -53,8 +53,9 @@ Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
 it resolves to, every concept the mapping names is declared there or built in,
 every relationship a referent or link mapping names is declared on its concept
-or inherited through extends, with a role for nested referents to resolve on and
-at the link level its arity calls for, and every dataset.field an expression
+or inherited through extends, a referent mapping names a binary relationship,
+whose other role its nested referent mappings resolve on, a link mapping names
+one at the level its arity calls for, and every dataset.field an expression
 names is a declared field of the model, identifiers compared as
 expression_language.md compares them. An expression alone can map a value type
 or an entity with a simple identifier. A referenced document is checked
@@ -3782,10 +3783,11 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     every concept the mapping names must be declared in that ontology or be a
     built-in concept, every relationship a referent or link mapping names must
     be declared on the concept whose mapping names it, directly or through
-    extends, with a role for nested referents to resolve on and at the link
-    level its arity calls for, an expression alone must map a value type or an
-    entity with a simple identifier, its own or inherited through extends, and
-    every dataset.field an expression names must be a field of that semantic
+    extends, a referent mapping must name a binary relationship, whose other
+    role its nested referent mappings resolve on, a link mapping must name one
+    at the level its arity calls for, an expression alone must map a value type
+    or an entity with a simple identifier, its own or inherited through extends,
+    and every dataset.field an expression names must be a field of that semantic
     model, comparing identifiers the way expression_language.md does: regular
     ones without regard to case, quoted ones as written, and the model's names
     the way a reference to them reads (declared_name). A dataset that declares

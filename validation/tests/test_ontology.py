@@ -635,46 +635,50 @@ def test_mapping_document_rejects_a_mapping_that_maps_nothing(offline, mapping_s
     assert _VALIDATE.validate_schema(document, mapping_schema)
 
 
-def test_mapping_document_accepts_either_side_of_each_pair(offline, mapping_schema):
+def test_mapping_document_accepts_either_side_of_each_pair(offline, mapping_schema, tmp_path):
     """The alternative to the one the base document uses is equally valid."""
-    document = _mapping_document()
+    document = _write_mapping_set(tmp_path)
     document["concept_mappings"][0]["object_mappings"].append(
-        {"referent_mappings": [{"relationship": "placed_by", "expression": "orders.cust"}]}
+        {"referent_mappings": [{"relationship": "customer", "expression": "orders.customer_id"}]}
     )
     document["concept_mappings"].append(
         {
             "concept": "Customer",
-            "link_mappings": [{"object_mapping": {"expression": "customers.id"}}],
+            "link_mappings": [{"object_mapping": {"expression": "orders.customer_id"}}],
         }
     )
 
     assert not _VALIDATE.validate_schema(document, mapping_schema)
+    # The document also resolves against the sales ontology and model, so it stays a valid example.
+    assert _cross_check(tmp_path, mapping_schema, document) == []
 
 
-def test_mapping_document_accepts_both_sides_of_each_pair(offline, mapping_schema):
+def test_mapping_document_accepts_both_sides_of_each_pair(offline, mapping_schema, tmp_path):
     """The rule is at least one, not exactly one, which is why it is `anyOf`.
 
     `ontology.md` makes each property required only when the other is absent, so a
     mapping carrying both is not forbidden. `oneOf` would reject this document.
     """
-    document = _mapping_document()
+    document = _write_mapping_set(tmp_path)
     document["concept_mappings"][0].update(
         object_mappings=[
             {
                 "expression": "orders.order_id",
                 "referent_mappings": [
                     {
-                        "relationship": "placed_by",
-                        "expression": "orders.cust",
-                        "referent_mappings": [{"relationship": "code", "expression": "customers.id"}],
+                        "relationship": "customer",
+                        "expression": "orders.customer_id",
+                        "referent_mappings": [{"relationship": "nr", "expression": "orders.customer_id"}],
                     }
                 ],
             }
         ],
-        link_mappings=[{"object_mapping": {"expression": "customers.id"}}],
+        link_mappings=[{"object_mapping": {"expression": "orders.order_id"}}],
     )
 
     assert not _VALIDATE.validate_schema(document, mapping_schema)
+    # The document also resolves against the sales ontology and model, so it stays a valid example.
+    assert _cross_check(tmp_path, mapping_schema, document) == []
 
 
 # ---------------------------------------------------------------------------
