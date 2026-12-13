@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/apache/ossie/deployment/deployment.json",
+  "title": "Apache Ossie Deployment Specification",
+  "description": "JSON Schema for validating a standalone Apache Ossie deployment document: one source binding for every base dataset of one semantic model, so the model's semantic definitions stay independent of any one environment's physical storage.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "0.3.0.dev0",
+      "description": "Deployment specification version"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique identifier for this deployment"
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable description of this deployment"
+    },
+    "semantic_model_ref": {
+      "$ref": "#/$defs/DocumentReference",
+      "description": "Reference to the semantic model document this deployment binds"
+    },
+    "naming": {
+      "enum": ["exact", "upper", "lower"],
+      "description": "How an unmapped required source interface name resolves to a stored name: unchanged (exact, the default), folded to upper case, or folded to lower case. An explicit columns or measures entry always takes precedence."
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/SourceBinding"
+      },
+      "description": "One source binding per base dataset of the referenced model"
+    },
+    "nonportable_extensions": {
+      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/SemanticModel/properties/nonportable_extensions"
+    }
+  },
+  "required": ["version", "name", "semantic_model_ref", "sources"],
+  "additionalProperties": false,
+  "$defs": {
+    "DocumentReference": {
+      "type": "object",
+      "description": "Reference to another Ossie document by its logical name, with an iri saying where to resolve it from",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Must equal the referenced document's own 'name'; carries this reference's checkable identity regardless of location"
+        },
+        "iri": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where to resolve the referenced document from: a relative reference resolved against the deployment document's own location or base IRI, or an absolute IRI"
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "SourceBinding": {
+      "type": "object",
+      "description": "Binds one base dataset of the referenced model to the physical relation that implements it in this deployment's environment",
+      "properties": {
+        "dataset": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of a base dataset in the referenced model, exactly as the model declares it"
+        },
+        "source": {
+          "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/Source",
+          "description": "The relation that implements the dataset, as the core specification defines a source. In this version it must name a table or view: a structured kind table source, or a string in table shorthand form."
+        },
+        "columns": {
+          "$ref": "#/$defs/MemberMap",
+          "description": "Map from a required source column, in normalized identifier form, to the exact stored column name"
+        },
+        "measures": {
+          "$ref": "#/$defs/MemberMap",
+          "description": "Map from a required source measure, in normalized identifier form, to the exact stored measure name. Only meaningful when the bound relation is a measure relation."
+        },
+        "nonportable_extensions": {
+          "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/SemanticModel/properties/nonportable_extensions"
+        }
+      },
+      "required": ["dataset", "source"],
+      "additionalProperties": false
+    },
+    "MemberMap": {
+      "type": "object",
+      "description": "Renames members of the bound relation and nothing else: keys are required source interface names in normalized form, values are exact stored names",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

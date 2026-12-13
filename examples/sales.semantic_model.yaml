@@ -1,0 +1,73 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# The semantic model that examples/sales.prod.deployment.yaml and
+# examples/sales.dev.deployment.yaml bind to two different environments.
+# The inline sources are what the model resolves with no deployment; when a
+# deployment is applied, its bindings replace them for every base dataset.
+version: 0.3.0.dev0
+name: sales
+description: Orders and the customers who placed them
+datasets:
+- name: orders
+  source: analytics.sales.fct_orders
+  description: One row per order line
+  primary_key: [order_id]
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: Integer
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: Integer
+  - name: net_revenue
+    expression:
+      sql: gross_amount - discount_amount
+    datatype: Decimal
+    description: Revenue after discounts, before tax
+  metrics:
+  - name: total_quantity
+    expression:
+      sql: SUM(source.quantity)
+    description: Units ordered
+- name: customers
+  source: analytics.sales.dim_customers
+  description: One row per customer
+  primary_key: [customer_id]
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: Integer
+  - name: email
+    expression:
+      sql: email_address
+    datatype: String
+relationships:
+- name: order_customer
+  from: orders
+  to: customers
+  from_columns: [customer_id]
+  to_columns: [customer_id]
+  cardinality: ManyToOne
+metrics:
+- name: total_net_revenue
+  expression:
+    sql: SUM(orders.net_revenue)
+  description: Net revenue across all orders
