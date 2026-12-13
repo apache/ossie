@@ -267,7 +267,7 @@
       "additionalProperties": false
     },
     "Source": {
-      "description": "Where a dataset's rows come from. A string is a table reference or a query, with a consumer-specific meaning. An object is identified by `kind`; consumers reject a kind they do not support.",
+      "description": "A reference to a table or view, or a query. A string has a consumer-specific meaning. An object is identified by `kind`.",
       "type": ["string", "object"],
       "if": {
         "type": "string"

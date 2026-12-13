@@ -169,7 +169,7 @@ Logical datasets represent business entities or concepts (fact and dimension tab
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the dataset |
-| `source` | string/object | Yes | The table or view that holds the dataset's rows. See [Source](#source). |
+| `source` | string/object | Yes | A reference to a table or view, or a query. See [Source](#source). |
 | `primary_key` | array | No | Dataset fields that uniquely identify rows, each named once |
 | `unique_keys` | array of arrays | No | Array of unique key definitions, each a list of dataset fields naming each field once |
 | `description` | string | No | Human-readable description |
@@ -192,9 +192,9 @@ source:
   identifier: [sales, public, orders]
 ```
 
-- A string `source` names a table or view, or holds a query, as in earlier versions. Its interpretation is consumer-specific and often tied to vendor-specific extensions. Telling a table reference from a query, or splitting a name into parts, can require knowledge of the underlying database.
-- `kind: table` names one table or view explicitly. `identifier` is an ordered list of non-empty strings, outermost first, and the last part names the table or view. Each part is one name as stored, so a part may contain `.` and is not quoted. This specification does not assign levels such as catalog or schema to the parts.
-- This version defines one kind, `table`. Later versions may add others. A consumer MUST reject a source whose `kind` it does not support.
+- A string `source` can name a table or view, or contain a query. Its interpretation is consumer-specific.
+- `kind: table` names one table or view. `identifier` is an ordered list of non-empty strings. Each part is one name as stored, and a `.` within a part is literal. The last part names the table or view. The preceding positions imply no particular catalog or schema level.
+- A consumer MUST reject a source whose `kind` it does not support.
 
 ### Primary Key Examples
 
