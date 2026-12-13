@@ -38,7 +38,7 @@ datasets:
     expression:
       sql: customer_id
 
-# A single part: each consumer supplies any leading context it needs.
+# A single part: the name of the table or view alone.
 - name: refunds
   source:
     kind: table
