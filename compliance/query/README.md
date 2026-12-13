@@ -145,12 +145,22 @@ the host dialect of Section 8.1 is standard SQL. For example, `SUM` over no
 rows is NULL, and `COUNT` over no rows is 0. An implementation with other
 defaults MUST run the tests with standard SQL semantics.
 
-A case MUST NOT return an exact numeric whose scale the standard leaves
-implementation-defined, such as `AVG` over an exact numeric or the division of
-two exact numerics. For `AVG` over `DECIMAL(7, 2)`, an implementation can
+Where the [Ossie expression language](../../core-spec/expression_language.md)
+fixes a result that standard SQL does not define or leaves
+implementation-defined, a case follows the expression language. For example,
+`DAYOFWEEK` is the ISO 8601 day number, `ROUND` breaks ties half away from
+zero, and `/` keeps the fractional part of a quotient of two integers (see
+[Numeric Semantics](../../core-spec/expression_language.md#numeric-semantics)).
+
+A case MUST NOT return an exact numeric whose scale is implementation-defined,
+such as `AVG` over an exact numeric, or a quotient of two exact numerics such
+as `10 / 3`. For `AVG` over `DECIMAL(7, 2)`, an implementation can
 return a scale of 2, which differs from the true value. To use `AVG`, cast its
 argument to an approximate type of the Ossie expression language, for example
-`AVG(CAST(sal AS DOUBLE))`. A case MUST NOT return NaN or an infinity.
+`AVG(CAST(sal AS DOUBLE))`. A quotient whose exact value has at most two
+decimal places, such as `30 / 20`, is allowed: true division keeps its
+fractional part, so it is `1.5` on every implementation. A case MUST NOT
+return NaN or an infinity.
 
 Comparing results
 -----------------
