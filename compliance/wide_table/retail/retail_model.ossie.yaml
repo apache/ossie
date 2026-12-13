@@ -27,6 +27,9 @@
 # step crosses it from visits to customers (Section 4). The paths are those of
 # Appendix B.
 #
+# orders and returns both declare total_amount, as in Section 3.7, so that a
+# query can name two dataset-scoped metrics of the same name.
+#
 # Every dataset-scoped metric is one component (Section 5.2). The model-scoped
 # metric revenue_per_customer has two components, as in Section 5.2. It casts
 # its numerator to DOUBLE: the SQL standard leaves the scale of a division of
@@ -81,6 +84,11 @@ datasets:
         datatype: Integer
         expression:
           sql: SUM(amount)
+      - name: total_amount
+        description: Total order amount, named as in returns
+        datatype: Integer
+        expression:
+          sql: SUM(amount)
 
   - name: returns
     source: retail.returns
@@ -101,6 +109,11 @@ datasets:
     metrics:
       - name: total_returns
         description: Total return amount
+        datatype: Integer
+        expression:
+          sql: SUM(amount)
+      - name: total_amount
+        description: Total return amount, named as in orders
         datatype: Integer
         expression:
           sql: SUM(amount)

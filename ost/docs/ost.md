@@ -633,6 +633,38 @@ that are deterministic:
   +--------+---------------+
   ```
 
+`executeJson(model, query)`
+: Lowers and executes *query*, as `executeLower` does, and returns
+  the result in the JSON result binding of Section 3.8.2 of
+  `core-spec/wide_table_semantics.md`, as a string: one line for each
+  column and each row, with the rows sorted. A column without an alias
+  is named by its expression: in this version, its reference. Its
+  `sql_name`, which the binding makes optional and `executeJson` always
+  writes, is the name of its field or metric. Both take the spelling of
+  *model*. If two columns have the
+  same name, the result is an error that starts with
+  `E_NAME_COLLISION`; it is raised only if the lowering raises no
+  error. For example:
+
+  ```
+  executeJson("retail_model", {
+    "dimensions": ["customers.region"],
+    "metrics": ["orders.total_amount"]
+  });
+  > {_|
+  {
+    "columns": [
+      {"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+      {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"}
+    ],
+    "rows": [
+      {"customers.region": "EAST", "orders.total_amount": 350},
+      {"customers.region": "WEST", "orders.total_amount": 300}
+    ]
+  }
+  |_} : string
+  ```
+
 `modelFile(name, path)`
 : Defines a model *name*, as `modelInline` does, from the file
   *path*, which is subject to the rules of *FILE ACCESS*.
