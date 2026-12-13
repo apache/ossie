@@ -395,6 +395,15 @@ def test_implicit_join_keys_respect_each_join_scope(query, implicit_join_catalog
             "WITH t AS (SELECT m FROM m.a) SELECT b.k FROM t JOIN (SELECT 1 AS k) b USING (k)",
             "k is not a column of the left side",
         ),
+        # A forwarding star does not output k either.
+        (
+            "SELECT b.k FROM (SELECT * FROM (SELECT m FROM m.a) x) t JOIN (SELECT 1 AS k) b USING (k)",
+            "k is not a column of the left side",
+        ),
+        (
+            "SELECT b.k FROM (SELECT 1 AS label, x.* FROM (SELECT m FROM m.a) x) t JOIN (SELECT 1 AS k) b USING (k)",
+            "k is not a column of the left side",
+        ),
         # The source of c has a column m, which c does not declare.
         ("SELECT c.k FROM m.c c JOIN (SELECT 20 AS m) x USING (m)", "m is not a column of the left side"),
     ],
@@ -448,6 +457,8 @@ def test_natural_join_of_measure_free_inputs_uses_model_fields(join, measure_inp
         "SELECT b.k FROM (SELECT m AS total FROM m.a) t NATURAL JOIN (SELECT 2 AS k) b",
         "WITH t AS (SELECT m AS total FROM m.a) SELECT b.k FROM t NATURAL JOIN (SELECT 2 AS k) b",
         "SELECT b.k FROM (SELECT m FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
+        "SELECT b.k FROM (SELECT * FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
+        "SELECT b.k FROM (SELECT 1 AS label, x.* FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
     ],
 )
 def test_natural_join_does_not_use_measure_backing_columns(query, implicit_join_catalog, connection):
@@ -485,9 +496,17 @@ def test_natural_join_still_rejects_logical_measure_keys(query, implicit_join_ca
         expand(query, implicit_join_catalog)
 
 
+@pytest.mark.parametrize(
+    "relation",
+    [
+        "(SELECT k, m FROM m.a) t",
+        "(SELECT * FROM (SELECT k, m FROM m.a) x) t",
+        "(SELECT 1 AS label, x.* FROM (SELECT k, m FROM m.a) x) t",
+    ],
+)
 @pytest.mark.parametrize(("key", "expected"), [(1, [(1,)]), (2, [])])
-def test_natural_join_keeps_explicit_logical_field_keys(key, expected, implicit_join_catalog, connection):
-    query = f"SELECT b.k FROM (SELECT k, m FROM m.a) t NATURAL JOIN (SELECT {key} AS k) b"
+def test_natural_join_keeps_explicit_logical_field_keys(relation, key, expected, implicit_join_catalog, connection):
+    query = f"SELECT b.k FROM {relation} NATURAL JOIN (SELECT {key} AS k) b"
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
 
 

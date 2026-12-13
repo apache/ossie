@@ -131,6 +131,27 @@ def test_plain_star_forwards_logical_names_through_subqueries(prefix, relation, 
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 0, 30), (20, 0, 40)]
 
 
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal"])
+@pytest.mark.parametrize("forward", ["1 AS label, v.*", "v.*, 1 AS label", "*, 1 AS label", "deptno AS d2, *"])
+@pytest.mark.parametrize("cte", [False, True])
+def test_star_with_other_items_forwards_logical_names(cte, forward, items, staff_connection):
+    # The forwarding SELECT outputs its own items and the logical names of
+    # v, but not sal, which backs the measure s.
+    source = "SELECT deptno, sum_sal AS s FROM m.staff"
+    prefix = f"WITH v AS ({source}), t AS (SELECT {forward} FROM v) " if cte else ""
+    relation = "t" if cte else f"(SELECT {forward} FROM ({source}) v) t"
+    query = f"{prefix}SELECT deptno, SUM(sal), AGG(s) FROM (SELECT {items} FROM {relation}) u GROUP BY deptno ORDER BY deptno"
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 0, 30), (20, 0, 40)]
+
+
+def test_expanded_star_forwards_logical_names(staff_connection):
+    # The inner SELECT expands t.* and projects s through "s$sal". The outer
+    # star must not see that backing column either.
+    inner = "SELECT 0 AS sal, t.* FROM (SELECT deptno, sum_sal AS s FROM m.staff) t"
+    query = f'SELECT deptno, SUM("s$sal"), AGG(s) FROM (SELECT 1 AS "s$sal", u.* FROM ({inner}) u) w GROUP BY 1 ORDER BY 1'
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 2, 30), (20, 1, 40)]
+
+
 @pytest.mark.parametrize(
     ("items", "outer", "expected"),
     [
