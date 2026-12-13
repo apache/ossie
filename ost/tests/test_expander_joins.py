@@ -454,6 +454,12 @@ def test_natural_join_does_not_use_measure_backing_columns(query, implicit_join_
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == [(2,)]
 
 
+def test_natural_join_of_set_operator_over_measures_is_rejected(implicit_join_catalog):
+    query = "SELECT b.k FROM (SELECT m FROM m.a UNION ALL SELECT m FROM m.b) t NATURAL JOIN (SELECT 2 AS k) b"
+    with pytest.raises(ValueError, match="UNION ALL over unevaluated measure m"):
+        expand(query, implicit_join_catalog)
+
+
 def test_natural_join_does_not_use_measure_backing_columns_multi_row(connection):
     catalog = Catalog()
     catalog.add_model(

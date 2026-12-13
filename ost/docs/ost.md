@@ -537,9 +537,12 @@ that are deterministic:
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
   A `SELECT DISTINCT` that passes a measure through is an error, as
-  the specification requires. A set operator (`UNION`, `UNION ALL`,
-  `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
-  carries an unevaluated measure is likewise an error.
+  the specification requires. A set operator (`UNION`, `INTERSECT` or
+  `EXCEPT`, with or without `ALL`) whose input still carries an
+  unevaluated measure is likewise an error. A measure reaches either
+  one whether the select list names it, a `*` or `COLUMNS(*)`
+  projects it, or a scalar subquery or a whole-row reference to its
+  relation carries it.
 
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
