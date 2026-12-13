@@ -202,7 +202,7 @@ A typical Ossie-based workflow looks like this:
 
 ### Multi-Dialect Expression System
 
-A key architectural feature of Ossie is its multi-dialect expression system. An expression carries a primary, portable form in `OSSIE_SQL_2026`, and fields and metrics can also carry vendor-specific variants in multiple dialects simultaneously:
+A key architectural feature of Ossie is its multi-dialect expression system. An expression may provide portable `sql`, one or more platform-specific `nonportable_dialects` entries, or both. This example provides both:
 
 ```yaml
 expression:
@@ -214,7 +214,7 @@ expression:
       expression: lower(email)
 ```
 
-This allows a single semantic model to be consumed natively by different platforms without expression translation. Each converter selects the dialect that matches its target platform, falling back to the portable `OSSIE_SQL_2026` form when a platform-specific dialect is not available. The `dialect` label is a free-form string, and every dialect is opaque to Ossie: `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect.
+This allows a single semantic model to be consumed natively by different platforms without expression translation. Each converter selects the dialect that matches its target platform, falling back to the top-level `sql` if it is present. If neither a matching dialect nor `sql` is available, there is no portable fallback. The `dialect` label is a free-form string, and every dialect is opaque to Ossie: `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect.
 
 ---
 
