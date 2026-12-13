@@ -205,19 +205,19 @@ Column names need not be unique, and equal names are not an error. An engine who
 
 #### 3.8.2 JSON result binding
 
-The result is a JSON object with two members:
+The result is a JSON object with these members:
 
-- `columns`: an array with one object for each column of Section 3.6, in order. Its `reference` is the reference of its entry in the spelling of the model: the declared names of the dataset and of the field or metric, each in double quotes only if it is not a regular identifier (Layer 1), such as `orders.total_amount` or `"Order Lines".total`. Its `name` is the alias of its entry, if given; otherwise, its `reference`. Its `sql_name` is the column's name in the SQL result binding (Section 3.8.1), in the spelling of the model: the alias as written, if given; otherwise, the declared name of the field or metric.
-- `rows`: an array with one object for each row of Section 3.6, in any order. Each maps the `name` of every column to its value.
+- `columns`: an array with one object for each column of Section 3.6, in order. Its `expression` is the expression of its entry; in this version, the entry's reference in the spelling of the model: the declared names of the dataset and of the field or metric, each in double quotes only if it is not a regular identifier (Layer 1), such as `orders.total_amount` or `"Order Lines".total`. Its `name` is the alias of its entry, if given; otherwise, its `expression`. It MAY have `sql_name`, the column's name in the SQL result binding (Section 3.8.1), in the spelling of the model: the alias as written, if given; otherwise, the declared name of the field or metric.
+- `rows`: an array with one object for each row of Section 3.6, in any order. Each maps the `name` of every column to its value. An engine SHOULD return `rows`; it MAY instead return the rows in another encoding, such as Apache Arrow, with the columns of `columns`, in order.
 
 A column without an alias is named by its whole reference, so dataset-scoped metrics of the same name need no alias, and the name does not depend on how the query spells the reference. On the data in Appendix B.1, extended with `orders.total_amount` and `returns.total_amount`, the query of Section 1.3 with those metrics returns:
 
 ```json
 {
   "columns": [
-    {"name": "customers.region", "reference": "customers.region", "sql_name": "region"},
-    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
-    {"name": "returns.total_amount", "reference": "returns.total_amount", "sql_name": "total_amount"}
+    {"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+    {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"},
+    {"name": "returns.total_amount", "expression": "returns.total_amount", "sql_name": "total_amount"}
   ],
   "rows": [
     {"customers.region": "EAST", "orders.total_amount": 350, "returns.total_amount": 25},
@@ -227,9 +227,9 @@ A column without an alias is named by its whole reference, so dataset-scoped met
 }
 ```
 
-Names MUST be unique, both as strings and after identifier normalization (Section 3.1); otherwise the binding MUST raise [`E_NAME_COLLISION`](#8-errors). Two names can be equal only through an alias, or an entry listed twice.
+Names MUST be unique, both as strings and after identifier normalization (Section 3.1), since rows are keyed by name. Otherwise the binding MUST raise `E_NAME_COLLISION`, but only for a query that raises no error of Section 8. Two names can be equal only through an alias, or an entry listed twice.
 
-Numbers are JSON numbers, booleans are JSON booleans, strings are JSON strings, and NULL is `null`. This version does not specify the encoding of other types, such as dates.
+In `rows`, numbers are JSON numbers, booleans are JSON booleans, strings are JSON strings, and NULL is `null`. This version does not specify the encoding of other types, such as dates.
 
 ---
 
@@ -426,8 +426,6 @@ An engine reports each error with its code. If a query meets the conditions of s
 | 16 | `E_UNSUPPORTED_FILTER_PATH` | The filter has a dataset, and a metric, or the anchor, does not reach it. | Sections 5.3, 5.6 |
 | 17 | `E_AMBIGUOUS_PATH` | Two or more paths lead between datasets that the lowering joins, or two or more datasets qualify as the anchor. | Sections 4, 5.6 |
 | 18 | `E_UNSUPPORTED_QUERY` | The engine declines the query. | Section 9 |
-
-A result binding can raise an error of its own, such as `E_NAME_COLLISION` (Section 3.8.2), only for a query that raises none of these.
 
 An error in row 13, 14, or 16 MUST identify the dimension or the filter, and a metric (or the anchor) that does not reach its dataset. Diagnostics SHOULD identify the relevant query parts, metrics, datasets, and relationships, and suggest a remedy when one exists (such as a Layer 2 query).
 

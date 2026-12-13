@@ -636,8 +636,10 @@ that are deterministic:
   the result in the JSON result binding of Section 3.8.2 of
   `core-spec/wide_table_semantics.md`, as a string: one line for each
   column and each row, with the rows sorted. A column without an alias
-  is named by its reference, and its `sql_name` is the name of its field
-  or metric, both in the spelling of *model*. If two columns have the
+  is named by its expression: in this version, its reference. Its
+  `sql_name`, which the binding makes optional and `executeJson` always
+  writes, is the name of its field or metric. Both take the spelling of
+  *model*. If two columns have the
   same name, the result is an error that starts with
   `E_NAME_COLLISION`; it is raised only if the lowering raises no
   error. For example:
@@ -650,8 +652,8 @@ that are deterministic:
   > {_|
   {
     "columns": [
-      {"name": "customers.region", "reference": "customers.region", "sql_name": "region"},
-      {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"}
+      {"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+      {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"}
     ],
     "rows": [
       {"customers.region": "EAST", "orders.total_amount": 350},

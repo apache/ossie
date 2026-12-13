@@ -54,11 +54,11 @@ def columns(query: Query, model: Model) -> list[dict[str, str]]:
     seen: dict[object, int] = {}
     for i, entry in enumerate([*query.dimensions, *query.metrics], 1):
         names = _model_names(entry, model)
-        reference = ".".join(_identifier(n) for n in names)
+        expression = ".".join(_identifier(n) for n in names)
         if entry.alias is not None:
             name, identifiers = entry.name, (normalize(entry.alias),)
         else:
-            name, identifiers = reference, tuple(normalize_name(n) for n in names)
+            name, identifiers = expression, tuple(normalize_name(n) for n in names)
         for key in (name, identifiers):
             if key in seen:
                 raise LoweringError(
@@ -67,7 +67,7 @@ def columns(query: Query, model: Model) -> list[dict[str, str]]:
                 )
             seen[key] = i
         sql_name = entry.name if entry.alias is not None else names[-1]
-        cols.append({"name": name, "reference": reference, "sql_name": sql_name})
+        cols.append({"name": name, "expression": expression, "sql_name": sql_name})
     return cols
 
 

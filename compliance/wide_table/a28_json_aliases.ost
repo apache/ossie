@@ -62,10 +62,10 @@ executeJson("retail_model", {
 > {_|
 {
   "columns": [
-    {"name": "area", "reference": "customers.region", "sql_name": "area"},
-    {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
-    {"name": "returned", "reference": "returns.total_amount", "sql_name": "returned"},
-    {"name": "revenue_per_customer", "reference": "revenue_per_customer", "sql_name": "revenue_per_customer"}
+    {"name": "area", "expression": "customers.region", "sql_name": "area"},
+    {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"},
+    {"name": "returned", "expression": "returns.total_amount", "sql_name": "returned"},
+    {"name": "revenue_per_customer", "expression": "revenue_per_customer", "sql_name": "revenue_per_customer"}
   ],
   "rows": [
     {"area": "EAST", "orders.total_amount": 350, "returned": 25, "revenue_per_customer": 175.00},

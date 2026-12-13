@@ -175,6 +175,9 @@ is stricter: it compares the text of each cell, so a script that expects
   with another result binding compares the columns by position only.
 - In `a27` and `a28`, `columns` and the keys of each row assert the JSON
   result binding (Section 3.8.2). Rows are compared as above, in any order.
+  `sql_name` is optional, so an implementation that omits it is compared on
+  the other members, and one that returns the rows in another encoding is
+  compared on `columns` and on the rows, as for the SQL result binding.
 - A number is an exact numeric, unless its column is a metric that returns an
   approximate numeric. Among these cases only `revenue_per_customer` is one
   (`162.50` in `a08_model_metric_components`, and in `a09_aliases`), because its expression casts the

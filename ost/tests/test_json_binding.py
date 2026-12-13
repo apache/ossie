@@ -68,18 +68,18 @@ def names(query: dict) -> list[str]:
 def test_default_name_and_sql_name_use_the_model_spelling():
     query = {"dimensions": ["CUSTOMERS.Region"], "metrics": ["Orders.TOTAL_AMOUNT", "returns.total_amount", "ROW_COUNT"]}
     assert cols(query) == [
-        {"name": "customers.region", "reference": "customers.region", "sql_name": "region"},
-        {"name": "orders.total_amount", "reference": "orders.total_amount", "sql_name": "total_amount"},
-        {"name": "returns.total_amount", "reference": "returns.total_amount", "sql_name": "total_amount"},
-        {"name": "row_count", "reference": "row_count", "sql_name": "row_count"},
+        {"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+        {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"},
+        {"name": "returns.total_amount", "expression": "returns.total_amount", "sql_name": "total_amount"},
+        {"name": "row_count", "expression": "row_count", "sql_name": "row_count"},
     ]
 
 
 def test_name_that_is_not_regular_is_quoted():
     query = {"dimensions": ['"Order Lines"."Line ""Kind"""'], "metrics": ['"Order Lines".total']}
     assert cols(query, "odd_model") == [
-        {"name": '"Order Lines"."Line ""Kind"""', "reference": '"Order Lines"."Line ""Kind"""', "sql_name": 'Line "Kind"'},
-        {"name": '"Order Lines".Total', "reference": '"Order Lines".Total', "sql_name": "Total"},
+        {"name": '"Order Lines"."Line ""Kind"""', "expression": '"Order Lines"."Line ""Kind"""', "sql_name": 'Line "Kind"'},
+        {"name": '"Order Lines".Total', "expression": '"Order Lines".Total', "sql_name": "Total"},
     ]
 
 
@@ -89,8 +89,8 @@ def test_alias_names_its_column():
         "metrics": [{"metric": "Orders.total_amount", "alias": '"Order Amount"'}],
     }
     assert cols(query) == [
-        {"name": "area", "reference": "customers.region", "sql_name": "area"},
-        {"name": "Order Amount", "reference": "orders.total_amount", "sql_name": "Order Amount"},
+        {"name": "area", "expression": "customers.region", "sql_name": "area"},
+        {"name": "Order Amount", "expression": "orders.total_amount", "sql_name": "Order Amount"},
     ]
 
 
@@ -130,7 +130,7 @@ def test_unresolved_reference_raises():
 
 
 def test_render_values_and_row_order():
-    cols = [{"name": n, "reference": n, "sql_name": n} for n in ("s", "i", "d", "b", "x", "t")]
+    cols = [{"name": n, "expression": n, "sql_name": n} for n in ("s", "i", "d", "b", "x", "t")]
     families = ("string", "integer", "double", "boolean", "double", "date")
     rows = [
         ("b", "2", "1.50", "true", "inf", "2026-01-01"),
@@ -145,9 +145,9 @@ def test_render_values_and_row_order():
 
 
 def test_render_no_rows():
-    cols = [{"name": "a", "reference": "a", "sql_name": "a"}]
+    cols = [{"name": "a", "expression": "a", "sql_name": "a"}]
     assert render(cols, ("integer",), []) == (
-        '{\n  "columns": [\n    {"name": "a", "reference": "a", "sql_name": "a"}\n  ],\n  "rows": []\n}\n'
+        '{\n  "columns": [\n    {"name": "a", "expression": "a", "sql_name": "a"}\n  ],\n  "rows": []\n}\n'
     )
 
 
