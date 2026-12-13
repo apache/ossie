@@ -151,6 +151,54 @@ def test_distinct_allows_fields_and_evaluated_measures():
     assert "SUM(sal)" in expand("select distinct agg(sum_sal) from m.staff", staff_catalog())
 
 
+@pytest.mark.parametrize(
+    "sql, message",
+    [
+        (
+            "(SELECT sum_sal FROM m.staff) UNION ALL (SELECT sum_sal FROM m.staff)",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT sum_sal FROM m.staff UNION SELECT sum_sal FROM m.staff",
+            "UNION over unevaluated measure sum_sal",
+        ),
+        (
+            "(SELECT sum_sal FROM m.staff) INTERSECT (SELECT sum_sal FROM m.staff)",
+            "INTERSECT over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT sum_sal FROM m.staff EXCEPT SELECT sum_sal FROM m.staff",
+            "EXCEPT over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT * FROM m.staff UNION ALL SELECT * FROM m.staff",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "WITH t AS (SELECT sum_sal FROM m.staff) SELECT * FROM t UNION ALL SELECT * FROM t",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+    ],
+)
+def test_set_operator_rejects_measure_pass_through(sql, message):
+    with pytest.raises(ValueError, match=message):
+        expand(sql, staff_catalog())
+
+
+def test_set_operator_allows_fields_and_evaluated_measures():
+    catalog = staff_catalog()
+    assert "UNION ALL" in expand(
+        "(SELECT deptno FROM m.staff) UNION ALL (SELECT deptno FROM m.staff)",
+        catalog,
+    )
+    result = expand(
+        "(SELECT AGG(sum_sal) AS s FROM m.staff) UNION ALL (SELECT AGG(sum_sal) AS s FROM m.staff)",
+        catalog,
+    )
+    assert "UNION ALL" in result
+    assert "SUM(sal)" in result
+
+
 def _query_source_catalog(source: str) -> Catalog:
     catalog = Catalog()
     catalog.add_model(

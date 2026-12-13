@@ -448,12 +448,29 @@ def test_natural_join_of_measure_free_inputs_uses_model_fields(join, measure_inp
         "SELECT b.k FROM (SELECT m AS total FROM m.a) t NATURAL JOIN (SELECT 2 AS k) b",
         "WITH t AS (SELECT m AS total FROM m.a) SELECT b.k FROM t NATURAL JOIN (SELECT 2 AS k) b",
         "SELECT b.k FROM (SELECT m FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
-        "SELECT b.k FROM (SELECT m FROM m.a UNION ALL SELECT m FROM m.b) t NATURAL JOIN (SELECT 2 AS k) b ORDER BY b.k",
     ],
 )
 def test_natural_join_does_not_use_measure_backing_columns(query, implicit_join_catalog, connection):
-    expected = [(2,), (2,)] if "UNION ALL" in query else [(2,)]
-    assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
+    assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == [(2,)]
+
+
+def test_natural_join_does_not_use_measure_backing_columns_multi_row(connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+        version: 0.3.0.dev0
+        name: m
+        datasets:
+          - name: a
+            source: SELECT 1 AS k UNION ALL SELECT 3 AS k
+            primary_key: [k]
+            fields: [{name: k, expression: {sql: k}}]
+            metrics: [{name: m, expression: {sql: SUM(k)}}]
+        """,
+    )
+    query = "SELECT b.k FROM (SELECT m FROM m.a) t NATURAL JOIN (SELECT 2 AS k) b ORDER BY b.k"
+    assert connection.execute(expand(query, catalog)).fetchall() == [(2,), (2,)]
 
 
 @pytest.mark.parametrize(
