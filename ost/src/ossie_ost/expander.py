@@ -264,9 +264,13 @@ Measures = dict[str, exp.Expression | ValueError]
 
 @dataclass
 class _QueryOutput:
-    """Logical column names before expansion, and the measures passed through.
+    """Logical column names, and the measures passed through.
 
-    A column name is None when the name that DuckDB gives it is not known.
+    The names are those of the SELECT list before expansion, except that
+    expanding a SELECT replaces a plain star with the names it forwards
+    (see _expand_shadowed_star). They never include the backing columns
+    that measure projection introduces. A column name is None when the
+    name that DuckDB gives it is not known.
     """
 
     columns: list[str | None]
@@ -302,7 +306,12 @@ def _output_names(query: exp.Query) -> list[str | None]:
     them after their SQL text. Only a column, a star or an alias has a
     name that is known here.
     """
-    return [item.output_name if isinstance(item, (exp.Alias, exp.Column, exp.Star)) else None for item in query.selects]
+    return [_output_name(item) for item in query.selects]
+
+
+def _output_name(item: exp.Expression) -> str | None:
+    """Return the name of a SELECT item, ``*`` for a star, or None if it is not known."""
+    return item.output_name if isinstance(item, (exp.Alias, exp.Column, exp.Star)) else None
 
 
 def _selects_inner_first(node: exp.Expression) -> list[exp.Select]:
@@ -920,6 +929,11 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
 
 
 def _plain_star(item: exp.Expression, relation: exp.Expression) -> bool:
+    """Return whether ``item`` is ``*`` or ``alias.*`` of ``relation``, without modifiers.
+
+    A star with EXCLUDE, REPLACE or RENAME does not forward the
+    relation's names unchanged.
+    """
     star = item.this if isinstance(item, exp.Column) else item
     return (
         isinstance(star, exp.Star)
@@ -934,7 +948,16 @@ def _expand_shadowed_star(
     ctes: dict[str, exp.Expression],
     outputs: dict[int, _QueryOutput],
 ) -> None:
-    """Expand a plain star if a SELECT alias would shadow a hidden measure input."""
+    """Record the names that a plain star forwards, and expand it if needed.
+
+    A plain star forwards the logical names of ``relation``, not the
+    backing columns that measure projection introduced into it. Records
+    the SELECT's logical names, with each plain star replaced by those
+    names, so that a star over this SELECT can be expanded in turn.
+
+    Also expands each plain star into explicit columns if a SELECT alias
+    would shadow a hidden measure input.
+    """
     if not any(item.is_star for item in select.expressions):
         return
     output, column_aliases = _query_output(relation, ctes, outputs)
@@ -945,11 +968,11 @@ def _expand_shadowed_star(
     if len(visible) != len(output.columns):
         return  # Unknown or duplicate names cannot be expanded unambiguously.
 
-    # A plain SELECT * forwards the same logical names. An outer star
-    # must not see the backing columns introduced by measure projection.
-    if len(select.expressions) == 1 and _plain_star(select.expressions[0], relation):
-        outputs[id(select)].columns = output.columns.copy()
-        return
+    # Other items keep their own names: SELECT 1 AS label, t.* forwards
+    # label and the logical names of t.
+    outputs[id(select)].columns = [
+        name for item in select.expressions for name in (names if _plain_star(item, relation) else [_output_name(item)])
+    ]
 
     # For example, (SELECT sum_sal FROM emp) projects sal for SUM(sal).
     # In SELECT 0 AS sal, t.*, only sum_sal belongs to the logical star.
