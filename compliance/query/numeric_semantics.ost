@@ -27,8 +27,11 @@
 # In OSSIE_SQL_2026, ROUND(x, d) rounds a value exactly halfway between two
 # results to the one farther from zero, and / keeps the fractional part of
 # the quotient whatever the operand types. Engines differ on both: some
-# round ties to even, and some divide two integers to an integer. Each case
-# below has rows where those readings give a different result.
+# round ties to even, and some divide two integers to an integer. The first
+# three cases below have rows where those readings give a different result.
+# The last writes integer division explicitly, so it gives the same result
+# either way; it has a row where TRUNC, which rounds toward zero, and FLOOR
+# give a different result.
 #
 # Run, from the root of the repository:
 #   uv run --project ost ost -d compliance compliance/query/numeric_semantics.ost
@@ -142,31 +145,38 @@ ORDER BY
 
 # ----------------------------------------------------------------------------
 # Integer division is written explicitly.
-# Question: How many whole twenties are in each department number?
-# TRUNC(x / y, 0) rounds the quotient toward zero: 0, 1 and 1.
+# Question: How many whole twenties are in each department number, and in
+#   its negative?
+# TRUNC(x / y, 0) rounds the quotient toward zero: 1, 1 and 2 for
+# departments 20, 30 and 40, and -1, -1 and -2 for their negatives.
+# Department 30 tells TRUNC from FLOOR, which rounds -1.5 down to -2.
+# Department 10 is left out: its negative quotient, -0.5, truncates to a
+# zero that some engines print as -0.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT deptno,
-         TRUNC(deptno / 20, 0) AS whole_twenties
+         TRUNC(deptno / 20, 0) AS whole_twenties,
+         TRUNC(-deptno / 20, 0) AS negative
   FROM scott_model.dept
-  WHERE deptno IN (10, 20, 30)
+  WHERE deptno IN (20, 30, 40)
   ORDER BY deptno);
 > {_|
 SELECT
   deptno,
-  TRUNC(deptno / 20, 0) AS whole_twenties
+  TRUNC(deptno / 20, 0) AS whole_twenties,
+  TRUNC(-deptno / 20, 0) AS negative
 FROM scott.dept
 WHERE
-  deptno IN (10, 20, 30)
+  deptno IN (20, 30, 40)
 ORDER BY
   deptno
 |_} : string
-+--------+----------------+
-| deptno | whole_twenties |
-+--------+----------------+
-|     10 |            0.0 |
-|     20 |            1.0 |
-|     30 |            1.0 |
-+--------+----------------+
++--------+----------------+----------+
+| deptno | whole_twenties | negative |
++--------+----------------+----------+
+|     20 |            1.0 |     -1.0 |
+|     30 |            1.0 |     -1.0 |
+|     40 |            2.0 |     -2.0 |
++--------+----------------+----------+
 
 # End numeric_semantics.ost
