@@ -3890,7 +3890,7 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
 def mapping_relationship_errors(concept_mappings: object, concepts: set, relationships: OntologyRelationships) -> list[str]:
     """Report the relationships and identifiers of a mapping that do not fit its ontology.
 
-    A referent mapping names a relationship of the concept being mapped, and its
+    A referent mapping names a binary relationship of the mapped concept. Its
     nested referent mappings name relationships of the concept that plays the
     last role of that relationship. A link mapping names a relationship of the
     concept mapping's concept, at the level that matches the relationship's
@@ -3945,13 +3945,17 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
                 continue
             here = f"{path} -> referent_mappings -> {index}"
             relationship = resolve(concept, referent.get("relationship"), here)
-            target = role_concept(relationship)
-            if relationship is not None and target is None and as_list(referent.get("referent_mappings")):
+            if relationship is None:
+                continue
+            # The mapped concept plays the implicit first role of an identifying relationship.
+            arity = len(as_list(relationship.get("roles"))) + 1
+            if arity != 2:
                 errors.append(
-                    f"[Reference] {here}: relationship '{referent['relationship']}' has no role "
-                    f"for its referent_mappings to resolve on"
+                    f"[Reference] {here}: relationship '{referent['relationship']}' has arity {arity} "
+                    "but a referent mapping requires a binary relationship"
                 )
-            check_identifier(referent, target, here)
+                continue
+            check_identifier(referent, role_concept(relationship), here)
 
     def check_object_mapping(node: object, concept: str | None, path: str) -> None:
         if not isinstance(node, dict):
