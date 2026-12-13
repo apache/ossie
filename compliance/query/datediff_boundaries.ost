@@ -1,0 +1,221 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: DATEDIFF counts the boundaries of the part crossed
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, DATEDIFF(part, start_date, end_date) counts the
+# boundaries of part crossed going from start_date to end_date: it compares
+# the two values truncated to part. Some engines count whole units elapsed
+# instead. Each case below has rows where the two counts differ, so an
+# implementation that counts elapsed units fails it.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/datediff_boundaries.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Date Difference"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Months: a boundary is the first day of a month.
+# Question: How many month boundaries lie between 1981-01-31 and the hire
+#   date of each employee of department 30?
+# ALLEN and WARD were hired in February, 20 and 22 days later: one boundary,
+# no whole month elapsed. TURNER, MARTIN and JAMES are one more than the
+# whole months elapsed (7, 7 and 10). BLAKE, hired before, is 0 either way.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         DATEDIFF(month, DATE '1981-01-31', hiredate) AS months
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  DATE_DIFF('MONTH', CAST('1981-01-31' AS DATE), hiredate) AS months
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+--------+
+| ename  | hiredate   | months |
++--------+------------+--------+
+| BLAKE  | 1981-01-05 |      0 |
+| ALLEN  | 1981-02-20 |      1 |
+| WARD   | 1981-02-22 |      1 |
+| TURNER | 1981-09-08 |      8 |
+| MARTIN | 1981-09-28 |      8 |
+| JAMES  | 1981-12-03 |     11 |
++--------+------------+--------+
+
+# ----------------------------------------------------------------------------
+# Quarters: a boundary is the first day of a quarter.
+# Question: How many quarter boundaries lie between 1981-03-31 and the hire
+#   date of each employee of department 10?
+# CLARK (1981-06-09) is in the next quarter, 70 days later: 1, where no
+# whole quarter elapsed. KING is 3 (2 elapsed) and MILLER 4 (3 elapsed).
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         DATEDIFF(quarter, DATE '1981-03-31', hiredate) AS quarters
+  FROM scott_model.emp
+  WHERE deptno = 10
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  DATE_DIFF('QUARTER', CAST('1981-03-31' AS DATE), hiredate) AS quarters
+FROM scott.emp
+WHERE
+  deptno = 10
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+----------+
+| ename  | hiredate   | quarters |
++--------+------------+----------+
+| CLARK  | 1981-06-09 |        1 |
+| KING   | 1981-11-17 |        3 |
+| MILLER | 1982-01-23 |        4 |
++--------+------------+----------+
+
+# ----------------------------------------------------------------------------
+# Years: a boundary is January 1.
+# Question: How many year boundaries lie between 1981-12-31 and the hire
+#   date of each employee hired from November 1981 on?
+# MILLER was hired 23 days into 1982: 1, where no whole year elapsed. SCOTT
+# and ADAMS are 6, one more than the 5 whole years elapsed. KING, JAMES and
+# FORD were hired in 1981: 0.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         DATEDIFF(year, DATE '1981-12-31', hiredate) AS years
+  FROM scott_model.emp
+  WHERE hiredate >= DATE '1981-11-01'
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  DATE_DIFF('YEAR', CAST('1981-12-31' AS DATE), hiredate) AS years
+FROM scott.emp
+WHERE
+  hiredate >= CAST('1981-11-01' AS DATE)
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+-------+
+| ename  | hiredate   | years |
++--------+------------+-------+
+| KING   | 1981-11-17 |     0 |
+| FORD   | 1981-12-03 |     0 |
+| JAMES  | 1981-12-03 |     0 |
+| MILLER | 1982-01-23 |     1 |
+| SCOTT  | 1987-04-19 |     6 |
+| ADAMS  | 1987-05-23 |     6 |
++--------+------------+-------+
+
+# ----------------------------------------------------------------------------
+# The result is negative when end_date is before start_date.
+# Question: How many month boundaries lie between the hire date of each
+#   employee of department 30 and 1981-02-01?
+# BLAKE was hired in January: 1. ALLEN and WARD were hired in February: 0.
+# TURNER and MARTIN (September) are -7, and JAMES (December) is -10.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         DATEDIFF(month, hiredate, DATE '1981-02-01') AS months
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  DATE_DIFF('MONTH', hiredate, CAST('1981-02-01' AS DATE)) AS months
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+--------+
+| ename  | hiredate   | months |
++--------+------------+--------+
+| BLAKE  | 1981-01-05 |      1 |
+| ALLEN  | 1981-02-20 |      0 |
+| WARD   | 1981-02-22 |      0 |
+| TURNER | 1981-09-08 |     -7 |
+| MARTIN | 1981-09-28 |     -7 |
+| JAMES  | 1981-12-03 |    -10 |
++--------+------------+--------+
+
+# ----------------------------------------------------------------------------
+# Hours: components smaller than the part do not count.
+# Question: How many hour boundaries lie between one second before midnight
+#   and the start of BLAKE's hire date?
+# One second passes and the hour changes at midnight: 1, where no whole hour
+# elapsed.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         DATEDIFF(hour, TIMESTAMP '1981-01-04 23:59:59', CAST(hiredate AS TIMESTAMP)) AS hours
+  FROM scott_model.emp
+  WHERE ename = 'BLAKE');
+> {_|
+SELECT
+  ename,
+  DATE_DIFF('HOUR', CAST('1981-01-04 23:59:59' AS TIMESTAMP), CAST(hiredate AS TIMESTAMP)) AS hours
+FROM scott.emp
+WHERE
+  ename = 'BLAKE'
+|_} : string
++-------+-------+
+| ename | hours |
++-------+-------+
+| BLAKE |     1 |
++-------+-------+
+
+# End datediff_boundaries.ost
