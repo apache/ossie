@@ -110,6 +110,20 @@ datasets `pet` and `bonus` go in the script of the case they vary. B5a is in
 B9 to B13. The scripts of B9 to B13 and of B14 to B17 also start with a
 comment that describes their group.
 
+Some scripts test a rule of the
+[Ossie expression language](../../core-spec/expression_language.md) in a
+query, rather than a rule of the Relational Query Interface:
+[`dayofweek_iso.ost`](dayofweek_iso.ost),
+[`greatest_least_null.ost`](greatest_least_null.ost), and
+[`numeric_semantics.ost`](numeric_semantics.ost). Their cases have no IDs.
+Each script is named after the rule it tests, and its header cites the
+section of `expression_language.md`, so the comment of a case has a title
+but no ID and no `Spec:` line. Such a script needs
+`set("doubleDigits", 2)` only if it has approximate columns (see "Expected
+results"). [`join_without_measures.ost`](join_without_measures.ost) is a
+regression test for [#813](https://github.com/apache/ossie/issues/813), and
+its comment links the issue.
+
 Expected results
 ----------------
 
@@ -218,7 +232,9 @@ Adding a case
   two-digit number, and a short name that says what the case shows, for
   example `a09_rollup_not_average_of_averages`. Use the ID prefix `A` for one
   relation, `B` for joins, and `E` for errors. Start it with the header and
-  the three setup commands of an existing script.
+  the three setup commands of an existing script. For a rule of the
+  expression language, name the script after the rule instead, and start it
+  like `numeric_semantics.ost` (see "Cases").
 - Do not change the values in `scott/scott.sql`: the expected results of all
   cases depend on them. A new table, such as `pet`, may be added, to both
   `scott/scott.sql` and the `scott` fixture of `ost`
