@@ -489,6 +489,25 @@ def test_whitespace_is_not_a_difference():
     assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
 
 
+def test_whitespace_inside_a_filter_literal_changes_which_rows_match():
+    sql = "SUM(CASE WHEN sales.status = 'A, B' THEN sales.amount END)"
+    src = _doc(metrics=[_sql_metric("total", sql)])
+    returned = _doc(metrics=[_sql_metric("total", sql.replace("A, B", "A,B"))])
+    finding = _only(grade.grade(src, returned))
+    assert finding.outcome == grade.REWRITTEN
+    assert finding.detail.startswith("review:")
+
+
+def test_normalize_preserves_quoted_text_and_the_end_of_a_line_comment():
+    sql = """COALESCE(  "a  b" , 'it''s  (ok)' ) -- don't remove the newline
++ 1"""
+    assert (
+        grade._normalize(sql)
+        == """COALESCE("a  b",'it''s  (ok)')-- don't remove the newline
++ 1"""
+    )
+
+
 def test_identity_on_real_m0_m8_fixtures_is_all_portable():
     files = sorted(
         path
