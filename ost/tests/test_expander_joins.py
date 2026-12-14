@@ -261,6 +261,7 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     ("window", "total"),
     [
         ("SUM(AGG(e.sum_sal)) OVER ()", 29025),
+        ("SUM(COALESCE(AGG(e.sum_sal), 0) + e.deptno) OVER ()", 29085),
         ("SUM((AGG(e.sum_sal))) OVER ()", 29025),
         ("SUM(CAST(AGG(e.sum_sal) AS DOUBLE)) OVER ()", 29025),
         # Departments 10 and 20 have no commissions. The window adds 100 for each.
@@ -278,11 +279,36 @@ def test_window_over_evaluated_measure_in_join(window, total, catalog, connectio
     assert connection.execute(expand(query, catalog)).fetchall() == [(10, total), (20, total), (30, total)]
 
 
+@pytest.mark.parametrize("group", ["1", "department"])
+@pytest.mark.parametrize("operand", ["DEPARTMENT", "(e.deptno + 1)"])
+def test_window_accepts_a_resolved_grouping_expression(group, operand, catalog, connection):
+    query = (
+        f"SELECT e.deptno + 1 AS department, SUM(AGG(e.sum_sal) + {operand}) OVER () "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {group} ORDER BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 29088), (21, 29088), (31, 29088)]
+
+
+def test_window_rejects_a_column_inside_a_grouping_expression(catalog):
+    query = (
+        "SELECT e.deptno + 1, SUM(AGG(e.sum_sal) + e.deptno) OVER () "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY 1"
+    )
+    with pytest.raises(ValueError, match="does not support plain aggregates in a join"):
+        expand(query, catalog)
+
+
 @pytest.mark.parametrize(
     "expression",
     [
         "SUM(e.sal)",
         "SUM((AGG(e.sum_sal)))",
+        "SUM(e.sal + AGG(e.sum_sal)) OVER ()",
+        "SUM(d.deptno + AGG(e.sum_sal)) OVER ()",
+        "SUM(1) FILTER (WHERE AGG(e.sum_sal) > 0) OVER ()",
+        "SUM(e.sal * 0 + COALESCE(AGG(e.sum_sal), 0)) OVER ()",
+        "SUM(AGG(e.sum_sal)) FILTER (WHERE e.sal > 0) OVER ()",
         "SUM((SELECT AGG(sum_sal) FROM scott_model.emp)) OVER ()",
         "SUM(AGG(e.sum_sal)) OVER (ORDER BY MAX(e.sal))",
     ],
