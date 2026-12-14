@@ -796,9 +796,13 @@ def _expand_join(
                         visible = [(relations[0], None)] + [
                             (j.this, j) for j in select.args.get("joins") or [] if j.kind not in ("SEMI", "ANTI")
                         ]
-                        group_inputs = [
-                            (r.alias_or_name.lower(), _group_input_columns(r, catalog, ctes, outputs), j) for r, j in visible
-                        ]
+                        for relation, join in visible:
+                            alias = relation.alias_or_name.lower()
+                            columns = _group_input_columns(relation, catalog, ctes, outputs)
+                            if columns is not None:
+                                # Measures are evaluated by AGG and cannot bind a bare grouping key.
+                                columns = columns - measures[alias].keys()
+                            group_inputs.append((alias, columns, join))
                     owners = _group_input_owners(name, group_inputs)
                     if owners:
                         # Keep the unqualified input so the database can also resolve USING or report ambiguity.

@@ -557,6 +557,14 @@ that are deterministic:
   and a query that passes measures through a join without
   evaluating them.
 
+  In a join that evaluates measures, a bare `GROUP BY` name refers
+  to an input column before a SELECT alias. When the input columns
+  are unknown, for example with `JOIN (SELECT * FROM scott.dept) d`,
+  the expander keeps the name as an input reference. An output-only
+  alias such as `label` in `SELECT 'all' AS label, AGG(e.sum_sal)`
+  can then fail to bind. Use `GROUP BY 1` or repeat the expression
+  as `GROUP BY 'all'` in that case.
+
 `executeExpand(sql)`
 : Expands the query *sql*, as `expand` does, and executes the
   expansion. The output has two parts: the expansion, as a string,

@@ -255,6 +255,9 @@ def test_measure_join_keeps_distinct_grouping_keys(alias, having, expected, cata
         ("'all' AS job", "job", "HAVING AGG(e.sum_sal) > 10000"),
         ("'all' AS label", "label", "ORDER BY total"),
         ("e.job AS job", "job", "ORDER BY job"),
+        ("e.job AS sum_sal", "sum_sal", "ORDER BY total"),
+        ("e.job AS SUM_SAL", "sum_sal", "ORDER BY total"),
+        ("e.job AS emp_count", "emp_count", "ORDER BY total"),
         ("-e.empno AS empno", "empno", "ORDER BY empno"),
         ("-empno AS empno", "empno", "ORDER BY empno"),
         ("(SELECT e.empno) AS empno", "empno", "ORDER BY empno"),
@@ -269,6 +272,16 @@ def test_measure_join_resolves_group_by_input_before_select_alias(projection, ke
     )
     reference = query.replace("scott_model.", "scott.").replace("AGG(e.sum_sal)", "SUM(e.sal)")
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+@pytest.mark.parametrize("key", ["1", "'all'"])
+def test_measure_join_groups_by_position_or_expression_with_unknown_input(key, catalog, connection):
+    query = (
+        "SELECT 'all' AS label, AGG(e.sum_sal) FROM scott_model.emp e "
+        "JOIN (SELECT * FROM scott.dept) d ON e.deptno = d.deptno "
+        f"GROUP BY {key}"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [("all", 29025)]
 
 
 def test_measure_join_rejects_ambiguous_group_by_input_despite_select_alias(catalog, connection):
