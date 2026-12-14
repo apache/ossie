@@ -22,8 +22,8 @@
 create schema shop;
 create table shop.customers (customer_id varchar, region varchar, referrer_id varchar);
 insert into shop.customers values ('C1', 'EAST', null), ('C2', 'WEST', 'C1'), ('C3', 'NORTH', null);
-create table shop.orders (order_id varchar, customer_id varchar, amount integer);
-insert into shop.orders values ('O1', 'C1', 100), ('O2', 'C1', 50), ('O3', 'C2', 30);
+create table shop.orders (order_id varchar, customer_id varchar, amount integer, is_urgent boolean);
+insert into shop.orders values ('O1', 'C1', 100, true), ('O2', 'C1', 50, false), ('O3', 'C2', 30, true);
 create table shop.returns (return_id varchar, customer_id varchar, amount integer);
 insert into shop.returns values ('R1', 'C1', 10), ('R2', 'C3', 5);
 create table shop.tickets (ticket_id varchar);
@@ -58,6 +58,10 @@ datasets:
       - name: amount
         expression:
           sql: amount
+      - name: is_urgent
+        datatype: Boolean
+        expression:
+          sql: is_urgent
     metrics:
       - name: total_revenue
         expression:
@@ -184,7 +188,7 @@ GROUP BY
 # customers. The first query does not join customers, so its total is
 # the one that the grouped query must preserve.
 begin transaction;
-insert into shop.orders values ('O4', 'C4', 500);
+insert into shop.orders values ('O4', 'C4', 500, false);
 
 executeLower("shop_model", {"metrics": ["orders.total_revenue"]});
 > {_|
@@ -718,6 +722,78 @@ lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(
 > error: E_INVALID_QUERY: filter is not a boolean expression: COALESCE(orders.amount, 0)
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.amount, 0)"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: NULLIF(orders.amount, 0)
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount)"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: SUM(orders.amount)
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.is_urgent"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  orders.is_urgent
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NOT orders.is_urgent"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  NOT orders.is_urgent
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(orders.is_urgent, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  COALESCE(orders.is_urgent, FALSE)
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount > 100 THEN orders.is_urgent ELSE FALSE END"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.amount > 100 THEN orders.is_urgent ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.is_urgent THEN TRUE ELSE FALSE END"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.is_urgent THEN TRUE ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["STARTS_WITH(orders.order_id, 'O')"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  STARTS_WITH(orders.order_id, 'O')
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["IF(orders.amount > 1, TRUE, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.amount > 1 THEN TRUE ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["ISNULL(orders.order_id)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  ISNULL(orders.order_id)
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.missing"]});
+> error: E_NAME_NOT_FOUND: orders.missing does not resolve
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.missing = TRUE"]});
+> error: E_NAME_NOT_FOUND: orders.missing does not resolve
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.total_revenue"]});
+> error: E_AGGREGATE_IN_WHERE: filter references metric orders.total_revenue: orders.total_revenue
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount) OVER ()"]});
 > error: E_WINDOW_IN_WHERE: filter has a window function: SUM(orders.amount) OVER ()
 
