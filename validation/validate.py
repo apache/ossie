@@ -3982,6 +3982,7 @@ class OntologyRelationships:
         self._declared: dict[str, dict[str, dict]] = {}
         self._supertypes: dict[str, list[str]] = {}
         self._value_types = set(BUILT_IN_VALUE_TYPES)
+        self._entity_types = {name for name, kind in BUILT_IN_CONCEPT_KINDS.items() if kind == "EntityType"}
         self._identifiers: dict[str, list[str]] = {}
         for component in components:
             # validate_ontology also accepts fragments with schema errors.
@@ -3998,6 +3999,8 @@ class OntologyRelationships:
                 self._value_types.add(concept)
             else:
                 self._identifiers[concept] = component.get("identify_by", [])
+                if component.get("type") == "EntityType":
+                    self._entity_types.add(concept)
 
     def ancestors(self, concept: str) -> list[str]:
         """Return the concept followed by every concept it extends, each once.
@@ -4014,6 +4017,10 @@ class OntologyRelationships:
             found.append(current)
             pending.extend(reversed(self._supertypes.get(current, [])))
         return found
+
+    def is_entity_type(self, concept: str) -> bool:
+        """Return whether the concept is an entity type, the built-in Any included."""
+        return concept in self._entity_types
 
     def find(self, concept: str, name: str) -> dict | None:
         for current in self.ancestors(concept):
@@ -4047,8 +4054,9 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     be declared on the concept whose mapping names it, directly or through
     extends, a referent mapping must name a binary relationship, whose other
     role its nested referent mappings resolve on, a link mapping must name one
-    at the level its arity calls for, a link object's concept playing that
-    relationship's last role (or a subtype), a child relationship's tuple
+    at the level its arity calls for, a link object's concept being that
+    relationship's last role (the mapped concept at the root) or related to it
+    through extends either way, Any included, a child relationship's tuple
     extending its parent's, an expression alone mapping a value type or an
     entity with a simple identifier, its own or inherited through extends, and
     every dataset.field an expression names must be a field of that semantic
@@ -4175,8 +4183,10 @@ def mapping_relationship_errors(
     position of its relationship's links, and an object mapping that names a
     concept itself maps that concept instead, at the root as well, which must
     be that last role or related to it through extends (a subtype or a
-    supertype). A child relationship's tuple must extend its parent's, comparing
-    each position the same way (ontology.md, Object mappings and Link mappings). A
+    supertype, and Any for every entity type). A child relationship's tuple must
+    extend its parent's, comparing each position the same way. A relationship
+    named at the wrong level gets the arity error alone, without the role check
+    below the root (ontology.md, Object mappings and Link mappings). A
     relationship written as Concept.name names the concept being mapped or one
     it extends, as in the spec examples.
     An expression without referent mappings maps a value type or an entity with
@@ -4200,7 +4210,13 @@ def mapping_relationship_errors(
         return names
 
     def related_through_extends(left: str, right: str) -> bool:
-        """Whether *left* and *right* are the same concept or one extends the other."""
+        """Whether *left* and *right* are the same concept or one extends the other.
+
+        Every entity type implicitly extends the built-in Any (ontology.md, Extends),
+        which no ontology declares, so Any is related to every entity type.
+        """
+        if "Any" in (left, right):
+            return relationships.is_entity_type(right if left == "Any" else left)
         return left in relationships.ancestors(right) or right in relationships.ancestors(left)
 
     def resolve(concept: str | None, name: object, path: str) -> dict | None:
@@ -4266,6 +4282,7 @@ def mapping_relationship_errors(
             return
         relationship = resolve(concept, node.get("relationship"), path)
         next_prefix = prefix
+        arity_matches = False
         if relationship is not None:
             arity = len(as_list(relationship.get("roles"))) + 1
             if arity != level:
@@ -4273,6 +4290,7 @@ def mapping_relationship_errors(
                     f"[Reference] {path}: relationship '{node['relationship']}' has arity {arity} but is named at level {level}"
                 )
             else:
+                arity_matches = True
                 extras = role_concepts(relationship)
                 if extras is not None:
                     this_tuple = (concept, *extras)
@@ -4286,9 +4304,19 @@ def mapping_relationship_errors(
                         )
                     next_prefix = this_tuple
         expected_last = concept if level == 1 else role_concept(relationship)
+        # The root maps the concept mapping's concept whatever relationship it names. Below
+        # it, a relationship named at the wrong level has no role for the object to fill, so
+        # the arity error is reported alone.
+        check_role = level == 1 or arity_matches
         object_mapping = node.get("object_mapping")
         named = object_mapping.get("concept") if isinstance(object_mapping, dict) else None
-        if isinstance(named, str) and named in concepts and expected_last and not related_through_extends(named, expected_last):
+        if (
+            check_role
+            and isinstance(named, str)
+            and named in concepts
+            and expected_last
+            and not related_through_extends(named, expected_last)
+        ):
             errors.append(f"[Reference] {path} -> object_mapping: concept '{named}' does not play role '{expected_last}'")
         check_object_mapping(object_mapping, expected_last, f"{path} -> object_mapping")
         for index, child in enumerate(as_list(node.get("children"))):
