@@ -1669,7 +1669,7 @@ def test_mapping_link_object_plays_the_relationships_last_role(offline, mapping_
 
 def test_mapping_link_child_extends_the_parent_tuple(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
-    order = next(component for component in ontology["ontology"] if component["concept"] == "Order")
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
     order["relationships"].extend(
         [
             {
@@ -1718,7 +1718,7 @@ def test_mapping_link_child_extends_the_parent_tuple(offline, mapping_schema, tm
 
 def test_mapping_link_object_accepts_a_subtype_of_the_role(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
-    order = next(component for component in ontology["ontology"] if component["concept"] == "Order")
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
     order["relationships"].append(
         {
             "name": "buyer",
@@ -1765,7 +1765,7 @@ def test_mapping_link_object_accepts_a_supertype_at_the_root(offline, mapping_sc
 
 def test_mapping_link_child_extends_the_parent_tuple_through_a_subtype(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
-    order = next(component for component in ontology["ontology"] if component["concept"] == "Order")
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
     order["relationships"].append(
         {
             "name": "party_for",
@@ -1798,7 +1798,7 @@ def test_mapping_link_child_extends_the_parent_tuple_through_a_subtype(offline, 
 
 def test_mapping_link_child_extends_the_parent_tuple_through_a_supertype(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
-    order = next(component for component in ontology["ontology"] if component["concept"] == "Order")
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
     order["relationships"].extend(
         [
             {
