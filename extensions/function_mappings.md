@@ -127,6 +127,33 @@ This form evaluates each argument twice, once in the test and once in the call. 
 value for a column or a deterministic expression; a non-deterministic argument, such as `RANDOM()`,
 can give two different values.
 
+### Hyperbolic Function Equivalents
+
+`OSSIE_SQL_2026` supports `SINH`, `COSH` and `TANH` as part of SQL:2016 optional feature T622,
+Trigonometric functions (see
+[Trigonometric](../core-spec/expression_language.md#trigonometric-recommended)).
+
+Most engines have them. Some engines do not, MySQL among them: its functions stop at `SIN`, `COS` and
+`TAN`. An engine without them evaluates these equivalents, using only `EXP`:
+
+| Ossie | Equivalent |
+| :---- | :---- |
+| `SINH(x)` | `(EXP(x) - EXP(-x)) / 2` |
+| `COSH(x)` | `(EXP(x) + EXP(-x)) / 2` |
+| `TANH(x)` | `CASE WHEN ABS(x) > 20 THEN SIGN(x) ELSE (EXP(2 * x) - 1) / (EXP(2 * x) + 1) END` |
+
+The `CASE` in `TANH` avoids `EXP(2 * x)` overflowing for large `x`, where the quotient would be
+`inf / inf`. For `|x| > 20` the value of `TANH(x)` is `±1` to the precision of a `DOUBLE`.
+
+These forms differ from a native function in three ways:
+
+- **Cancellation near zero.** `SINH(x)` and `TANH(x)` subtract nearly equal values when `x` is
+  small. In DuckDB, `(EXP(x) - EXP(-x)) / 2` for `x = 1e-10` gives `1.0000000827e-10` where the
+  native `SINH` gives `1e-10`, and for `x = 1e-17` it gives `0` where the native result is `1e-17`.
+- **Overflow of `EXP`.** `EXP(x)` overflows for `x` above about 709.78, so the `COSH` form returns
+  infinity where the native `COSH` is still finite (in DuckDB, `COSH(710)` is about `1.1e308`).
+- **Evaluation.** Each argument appears more than once, as in the `GREATEST` form above.
+
 ### String Function Mapping
 
 | Ossie Standard | Tableau | Looker Studio | DAX | Sigma |
