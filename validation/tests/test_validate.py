@@ -3313,7 +3313,7 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
 
 @pytest.mark.parametrize("roles", [None, [], [{"concept": "String"}, {"concept": "Date"}]])
 def test_identifying_relationships_must_be_binary(roles: list[dict] | None) -> None:
-    relationship = {"name": "code", "verbalizes": ["{Order} has a code"]}
+    relationship = {"name": "code", "verbalizes": [_reading("Order", roles)]}
     if roles is not None:
         relationship["roles"] = roles
     order = _concept("Order", identify_by=["nr", "code"], relationships=[_ontology_relationship("nr", "Integer"), relationship])
@@ -3326,7 +3326,7 @@ def test_identifying_relationships_must_be_binary(roles: list[dict] | None) -> N
 
 def test_identifying_relationship_uses_the_first_declaration_in_extends_order() -> None:
     party = _concept("Party", relationships=[{"name": "nr", "verbalizes": ["{Party} is numbered"]}])
-    account = _concept("Account", relationships=[_ontology_relationship("nr", "Integer")])
+    account = _concept("Account", relationships=[_ontology_relationship("nr", "Integer", owner="Account")])
     customer = _concept("Customer", extends=["Party", "Account"], identify_by=["nr"])
 
     assert validate_ontology(_ontology([customer, account, party])) == [
