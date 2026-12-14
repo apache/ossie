@@ -39,6 +39,10 @@ DATE_ADD(d, INTERVAL 7 DAY)
 SUM(DISTINCT)
 COUNT(DISTINCT)
 
+# Comparisons do not chain (core-spec/grammar/README.md)
+a = b = c
+FALSE = NULL IS NULL
+
 # Constructs the grammar has no token or rule for
 x::int
 ?

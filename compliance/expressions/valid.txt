@@ -76,6 +76,10 @@ a IS DISTINCT FROM b
 a IS NOT DISTINCT FROM b
 NOT expr
 NOT a = b
+(a = b) = c
+a = (b = c)
+FALSE = (NULL IS NULL)
+(FALSE = NULL) IS NULL
 a AND b OR NOT c
 TRUE AND NOT FALSE
 

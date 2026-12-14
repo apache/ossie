@@ -1166,6 +1166,26 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         ("SUM(DISTINCT)", "DISTINCT requires an argument"),
         ("COUNT(DISTINCT)", "DISTINCT requires an argument"),
         ("AVG(DISTINCT)", "DISTINCT requires an argument"),
+        (
+            "a = b = c",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "FALSE = NULL IS NULL",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "a < b < c",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IS NULL = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x LIKE y = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
     ],
     ids=[
         "interval-add",
@@ -1179,12 +1199,26 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "sum-distinct",
         "count-distinct",
         "avg-distinct",
+        "chained-eq",
+        "eq-then-is-null",
+        "chained-lt",
+        "is-null-then-eq",
+        "like-then-eq",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
     assert error == f"[SQL] ctx: {detail}"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["(a = b) = c", "a = (b = c)", "FALSE = (NULL IS NULL)", "(FALSE = NULL) IS NULL", "a = b AND c = d"],
+)
+def test_parenthesized_comparisons_stay_portable(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
