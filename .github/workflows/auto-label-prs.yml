@@ -18,8 +18,9 @@
 # Labels pull requests by the files they change, using actions/labeler and
 # .github/labeler.yml.
 # Runs after PR Signal completes. workflow_run always runs from the default
-# branch, so this job never checks out or runs pull request code; it reads
-# the pull request number from the API. See
+# branch. It checks out the default branch only, for .github/labeler.yml, and
+# never checks out or runs pull request code; it reads the pull request
+# number from the API. See
 # https://infra.apache.org/github-actions-workflow-run.html
 name: Auto Label PRs
 
@@ -29,6 +30,10 @@ on:
     types: [completed]
 
 permissions: {}
+
+concurrency:
+  group: auto-label-prs-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
 
 jobs:
   label-by-files:
