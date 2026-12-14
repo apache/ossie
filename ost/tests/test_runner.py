@@ -427,6 +427,26 @@ def test_expand_initializes_catalog_when_no_connection_was_opened():
     assert "FROM memory.m.d" not in expanded
 
 
+def test_rollback_recovers_after_failed_query_in_transaction():
+    text = """begin;
+select * from nope;
+rollback;
+select 1 as x;
++---+
+| x |
++---+
+| 1 |
++---+
+"""
+
+    result = run(text)
+
+    assert result.output.endswith(text[text.index("rollback;") :])
+    assert "TransactionContext Error" not in result.output
+    assert len(result.fatal_errors) == 1
+    assert result.fatal_errors[0][1].startswith("database error: Catalog Error:")
+
+
 def test_model_file(tmp_path, monkeypatch):
     # modelFile finds a model beside the script, even if the current
     # directory is outside the root, as when CI runs the compliance

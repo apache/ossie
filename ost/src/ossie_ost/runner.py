@@ -731,11 +731,12 @@ class Session:
             self._connection.execute(f"set file_search_path = {search}")
         if sql:
             self._connection.execute(sql)
-        self._refresh_catalog()
+        self._refresh_catalog(force=True)
 
-    def _refresh_catalog(self) -> duckdb.DuckDBPyConnection:
+    def _refresh_catalog(self, *, force: bool = False) -> duckdb.DuckDBPyConnection:
         connection = self.connection
-        self.catalog.current_catalog = connection.execute("SELECT current_database()").fetchone()[0]
+        if force or self.catalog.current_catalog is None:
+            self.catalog.current_catalog = connection.execute("SELECT current_database()").fetchone()[0]
         return connection
 
     def read_file(self, path: str) -> str:
@@ -797,6 +798,7 @@ class Session:
         timer.start()
         try:
             result = self._query(sql, ordered)
+            self._refresh_catalog(force=True)
         except duckdb.Error:
             if not timed_out.is_set():
                 raise
