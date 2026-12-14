@@ -609,7 +609,7 @@ def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table
     # Expand over the model with the measures that the lowering added.
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
     try:
-        expanded = expand(lowering.sql, catalog)
+        expanded = expand(lowering.sql, catalog, generated=True)
         table = session.query(expanded, False)
     except Exception as e:  # noqa: BLE001 - every failure is output
         table = _to_error(e)
@@ -621,7 +621,7 @@ def _execute_json(session: Session, model: str, query: str) -> str:
     # A binding's errors come after those of Section 8.
     cols = json_binding.columns(parse_query(query), Model(session.catalog.models[model.lower()]))
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
-    table = session.query(expand(lowering.sql, catalog), False)
+    table = session.query(expand(lowering.sql, catalog, generated=True), False)
     return json_binding.render(cols, table.families, table.rows)
 
 

@@ -783,4 +783,121 @@ LEFT JOIN "b_Line-Items"
 lower("no_model", {"metrics": ["orders.total_revenue"]});
 > error: ost: unknown model "no_model"
 
+# A model-scoped metric of a vendor dialect is opaque to the
+# specification (extensions/nonportable_dialects.md), so it may call a
+# function of the database, including one named metric: the name is
+# reserved in OSSIE_SQL_2026 alone. The lowering splits such a metric
+# into a measure of its home dataset and an expression over AGG of that
+# measure, and the call lands in whichever of the two holds its
+# aggregate, so both forms below are passed through to the database.
+# The committed orders of shop.orders amount to 100 + 50 + 30 = 180,
+# doubled by the macro.
+create macro metric(x) as x * 2;
+modelInline("vendor_model", {_|
+version: 0.3.0.dev0
+name: vendor_model
+datasets:
+  - name: orders
+    source: shop.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: amount
+        expression:
+          sql: amount
+metrics:
+  - name: inside
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(metric(orders.amount))
+  - name: outside
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: metric(SUM(orders.amount))
+  - name: portable
+    expression:
+      sql: METRIC(SUM(orders.amount))
+  - name: through_view
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount) + (SELECT 1 FROM v_metric)
+|_});
+executeLower("vendor_model", {"metrics": ["inside"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(METRIC(amount))
+SELECT
+  AGG(orders.c1) AS inside
+FROM vendor_model.orders
+|} : string
++--------+
+| inside |
++--------+
+|    360 |
++--------+
+executeLower("vendor_model", {"metrics": ["outside"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  METRIC(AGG(orders.c1)) AS outside
+FROM vendor_model.orders
+|} : string
++---------+
+| outside |
++---------+
+|     360 |
++---------+
+
+# The JSON result binding goes through the same lowering and expansion.
+executeJson("vendor_model", {"metrics": ["outside"]});
+> {_|
+{
+  "columns": [
+    {"name": "outside", "expression": "outside", "sql_name": "outside"}
+  ],
+  "rows": [
+    {"outside": 360}
+  ]
+}
+|_} : string
+
+# A filter is a Layer 1 expression written by the caller (Section 3.4),
+# in OSSIE_SQL_2026, which reserves METRIC, so a filter that calls it is
+# rejected however the database would read it.
+executeLower("vendor_model", {"metrics": ["inside"], "filters": ["metric(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: metric(orders.amount) > 10
+executeJson("vendor_model", {"metrics": ["inside"], "filters": ["METRIC(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: METRIC(orders.amount) > 10
+executeLower("vendor_model", {"metrics": ["inside"], "filters": ["main.metric(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: main.metric(orders.amount) > 10
+
+# A view holds a query that a person wrote, so METRIC is reserved in it
+# whatever wrote the query that reads the view: a model-scoped metric may
+# read one through a subquery, and the lowering is then expanded over the
+# view's query.
+createView("v_metric", select METRIC(SUM(amount)) as m from shop.orders);
+expand(select m from v_metric);
+> error: view expander does not support METRIC yet: METRIC(SUM(amount))
+executeLower("vendor_model", {"metrics": ["through_view"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  AGG(orders.c1) + (
+    SELECT
+      1
+    FROM v_metric
+  ) AS through_view
+FROM vendor_model.orders
+|} : string
+> error: view expander does not support METRIC yet: METRIC(SUM(amount))
+
+# An OSSIE_SQL_2026 metric expression must not call METRIC, in either
+# scope: the metrics entry already marks the expression as a measure.
+executeLower("vendor_model", {"metrics": ["portable"]});
+> error: metric portable calls METRIC, which is reserved for metric definition: a metrics entry already marks its expression as a measure, so write the operand alone, as in SUM(amount) rather than METRIC(SUM(amount))
+
 # End lowering.ost

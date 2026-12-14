@@ -762,10 +762,13 @@ class OssieDocument(BaseModel):
         """Parse an Ossie JSON document, checking what pydantic alone cannot.
 
         The counterpart of :meth:`to_ossie_json`; see :meth:`from_ossie_yaml` for what
-        is and is not checked. Numbers in open objects can be Decimal when a
-        float would lose precision.
+        is and is not checked. A leading byte order mark is skipped, as
+        :meth:`from_ossie_yaml` does and RFC 8259 allows. Numbers in open
+        objects can be Decimal when a float would lose precision.
         """
-        return cls._from_document(json.loads(text, object_pairs_hook=unique_json_object, parse_float=_parse_decimal_float))
+        return cls._from_document(
+            json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object, parse_float=_parse_decimal_float)
+        )
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:
