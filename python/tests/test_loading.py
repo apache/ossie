@@ -275,6 +275,17 @@ def test_a_leading_byte_order_mark_is_skipped(load, dump) -> None:
     assert json.loads(document.to_ossie_json()) == data
 
 
+def test_json_with_a_leading_byte_order_mark_preserves_decimal_values() -> None:
+    text = (
+        '\ufeff{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
+        '"ai_context":{"precise":1.0000000000000001}}'
+    )
+    model = OssieSemanticModel.from_ossie_json(text)
+    assert model.ai_context.precise == Decimal("1.0000000000000001")
+    with pytest.raises(json.JSONDecodeError):
+        OssieSemanticModel.from_ossie_json("\ufeff" + text)
+
+
 def test_json_entry_point_still_requires_json() -> None:
     with pytest.raises(json.JSONDecodeError):
         OssieSemanticModel.from_ossie_json(_YAML_MODEL)
