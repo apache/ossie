@@ -172,6 +172,36 @@ def test_referenced_json_keeps_exponent_numbers(tmp_path):
     assert document["threshold"] == 1e-7
 
 
+@pytest.mark.parametrize(
+    ("constraint", "message"),
+    [
+        ('"type": "string"', "0.3 is not of type 'string'"),
+        ('"maximum": 0.2', "0.3 is greater than the maximum of 0.2"),
+        ('"multipleOf": 0.2', "0.3 is not a multiple of 0.2"),
+    ],
+)
+@pytest.mark.parametrize(("suffix", "text"), [(".json", '{"value":0.3}'), (".yaml", "value: 0.3")])
+def test_schema_errors_display_decimal_numbers(tmp_path, monkeypatch, capsys, constraint, message, suffix, text):
+    path = tmp_path / ("model" + suffix)
+    path.write_text(text, encoding="utf-8")
+    schema = tmp_path / "schema.json"
+    schema.write_text('{"properties": {"value": {' + constraint + "}}}", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(path), "--schema", str(schema)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == 1
+    assert f"[Schema] value: {message}" in capsys.readouterr().out
+
+
+def test_json_with_a_byte_order_mark_keeps_exact_bounds(tmp_path, capsys):
+    path = tmp_path / "model.json"
+    path.write_text('\ufeff{"value":1.0000000000000001}', encoding="utf-8")
+    assert not _VALIDATE.validate_file(path, {"properties": {"value": {"maximum": 1}}})
+    assert "1.0000000000000001 is greater than the maximum of 1" in capsys.readouterr().out
+
+
 def test_json_with_a_byte_order_mark_is_read_like_yaml(tmp_path, core_schema):
     # PyYAML skips a leading BOM; RFC 8259 lets a JSON parser do the same.
     model = {"version": "0.3.0.dev0", "name": "sales", "datasets": [{"name": "orders", "source": "orders"}]}

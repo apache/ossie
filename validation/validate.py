@@ -507,17 +507,24 @@ class _ValidatingLoader(UniqueKeyLoader):
             raise yaml.constructor.ConstructorError(None, None, f"cannot build {node.value!r} as {tag}", node.start_mark) from e
 
 
+class _SchemaDecimal(Decimal):
+    """Display exact numbers as numeric literals in jsonschema diagnostics."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
 class _SchemaLoader(_ValidatingLoader):
     """Read decimal YAML float tokens without first rounding them to binary floats."""
 
     def construct_decimal(self, node):
         text = self.construct_scalar(node).replace("_", "")
         try:
-            value = Decimal(text)
+            value = _SchemaDecimal(text)
         except InvalidOperation:
             # Let PyYAML handle its own syntax, such as .inf and sexagesimal values.
             number = self.construct_yaml_float(node)
-            return Decimal(str(number)) if math.isfinite(number) else number
+            return _SchemaDecimal(str(number)) if math.isfinite(number) else number
         return value if value.is_finite() else self.construct_yaml_float(node)
 
 
@@ -559,7 +566,7 @@ def _load_document(text: str, path: Path, *, exact_numbers: bool = False):
     if path.suffix.lower() == ".json":
         options = {"object_pairs_hook": unique_json_object, "parse_constant": _reject_json_constant}
         if exact_numbers:
-            options["parse_float"] = Decimal
+            options["parse_float"] = _SchemaDecimal
         return json.loads(text.removeprefix("\ufeff"), **options)
     return load_yaml_named(text, str(path), exact_numbers=exact_numbers)
 
@@ -574,7 +581,7 @@ _SCHEMA_BASES = (
 )
 
 
-@to_cached_resource(loads=lambda text: json.loads(text, parse_float=Decimal))
+@to_cached_resource(loads=lambda text: json.loads(text, parse_float=_SchemaDecimal))
 def _retrieve_local_schema(uri: str) -> str:
     """Read a referenced Ossie schema from this checkout."""
     for base in _SCHEMA_BASES:
@@ -629,7 +636,7 @@ def _schema_numbers(value: object, seen: dict[int, object] | None = None) -> obj
     if seen is None and not _has_float(value):
         return value
     if isinstance(value, float) and math.isfinite(value):
-        return Decimal(str(value))
+        return _SchemaDecimal(str(value))
     if not isinstance(value, (dict, list)):
         return value
     if seen is None:
@@ -3883,7 +3890,7 @@ def resolve_document_reference(reference: dict, base: Path | None, label: str) -
 def _schema_at(path: Path) -> dict | None:
     """Return the schema in a file, or None where the script runs without one."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+        return json.loads(path.read_text(encoding="utf-8"), parse_float=_SchemaDecimal)
     except (OSError, ValueError):
         return None
 
@@ -4666,7 +4673,7 @@ def load_schema_or_report(schema_path: Path) -> dict | None:
         return None
     try:
         schema = json.loads(
-            schema_text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant, parse_float=Decimal
+            schema_text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant, parse_float=_SchemaDecimal
         )
     except ValueError as e:
         print(f"Error: Invalid JSON in schema {schema_path}: {e}")
@@ -4714,10 +4721,9 @@ def validate_document(
         )
     schema_data = _schema_numbers(data) if schema_data is None else schema_data
     errors.extend(validate_schema(schema_data, schema))
-    # Same severity as a schema type error. The schema does not describe keys
-    # under data, so dates and non-finite floats are caught here. Portable
-    # checks below still do not read the payload.
-    errors.extend(validate_extension_data(schema_data))
+    # Check the payload a vendor would receive. A finite decimal such as
+    # 1e400 in the schema copy can overflow to infinity in the runtime data.
+    errors.extend(validate_extension_data(data))
 
     def clean() -> bool:
         # A warning is in the same list but must not stop the checks that follow.
