@@ -900,4 +900,97 @@ FROM vendor_model.orders
 executeLower("vendor_model", {"metrics": ["portable"]});
 > error: metric portable calls METRIC, which is reserved for metric definition: a metrics entry already marks its expression as a measure, so write the operand alone, as in SUM(amount) rather than METRIC(SUM(amount))
 
+# A metric's dataset may read a view. executeLower and executeJson expand
+# the lowering, which names the view as the source does, and execute that
+# expansion, which reads the view's query once expanded again. The second
+# expansion is of the expander's own output, so the call that the vendor
+# metric carries is the database's still.
+createView("orders_v", select * from shop.orders);
+modelInline("vendor_view_model", {_|
+version: 0.3.0.dev0
+name: vendor_view_model
+datasets:
+  - name: orders
+    source: orders_v
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: amount
+        expression:
+          sql: amount
+    metrics:
+      - name: wrapped
+        expression:
+          sql: METRIC(SUM(amount))
+  - name: tickets
+    source: shop.tickets
+    primary_key: [ticket_id]
+    fields:
+      - name: ticket_id
+        expression:
+          sql: ticket_id
+metrics:
+  - name: outside
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: metric(SUM(orders.amount))
+  - name: portable
+    expression:
+      sql: METRIC(SUM(orders.amount))
+  - name: unaggregated
+    expression:
+      sql: SUM(orders.amount) + orders.amount
+|_});
+executeLower("vendor_view_model", {"metrics": ["outside"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  METRIC(AGG(orders.c1)) AS outside
+FROM vendor_view_model.orders
+|} : string
++---------+
+| outside |
++---------+
+|     360 |
++---------+
+executeJson("vendor_view_model", {"metrics": ["outside"]});
+> {_|
+{
+  "columns": [
+    {"name": "outside", "expression": "outside", "sql_name": "outside"}
+  ],
+  "rows": [
+    {"outside": 360}
+  ]
+}
+|_} : string
+
+# A metric that calls METRIC makes the model invalid, not the query, so a
+# query that meets a row of Section 8 reports that row's code instead.
+executeLower("vendor_view_model", {"metrics": ["portable", "unaggregated"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric unaggregated has orders.amount outside every aggregate
+executeLower("vendor_view_model", {"dimensions": ["tickets.ticket_id"], "metrics": ["portable"]});
+> error: E_NO_PATH: metric portable does not reach tickets, the dataset of dimension tickets.ticket_id, and nor does any other metric
+executeLower("vendor_view_model", {"metrics": ["portable"]});
+> error: metric portable calls METRIC, which is reserved for metric definition: a metrics entry already marks its expression as a measure, so write the operand alone, as in SUM(amount) rather than METRIC(SUM(amount))
+
+# lower reads the expression of a model-scoped metric only. That of a
+# dataset-scoped metric is read when the lowering is expanded.
+lower("vendor_view_model", {"metrics": ["orders.wrapped"]});
+> {_|
+SELECT
+  AGG(orders.wrapped) AS wrapped
+FROM vendor_view_model.orders
+|_} : string
+executeLower("vendor_view_model", {"metrics": ["orders.wrapped"]});
+> {_|
+SELECT
+  AGG(orders.wrapped) AS wrapped
+FROM vendor_view_model.orders
+|_} : string
+> error: metric wrapped calls METRIC, which is reserved for metric definition: a metrics entry already marks its expression as a measure, so write the operand alone, as in SUM(amount) rather than METRIC(SUM(amount))
+
 # End lowering.ost

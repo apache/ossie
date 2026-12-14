@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import re
+
 import duckdb
 import pytest
 
@@ -635,6 +637,9 @@ datasets:
         "select 1 from (select METRIC(SUM(sal)) as m from scott.emp) t",
         "select 1 from scott.emp union all select METRIC(SUM(sal)) from scott.emp",
         "select deptno from scott.emp where METRIC(SUM(sal)) > 0",
+        # A modifier of the call does not qualify it.
+        "select metric(sal) filter (where deptno = 10) from scott.emp",
+        "select metric(sal) within group (order by sal) from scott.emp",
     ],
 )
 def test_metric_in_a_query_is_rejected(sql):
@@ -672,7 +677,14 @@ def test_a_quoted_call_is_a_call_to_the_reserved_name():
         # function of the database with that name, and reaches it.
         ("select main.metric(sal) from scott.emp", "main.metric(sal)"),
         ('select "main"."METRIC"(sal) from scott.emp', '"main"."METRIC"(sal)'),
+        # A name before the dot reads as a schema, since a schema and a
+        # column look alike here.
         ("select s.metric(sum(sal)) from scott.emp", "s.metric(SUM(sal))"),
+        # sqlglot keeps a modifier, such as FILTER, around the call, and
+        # the qualifier on the Column around the modifier.
+        ("select main.metric(sal) filter (where deptno = 10) from scott.emp", "main.METRIC(sal) FILTER("),
+        ("select db.main.metric(sal) filter (where deptno = 10) from scott.emp", "db.main.METRIC(sal) FILTER("),
+        ("select main.metric(sal) within group (order by sal) from scott.emp", "main.METRIC(sal"),
         # sqlglot keeps the qualifier of a table function on the Table.
         ("select x from main.metric(5)", "FROM main.METRIC(5)"),
         ("select x from db.main.metric(5)", "FROM db.main.METRIC(5)"),
@@ -680,6 +692,25 @@ def test_a_quoted_call_is_a_call_to_the_reserved_name():
 )
 def test_a_qualified_call_is_the_databases_function(sql, expected):
     assert expected in expand(sql, staff_catalog())
+
+
+@pytest.mark.parametrize(
+    "sql, call",
+    [
+        ("select sum(sal).metric() from scott.emp", "SUM(sal).metric()"),
+        ("select (sal).metric() from scott.emp", "(sal).metric()"),
+        (
+            "select deptno, sum(sal).metric() filter (where sal > 0) from scott.emp group by deptno",
+            "SUM(sal).METRIC() FILTER(WHERE sal > 0)",
+        ),
+    ],
+)
+def test_a_call_after_an_expression_is_the_construct(sql, call):
+    # DuckDB reads x.metric() as metric(x) when x is not a schema, so a call
+    # after an expression, rather than a name, is the unqualified construct,
+    # and the error names the expression with it.
+    with pytest.raises(ValueError, match=re.escape("does not support METRIC yet: " + call)):
+        expand(sql, staff_catalog())
 
 
 def test_an_unqualified_table_function_of_that_name_is_still_rejected():

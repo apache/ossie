@@ -545,7 +545,13 @@ that are deterministic:
   one, such as `main.metric(x)` or the table function
   `main.metric(5)`, which is a function of the database; an
   `OSSIE_SQL_2026` expression must not call the name however it is
-  written, which is what the document validator reports for one too. A
+  written, which is what the document validator reports for one too.
+  A call after a dot is qualified only if a name comes before the
+  dot: DuckDB reads `x.metric()` as `metric(x)` when `x` is not a
+  schema, so `SUM(sal).metric()` is the construct, while the expander
+  reads `sal.metric()` as a call in a schema `sal`, since it cannot
+  tell a schema from a column. A modifier of the call, such as
+  `FILTER (WHERE ...)`, neither qualifies it nor hides its qualifier. A
   subquery or CTE that
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
@@ -571,7 +577,14 @@ that are deterministic:
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
   evaluating them. A query that reads a view whose query calls
-  `METRIC()` is rejected with it, however deeply the views nest.
+  `METRIC()` is rejected with it, however deeply the views nest. The
+  expansion names a view that a dataset's `source` or a metric's
+  expression reads, as they do, so `expand` reports no error for it;
+  `executeExpand`, `executeLower` and `executeJson` expand the
+  expansion again before they execute it, which reads the view's
+  query, and they reject such a view then. That second expansion is of
+  the expander's own output, so a call that a source or a vendor
+  dialect's expression passed through is still not the construct.
   `expand` and `executeExpand` expand the query they are given,
   whatever it reads, so they report this error for a query over
   tables alone; a SQL command is expanded only if it reads a model
@@ -622,14 +635,19 @@ that are deterministic:
   a vendor dialect keeps that dialect, since the expression is opaque
   to the specification, and `METRIC` is not reserved in the lowering:
   such a metric may call a function of that name, and the call reaches
-  the lowering, or the measure it adds, as written. A metric whose
-  `sql` calls `METRIC` is rejected in either scope, as an
-  `OSSIE_SQL_2026` expression that must not, and so is a filter that
-  calls it, with `E_INVALID_QUERY`: a filter is a Layer 1 expression
-  written by the caller, not by the lowering. A view whose query calls
-  `METRIC()` is rejected as ever, including a view that the lowering
-  reads through a subquery of a metric: a view holds a query that a
-  person wrote.
+  the lowering, or the measure it adds, as written. A filter that
+  calls `METRIC` is rejected with `E_INVALID_QUERY`: a filter is a
+  Layer 1 expression written by the caller, not by the lowering. A
+  metric whose `sql` calls `METRIC` is invalid in either scope, as an
+  `OSSIE_SQL_2026` expression that must not. `lower` reads the
+  expression of a model-scoped metric, and rejects one that calls
+  `METRIC` if *query* raises no error of Section 8, since the model is
+  at fault rather than the query. The expression of a dataset-scoped
+  metric is read when the lowering is expanded, so `executeLower` and
+  `executeJson` reject that one. A view whose query calls `METRIC()`
+  is rejected as ever when the lowering is expanded, including a view
+  that the lowering reads through a subquery of a metric: a view holds
+  a query that a person wrote.
 
   If *query* raises an error of Section 8, the result is an error
   whose message starts with its code, such as

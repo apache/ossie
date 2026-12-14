@@ -587,7 +587,7 @@ def _expand(session: Session, sql: str) -> str:
 def _execute_expand(session: Session, sql: str) -> tuple[str, Table | Error | None]:
     expanded = _expand(session, sql)
     try:
-        table = session.query(expanded, bool(ORDER_BY.search(sql)))
+        table = session.query(expanded, bool(ORDER_BY.search(sql)), generated=True)
     except Exception as e:  # noqa: BLE001 - every failure is output
         table = _to_error(e)
     return expanded, table
@@ -610,7 +610,7 @@ def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
     try:
         expanded = expand(lowering.sql, catalog, generated=True)
-        table = session.query(expanded, False)
+        table = session.query(expanded, False, generated=True)
     except Exception as e:  # noqa: BLE001 - every failure is output
         table = _to_error(e)
     return lowering.sql + "\n", table
@@ -621,7 +621,7 @@ def _execute_json(session: Session, model: str, query: str) -> str:
     # A binding's errors come after those of Section 8.
     cols = json_binding.columns(parse_query(query), Model(session.catalog.models[model.lower()]))
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
-    table = session.query(expand(lowering.sql, catalog, generated=True), False)
+    table = session.query(expand(lowering.sql, catalog, generated=True), False, generated=True)
     return json_binding.render(cols, table.families, table.rows)
 
 
@@ -770,15 +770,22 @@ class Session:
             self._connection.close()
             self._connection = None
 
-    def query(self, sql: str, ordered: bool | None = None) -> Table | None:
+    def query(self, sql: str, ordered: bool | None = None, *, generated: bool = False) -> Table | None:
         """Execute SQL, and return the result of its last statement.
 
         If the SQL reads a model or a view, executes its expansion.
+
+        ``generated`` marks SQL that the expander wrote, as ``expand``'s
+        argument of that name does. An expansion still names a view that
+        a dataset's source or a metric expression reads, so the commands
+        that execute one expand it again here, and a call of a function
+        named metric that the first expansion passed through, from a
+        source or a vendor dialect's expression, is not the query's own.
         """
         if ordered is None:
             ordered = bool(ORDER_BY.search(sql))
         if references(sql, self.catalog):
-            sql = expand(sql, self.catalog)
+            sql = expand(sql, self.catalog, generated=generated)
         con = self.connection
         timed_out = threading.Event()
         finished = threading.Event()

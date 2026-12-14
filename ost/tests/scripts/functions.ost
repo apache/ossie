@@ -513,6 +513,12 @@ expand(select deptno from v_metric);
 # has no such function.
 executeExpand(select METRIC(SUM(sal)) as m from scott.emp);
 > error: view expander does not support METRIC yet: METRIC(SUM(sal))
+select METRIC(SUM(sal)) as m from scott.emp;
+> error: Catalog Error: Scalar Function with name metric does not exist!
+# DuckDB reads x.metric() as metric(x) when x is not a schema, so a call
+# after an expression, rather than a name, is the construct too.
+executeExpand(select deptno, SUM(sal).metric() as m from scott.emp group by deptno);
+> error: view expander does not support METRIC yet: SUM(sal).metric()
 
 # A dataset's source is read by the database (core-spec/spec.md, Source),
 # which may have a function named metric, so a source that calls one is
@@ -548,6 +554,82 @@ WHERE
 +---------+
 | 8300.00 |
 +---------+
+# A source may also be a view, or read one. The expansion names the view
+# as the source does, and executeExpand expands it again to read the
+# view's query. That second expansion is of the expander's own output, so
+# a call that the source or a vendor dialect's expression passed through
+# is the database's still.
+modelInline("mac_view", {_|
+version: 0.3.0.dev0
+name: mac_view
+datasets:
+  - name: clerk
+    source: v
+    metrics:
+      - name: doubled_sal
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: SUM(metric(sal))
+  - name: doubled_clerk
+    source: SELECT deptno, metric(sal) AS sal FROM v
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+|_});
+executeExpand(select agg(doubled_sal) as c from mac_view.clerk);
+> {_|
+SELECT
+  SUM(METRIC(sal)) AS c
+FROM v AS clerk
+|_} : string
++---------+
+| c       |
++---------+
+| 8300.00 |
++---------+
+executeExpand(select agg(sum_sal) as c from mac_view.doubled_clerk);
+> {_|
+SELECT
+  SUM(sal) AS c
+FROM (
+  SELECT
+    deptno,
+    METRIC(sal) AS sal
+  FROM v
+) AS doubled_clerk
+|_} : string
++---------+
+| c       |
++---------+
+| 8300.00 |
++---------+
+# A view holds a query that a person wrote, however the query that the
+# database runs comes to read it, so a source that reads v_metric is
+# rejected once executeExpand reads the view's query. expand does not read
+# it, and names the view as the source does.
+modelInline("metric_source", {_|
+version: 0.3.0.dev0
+name: metric_source
+datasets:
+  - name: dept
+    source: v_metric
+|_});
+expand(select deptno from metric_source.dept);
+> {_|
+SELECT
+  deptno
+FROM v_metric AS dept
+|_} : string
+executeExpand(select deptno from metric_source.dept);
+> {_|
+SELECT
+  deptno
+FROM v_metric AS dept
+|_} : string
+> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+drop macro metric;
 
 # A CTE may read a CTE defined before it in the same WITH. The expander
 # expands each CTE after the CTEs it reads, so the measure that c_staff
