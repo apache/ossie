@@ -257,6 +257,46 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
 
+@pytest.mark.parametrize(
+    ("window", "total"),
+    [
+        ("SUM(AGG(e.sum_sal)) OVER ()", 29025),
+        ("SUM((AGG(e.sum_sal))) OVER ()", 29025),
+        ("SUM(CAST(AGG(e.sum_sal) AS DOUBLE)) OVER ()", 29025),
+        # Departments 10 and 20 have no commissions. The window adds 100 for each.
+        ("SUM(COALESCE(AGG(e.sum_comm), 100)) OVER ()", 2400),
+        ("SUM(COALESCE(MEASURE(e.sum_comm), 100)) OVER ()", 2400),
+        ("SUM((AGG(e.sum_sal))) FILTER (WHERE e.deptno <> 30) OVER ()", 19625),
+    ],
+)
+def test_window_over_evaluated_measure_in_join(window, total, catalog, connection):
+    query = (
+        f"SELECT e.deptno, {window} AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno ORDER BY e.deptno"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, total), (20, total), (30, total)]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(e.sal)",
+        "SUM((AGG(e.sum_sal)))",
+        "SUM((SELECT AGG(sum_sal) FROM scott_model.emp)) OVER ()",
+        "SUM(AGG(e.sum_sal)) OVER (ORDER BY MAX(e.sal))",
+    ],
+)
+def test_measure_join_still_rejects_plain_aggregates(expression, catalog):
+    query = (
+        f"SELECT e.deptno, AGG(e.sum_sal), {expression} "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno"
+    )
+    with pytest.raises(ValueError, match="does not support plain aggregates in a join"):
+        expand(query, catalog)
+
+
 def test_grouping_keys_with_the_same_name_keep_their_names(catalog, connection):
     # Two SELECT items named deptno. The expansion keeps both names, in
     # SELECT list order, as SQL does.

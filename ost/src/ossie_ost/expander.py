@@ -43,7 +43,7 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import map_date_part
 from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
-from sqlglot.optimizer.scope import Scope, build_scope
+from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
 
@@ -694,11 +694,13 @@ def _expand_join(
         measures[alias] = _measures(relation, catalog, ctes, outputs)
 
     for node in select.find_all(exp.AggFunc):
-        if (
-            not isinstance(node, exp.Agg)
-            and node.find_ancestor(exp.Select) is select
-            and not any(_measure_ref(a) is not None for a in node.iter_expressions())
-        ):
+        if isinstance(node, exp.Agg) or node.find_ancestor(exp.Select) is not select:
+            continue
+        # A window runs over the grouped rows. Its input can be a scalar
+        # expression over AGG() values, but a subquery has its own measures.
+        function = node.parent if isinstance(node.parent, exp.Filter) else node
+        operands = walk_in_scope(node) if isinstance(function.parent, exp.Window) else node.iter_expressions()
+        if not any(_measure_ref(operand) is not None for operand in operands):
             raise ValueError("view expander does not support plain aggregates in a join yet: " + node.sql(dialect=Sql))
 
     # Resolve each AGG(m) to its relation and expression.
