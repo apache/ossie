@@ -247,7 +247,7 @@
     },
     "Spatial": {
       "type": "object",
-      "description": "Spatial-role metadata. Its presence marks the field as a spatial dimension. This is a *role*, independent of the field's data type: `datatype` says how the value is stored and `type` says what it represents. A field is a geometry (`point`, `line`, `polygon`), which may declare a coordinate reference system with `srid` or `crs`, or a cell of a spatial index (`spatial_index`), which declares `index`.",
+      "description": "Spatial-role metadata. Its presence marks the field as a spatial dimension. This is a *role*, independent of the field's data type: `datatype` is the type of the value and `type` says what it represents. A field is a geometry (`point`, `line`, `polygon`), which may declare a coordinate reference system with `srid` or `crs`, or a cell of a spatial index (`spatial_index`), which declares `index`.",
       "properties": {
         "type": {
           "type": "string",

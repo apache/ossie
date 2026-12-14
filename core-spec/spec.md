@@ -438,7 +438,7 @@ Common combinations:
 
 ### Spatial fields
 
-A field is spatial when its `dimension` carries a `spatial` object. Like `is_time`, `spatial` is a *role* and is independent of `datatype`: `datatype` says how the value is stored, and `spatial.type` says what it represents.
+A field is spatial when its `dimension` carries a `spatial` object. Like `is_time`, `spatial` is a *role* and is independent of `datatype`: `datatype` is the type of the value, and `spatial.type` says what it represents.
 
 | The column holds | `datatype` | `spatial.type` |
 |------------------|------------|----------------|

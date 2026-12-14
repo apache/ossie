@@ -268,7 +268,7 @@ fields:
       # Optional: Spatial-role metadata
       # Its presence marks the field as a spatial dimension. Like is_time,
       # this is a *role*, independent of the field's data type: datatype
-      # says how the value is stored, type says what it represents.
+      # is the type of the value, type says what it represents.
       spatial:
         # Required: point | line | polygon | spatial_index
         type: string
