@@ -80,15 +80,20 @@ def _invalid_below(
     accepts the non-standard `NaN`, `Infinity` and `-Infinity`, none of which JSON can
     express -- a `NaN` reaching `to_ossie_json` comes back out as `null`.
 
-    `free_form` marks the parts of `ai_context` where a null is legal: its object form
-    sets `additionalProperties: true`, so an extra key may hold any value. A non-finite
+    A non-JSON value (such as a YAML date, timestamp, set, bytes, or
+    ``!!omap``/``!!pairs`` tuple) or a non-string mapping key is rejected everywhere
+    except in free-form ``ai_context`` extras, which pass it through. In a typed field,
+    Pydantic would otherwise coerce it: it decodes bytes into a string and turns an
+    unordered set into a list. The value is reported with its Python type, because an
+    unquoted date looks like a string in the source.
+
+    `free_form` marks where a null is legal: an ``ai_context`` extra, since its object
+    form sets `additionalProperties: true`, and the values under
+    ``nonportable_extensions`` ``data`` and an ontology's ``annotations``. A non-finite
     number is rejected there too, since it still cannot be serialized.
 
-    `extension_data` marks values under `nonportable_extensions` ``data`` and under an
-    ontology's ``annotations``. Those objects must be JSON: any non-JSON value (such
-    as a YAML date, timestamp, time, set, bytes, or ``!!omap``/``!!pairs`` tuple) or a
-    non-string mapping key is a schema error. The same YAML forms stay allowed inside
-    ``ai_context`` extras.
+    `extension_data` marks the values under ``data`` and ``annotations``. Those objects
+    hold arbitrary JSON, so unlike an ``ai_context`` extra they reject a non-JSON value.
 
     `active` holds the containers on the current branch, so a self-reference raises
     while an anchor reused on a sibling branch still walks. `walked` holds containers
@@ -97,12 +102,12 @@ def _invalid_below(
     shaped `[*previous, *previous]` expands to 2^n copies of the anchored subtree.
     """
     if isinstance(node, float) and not math.isfinite(node):
-        return [(path, _NON_FINITE)]
+        return [(path or "the root", _NON_FINITE)]
     # Pydantic would decode !!binary into a string or turn an unordered
     # !!set into a list. Only free-form ai_context extras allow YAML types.
     require_json = extension_data or not free_form
     if require_json and node is not None and not isinstance(node, _JSON_TYPES):
-        return [(path or "the root", _NOT_JSON)]
+        return [(f"{path or 'the root'} ({type(node).__name__})", _NOT_JSON)]
     if not isinstance(node, (dict, list)):
         return []
     if id(node) in active:

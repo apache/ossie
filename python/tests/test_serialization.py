@@ -755,20 +755,20 @@ def _extension_data_document(payload: str) -> str:
 @pytest.mark.parametrize(
     "payload, path",
     [
-        ("    released: 2024-01-01\n", "nonportable_extensions[0].data.released"),
+        ("    released: 2024-01-01\n", "nonportable_extensions[0].data.released (date)"),
         (
             "    stamped: 2024-01-01T00:00:00Z\n",
-            "nonportable_extensions[0].data.stamped",
+            "nonportable_extensions[0].data.stamped (datetime)",
         ),
-        ("    tags: !!set {a: null}\n", "nonportable_extensions[0].data.tags"),
-        ("    blob: !!binary aGVsbG8=\n", "nonportable_extensions[0].data.blob"),
-        ("    ordered: !!omap [a: 1]\n", "nonportable_extensions[0].data.ordered[0]"),
-        ("    paired: !!pairs [a: 1]\n", "nonportable_extensions[0].data.paired[0]"),
+        ("    tags: !!set {a: null}\n", "nonportable_extensions[0].data.tags (set)"),
+        ("    blob: !!binary aGVsbG8=\n", "nonportable_extensions[0].data.blob (bytes)"),
+        ("    ordered: !!omap [a: 1]\n", "nonportable_extensions[0].data.ordered[0] (tuple)"),
+        ("    paired: !!pairs [a: 1]\n", "nonportable_extensions[0].data.paired[0] (tuple)"),
         (
             "    nested:\n      when: 2024-01-01\n",
-            "nonportable_extensions[0].data.nested.when",
+            "nonportable_extensions[0].data.nested.when (date)",
         ),
-        ("    times: [2024-01-01]\n", "nonportable_extensions[0].data.times[0]"),
+        ("    times: [2024-01-01]\n", "nonportable_extensions[0].data.times[0] (date)"),
     ],
 )
 def test_loaders_reject_non_json_values_under_extension_data(payload: str, path: str) -> None:
