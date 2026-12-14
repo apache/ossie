@@ -82,6 +82,26 @@ def test_referenced_json_keeps_exponent_numbers(tmp_path):
     assert document["threshold"] == 1e-7
 
 
+def test_json_with_a_byte_order_mark_is_read_like_yaml(tmp_path, core_schema):
+    # PyYAML skips a leading BOM; RFC 8259 lets a JSON parser do the same.
+    model = {"version": "0.3.0.dev0", "name": "sales", "datasets": [{"name": "orders", "source": "orders"}]}
+    path = tmp_path / "model.json"
+    path.write_text("\ufeff" + json.dumps(model), encoding="utf-8")
+    assert _VALIDATE.validate_file(path, core_schema)
+
+    reference = {"name": "sales", "iri": path.name}
+    document, errors = _VALIDATE.resolve_document_reference(reference, tmp_path, "semantic_model_ref")
+    assert not errors
+    assert document == model
+
+
+def test_json_byte_order_mark_is_skipped_only_at_the_start(tmp_path, core_schema, capsys):
+    path = tmp_path / "model.json"
+    path.write_text('\ufeff\ufeff{"name":"sales"}', encoding="utf-8")
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert f"Invalid JSON: {path}" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("content", "error_path"),
     [
@@ -3289,6 +3309,32 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
     assert validate_ontology(_ontology(components)) == [
         f"[Reference] Value type 'VT{_LONG_CHAIN}' does not extend a built-in value type"
     ]
+
+
+@pytest.mark.parametrize("roles", [None, [], [{"concept": "String"}, {"concept": "Date"}]])
+def test_identifying_relationships_must_be_binary(roles: list[dict] | None) -> None:
+    relationship = {"name": "code", "verbalizes": ["{Order} has a code"]}
+    if roles is not None:
+        relationship["roles"] = roles
+    order = _concept("Order", identify_by=["nr", "code"], relationships=[_ontology_relationship("nr", "Integer"), relationship])
+
+    assert validate_ontology(_ontology([order])) == [
+        f"[Arity] Concept 'Order' identify_by references relationship 'code' with arity {1 + len(roles or [])}; "
+        "identifying relationships must be binary"
+    ]
+
+
+def test_identifying_relationship_uses_the_first_declaration_in_extends_order() -> None:
+    party = _concept("Party", relationships=[{"name": "nr", "verbalizes": ["{Party} is numbered"]}])
+    account = _concept("Account", relationships=[_ontology_relationship("nr", "Integer")])
+    customer = _concept("Customer", extends=["Party", "Account"], identify_by=["nr"])
+
+    assert validate_ontology(_ontology([customer, account, party])) == [
+        "[Arity] Concept 'Customer' identify_by references relationship 'nr' with arity 1; "
+        "identifying relationships must be binary"
+    ]
+    customer["extends"].reverse()
+    assert validate_ontology(_ontology([customer, account, party])) == []
 
 
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:

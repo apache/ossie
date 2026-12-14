@@ -56,8 +56,9 @@ Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
 it resolves to, every concept the mapping names is declared there or built in,
 every relationship a referent or link mapping names is declared on its concept
-or inherited through extends, with a role for nested referents to resolve on and
-at the link level its arity calls for, and every dataset.field an expression
+or inherited through extends, a referent mapping names a binary relationship,
+whose other role its nested referent mappings resolve on, a link mapping names
+one at the level its arity calls for, and every dataset.field an expression
 names is a declared field of the model, identifiers compared as
 expression_language.md compares them. An expression alone can map a value type
 or an entity with a simple identifier. A referenced document is checked
@@ -77,11 +78,12 @@ naming a vendor whose validator is not installed is an error.
 
 With --report a semantic model that passes the schema gets a portability report
 after its result: how many fields and metrics have a top-level sql, which
-have an ANSI_SQL entry without it, which are written in other dialects alone, and how many nonportable_extensions entries
-the model holds, where, from which vendors, and their share of the document,
-measured in the length of its keys and values. The report only checks that a
-portable form is present and does not compare it with the dialect entries
-beside it. The result and the exit status are unchanged.
+are written in nonportable_dialects entries alone, and how many
+nonportable_extensions entries the model holds, where, from which vendors, and
+their share of the document, measured in the length of its keys and values.
+The report only checks that a portable form is present and does not compare it
+with the dialect entries beside it. The result and the exit status are
+unchanged.
 
 Usage:
     python validation/validate.py [--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]
@@ -175,9 +177,6 @@ if SQLGLOT_TOO_OLD:
 # specification defines. It is not a dialect token: a nonportable_dialects
 # entry that uses it is opaque like any other (see Expression.opaque).
 PORTABLE_DIALECT = "OSSIE_SQL_2026"
-# The standard SQL token of extensions/nonportable_dialects.md, opaque to the specification
-# like every other dialect. The portability report counts it apart.
-ANSI_SQL_DIALECT = "ANSI_SQL"
 
 # Ossie dialects sqlglot can parse, each mapped to the sqlglot dialect to parse it
 # as. None is sqlglot's default (ANSI) dialect. PORTABLE_DIALECT stands for the
@@ -535,9 +534,12 @@ def _reject_json_constant(value: str):
 
 
 def _load_document(text: str, path: Path):
-    """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers."""
+    """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers.
+
+    A leading byte order mark is skipped, as the YAML loader does and RFC 8259 allows.
+    """
     if path.suffix.lower() == ".json":
-        return json.loads(text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+        return json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
     return load_yaml_named(text, str(path))
 
 
@@ -3387,6 +3389,8 @@ def validate_ontology(data: dict) -> list[str]:
     types, and every value type reaches a built-in value type. A value type that
     does not is reported at the top of its hierarchy rather than again for every
     value type below it. A built-in concept keeps its type when it is declared.
+    Each relationship named by identify_by must be binary (ontology.md,
+    Identifying relationships).
     A multiplicity must fit its relationship's arity (ontology.md,
     Multiplicities): ManyToOne needs at least one entry in roles, and OneToOne
     exactly one.
@@ -3419,7 +3423,7 @@ def validate_ontology(data: dict) -> list[str]:
     # None marks a concept declared with more than one type
     kind_map: dict[str, str | None] = dict(BUILT_IN_CONCEPT_KINDS)
     supertypes = {}
-    relationships = {}
+    relationships = OntologyRelationships(components)
     for component in components:
         concept = component.get("name", "<unnamed>")
         concept_kind = component.get("type")
@@ -3437,20 +3441,6 @@ def validate_ontology(data: dict) -> list[str]:
         # once rather than again as every reference to the first declaration
         # failing. Reference checks below read each component directly.
         supertypes.setdefault(concept, []).extend(s for s in as_list(component.get("extends")) if isinstance(s, str))
-        relationships.setdefault(concept, set()).update(rel_names)
-
-    def inherited_relationships(concept: str) -> set[str]:
-        # A concept can identify itself by a relationship declared on a supertype,
-        # which is how the reference parser resolves identify_by as well.
-        names, pending, seen = set(), [concept], set()
-        while pending:
-            current = pending.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            names |= relationships.get(current, set())
-            pending.extend(supertypes.get(current, []))
-        return names
 
     subtypes: dict[str, list[str]] = {}
     for concept_name, parents in supertypes.items():
@@ -3508,8 +3498,18 @@ def validate_ontology(data: dict) -> list[str]:
             errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
         for identifier in as_list(component.get("identify_by")):
-            if isinstance(identifier, str) and identifier not in inherited_relationships(concept):
+            if not isinstance(identifier, str):
+                continue
+            relationship = relationships.find(concept, identifier)
+            if relationship is None:
                 errors.append(f"[Reference] Concept '{concept}' identify_by references unknown relationship '{identifier}'")
+                continue
+            roles = relationship.get("roles", [])
+            if isinstance(roles, list) and len(roles) != 1:
+                errors.append(
+                    f"[Arity] Concept '{concept}' identify_by references relationship '{identifier}' "
+                    f"with arity {1 + len(roles)}; identifying relationships must be binary"
+                )
 
         prefix = undeclared_qname_prefix(component.get("iri"), prefixes)
         if prefix:
@@ -3832,10 +3832,17 @@ class OntologyRelationships:
         self._value_types = set(BUILT_IN_VALUE_TYPES)
         self._identifiers: dict[str, list[str]] = {}
         for component in components:
-            concept = component["name"]
-            self._declared.setdefault(concept, {}).update((r["name"], r) for r in component.get("relationships", []))
-            self._supertypes.setdefault(concept, []).extend(component.get("extends", []))
-            if component["type"] == "ValueType":
+            # validate_ontology also accepts fragments with schema errors.
+            concept = component.get("name")
+            if not isinstance(concept, str):
+                continue
+            self._declared.setdefault(concept, {}).update(
+                (r["name"], r)
+                for r in as_list(component.get("relationships"))
+                if isinstance(r, dict) and isinstance(r.get("name"), str)
+            )
+            self._supertypes.setdefault(concept, []).extend(s for s in as_list(component.get("extends")) if isinstance(s, str))
+            if component.get("type") == "ValueType":
                 self._value_types.add(concept)
             else:
                 self._identifiers[concept] = component.get("identify_by", [])
@@ -3846,11 +3853,12 @@ class OntologyRelationships:
         Supertypes are walked depth first in the order extends lists them, as the
         converters' OntologyReasoner.ref_scheme and lookup_concept_relationship do.
         """
-        found, pending = [], [concept]
+        found, pending, seen = [], [concept], set()
         while pending:
             current = pending.pop()
-            if current in found:
+            if current in seen:
                 continue
+            seen.add(current)
             found.append(current)
             pending.extend(reversed(self._supertypes.get(current, [])))
         return found
@@ -3885,10 +3893,11 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     every concept the mapping names must be declared in that ontology or be a
     built-in concept, every relationship a referent or link mapping names must
     be declared on the concept whose mapping names it, directly or through
-    extends, with a role for nested referents to resolve on and at the link
-    level its arity calls for, an expression alone must map a value type or an
-    entity with a simple identifier, its own or inherited through extends, and
-    every dataset.field an expression names must be a field of that semantic
+    extends, a referent mapping must name a binary relationship, whose other
+    role its nested referent mappings resolve on, a link mapping must name one
+    at the level its arity calls for, an expression alone must map a value type
+    or an entity with a simple identifier, its own or inherited through extends,
+    and every dataset.field an expression names must be a field of that semantic
     model, comparing identifiers the way expression_language.md does: regular
     ones without regard to case, quoted ones as written, and the model's names
     the way a reference to them reads (declared_name). A dataset that declares
@@ -4376,18 +4385,16 @@ def read_vendor_finding(finding: object) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class MemberForm:
-    """A field or metric and the most portable form its expression has.
+    """A field or metric and the forms its expression is written in.
 
-    form is OSSIE_SQL_2026 for a top-level `sql`, ANSI_SQL for an ANSI_SQL
-    entry without it, and "other" when the expression is written in other
-    dialects alone; an OSSIE_SQL_2026 entry is one of those (Expression.opaque).
-    dialects names each dialect of the expression once, OSSIE_SQL_2026 first
-    for a top-level `sql` and the entries after it in document order.
+    portable says whether the expression has a top-level `sql`. dialects names
+    each dialect of its nonportable_dialects entries once, in document order.
+    An OSSIE_SQL_2026 entry is one of them (Expression.opaque).
     """
 
     kind: Literal["field", "metric"]
     label: str
-    form: str
+    portable: bool
     dialects: tuple[str, ...]
 
 
@@ -4458,18 +4465,18 @@ def portability_report(model: dict) -> PortabilityReport:
     """
     members: list[MemberForm] = []
 
+    def is_top_level_sql(expression: Expression) -> bool:
+        # A nonportable_dialects entry labelled OSSIE_SQL_2026 is opaque.
+        return expression.dialect == PORTABLE_DIALECT and not expression.opaque
+
     def add(member: dict, kind: ExpressionKind, dataset_name: str = "") -> None:
         expressions = read_expressions(member, kind, dataset_name, include_opaque=True)
         if not expressions:
             return
-        dialects = tuple(dict.fromkeys(expression.dialect for expression in expressions))
-        if any(expression.dialect == PORTABLE_DIALECT and not expression.opaque for expression in expressions):
-            form = PORTABLE_DIALECT
-        elif ANSI_SQL_DIALECT in dialects:
-            form = ANSI_SQL_DIALECT
-        else:
-            form = "other"
-        members.append(MemberForm("field" if kind == "field" else "metric", expressions[0].label(), form, dialects))
+        portable = any(is_top_level_sql(expression) for expression in expressions)
+        entries = [expression for expression in expressions if not is_top_level_sql(expression)]
+        dialects = tuple(dict.fromkeys(entry.dialect for entry in entries))
+        members.append(MemberForm("field" if kind == "field" else "metric", expressions[0].label(), portable, dialects))
 
     for dataset in model.get("datasets", []):
         dataset_name = dataset.get("name", "<unnamed>")
@@ -4500,19 +4507,13 @@ def format_portability_report(report: PortabilityReport) -> list[str]:
     """Return the lines --report prints for one semantic model."""
     lines = ["Portability report:"]
     for kind, title in (("field", "Fields"), ("metric", "Metrics")):
-        forms = Counter(member.form for member in report.members if member.kind == kind)
-        lines.append(
-            f"  {title}: {sum(forms.values())}, by most portable form: {PORTABLE_DIALECT} {forms[PORTABLE_DIALECT]}, "
-            f"{ANSI_SQL_DIALECT} {forms[ANSI_SQL_DIALECT]}, other {forms['other']}"
-        )
-    for form, title in (
-        (ANSI_SQL_DIALECT, f"{ANSI_SQL_DIALECT} without {PORTABLE_DIALECT}"),
-        ("other", "Other dialects only"),
-    ):
-        named = [member for member in report.members if member.form == form]
-        if named:
-            lines.append(f"  {title}:")
-            lines.extend(f"    {member.label} ({', '.join(member.dialects)})" for member in named)
+        members = [member for member in report.members if member.kind == kind]
+        with_sql = sum(member.portable for member in members)
+        lines.append(f"  {title}: {len(members)}, sql {with_sql}, nonportable_dialects only {len(members) - with_sql}")
+    named = [member for member in report.members if not member.portable]
+    if named:
+        lines.append("  nonportable_dialects only:")
+        lines.extend(f"    {member.label} ({', '.join(member.dialects)})" for member in named)
     total = sum(report.extension_places.values())
     if not total:
         lines.append("  nonportable_extensions: none")
