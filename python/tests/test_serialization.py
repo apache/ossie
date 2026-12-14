@@ -755,20 +755,20 @@ def _extension_data_document(payload: str) -> str:
 @pytest.mark.parametrize(
     "payload, path",
     [
-        ("    released: 2024-01-01\n", "nonportable_extensions[0].data.released"),
+        ("    released: 2024-01-01\n", "nonportable_extensions[0].data.released (date)"),
         (
             "    stamped: 2024-01-01T00:00:00Z\n",
-            "nonportable_extensions[0].data.stamped",
+            "nonportable_extensions[0].data.stamped (datetime)",
         ),
-        ("    tags: !!set {a: null}\n", "nonportable_extensions[0].data.tags"),
-        ("    blob: !!binary aGVsbG8=\n", "nonportable_extensions[0].data.blob"),
-        ("    ordered: !!omap [a: 1]\n", "nonportable_extensions[0].data.ordered[0]"),
-        ("    paired: !!pairs [a: 1]\n", "nonportable_extensions[0].data.paired[0]"),
+        ("    tags: !!set {a: null}\n", "nonportable_extensions[0].data.tags (set)"),
+        ("    blob: !!binary aGVsbG8=\n", "nonportable_extensions[0].data.blob (bytes)"),
+        ("    ordered: !!omap [a: 1]\n", "nonportable_extensions[0].data.ordered[0] (tuple)"),
+        ("    paired: !!pairs [a: 1]\n", "nonportable_extensions[0].data.paired[0] (tuple)"),
         (
             "    nested:\n      when: 2024-01-01\n",
-            "nonportable_extensions[0].data.nested.when",
+            "nonportable_extensions[0].data.nested.when (date)",
         ),
-        ("    times: [2024-01-01]\n", "nonportable_extensions[0].data.times[0]"),
+        ("    times: [2024-01-01]\n", "nonportable_extensions[0].data.times[0] (date)"),
     ],
 )
 def test_loaders_reject_non_json_values_under_extension_data(payload: str, path: str) -> None:
@@ -807,7 +807,7 @@ def test_quoted_date_under_extension_data_still_loads() -> None:
     assert document.nonportable_extensions[0].data == {"released": "2024-01-01"}
 
 
-@pytest.mark.parametrize("value", ["1e3", "1.2E5", "-.5", "+12e-3", "08", "0o77", "1.e4", ".5e+3"])
+@pytest.mark.parametrize("value", ["1e3", "1.2E5", "-.5", "+12e-3", "08", "0o77", "1.e4", ".5e3"])
 def test_yaml_quotes_strings_that_yaml_12_reads_as_numbers(document_data: dict, value: str) -> None:
     document_data["nonportable_extensions"] = [{"vendor_name": "V", "data": {value: [value, 1000]}}]
     text = OssieSemanticModel.model_validate(document_data).to_ossie_yaml()
@@ -819,8 +819,15 @@ def test_yaml_quotes_strings_that_yaml_12_reads_as_numbers(document_data: dict, 
     assert yaml.safe_load(text) == document_data
 
 
-def test_yaml_preserves_unicode_next_line_in_strings(document_data: dict) -> None:
-    document_data["description"] = "first\u0085second"
+@pytest.mark.parametrize("char", ["\u0085", " ", " "])
+def test_yaml_escapes_unicode_line_breaks_in_strings(document_data: dict, char: str) -> None:
+    value = f"first{char}second"
+    document_data["description"] = value
+    document_data["nonportable_extensions"] = [{"vendor_name": "V", "data": {value: value}}]
     document = OssieSemanticModel.model_validate(document_data)
+    text = document.to_ossie_yaml()
 
-    assert OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml()) == document
+    # PyYAML reads a raw LINE SEPARATOR back unchanged, but YAML 1.2 readers keep
+    # the indentation written after it, so a round trip alone would miss this.
+    assert char not in text
+    assert OssieSemanticModel.from_ossie_yaml(text) == document

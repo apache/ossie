@@ -262,6 +262,36 @@ def test_measure_join_keeps_nonrecursive_cte(catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == [(10875,)]
 
 
+MEASURE_JOIN = "SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n + 10 FROM ids WHERE n < 30) "
+            "SELECT AGG(e.sum_sal) FROM scott_model.emp e JOIN ids ON e.deptno = ids.n UNION ALL SELECT 0",
+            [(0,), (29025,)],
+        ),
+        ("SELECT 0 UNION ALL " + MEASURE_JOIN, [(0,), (29025,)]),
+        ("SELECT 0 UNION ALL SELECT 1 UNION ALL " + MEASURE_JOIN, [(0,), (1,), (29025,)]),
+        (MEASURE_JOIN + " UNION ALL " + MEASURE_JOIN, [(29025,), (29025,)]),
+        ("SELECT 29025 EXCEPT " + MEASURE_JOIN, []),
+        ("SELECT * FROM (SELECT 0 AS s UNION ALL " + MEASURE_JOIN + ") t", [(0,), (29025,)]),
+    ],
+)
+def test_measure_join_in_set_operation(query, expected, catalog, connection):
+    assert sorted(connection.execute(expand(query, catalog)).fetchall()) == expected
+
+
+def test_measure_join_ctes_stay_in_their_set_operation_branch(catalog, connection):
+    # The first branch's "joined" CTE must not hide this table from the second branch.
+    connection.execute("CREATE TABLE joined AS SELECT 1 AS n")
+    query = MEASURE_JOIN + " UNION ALL SELECT n FROM joined"
+
+    assert sorted(connection.execute(expand(query, catalog)).fetchall()) == [(1,), (29025,)]
+
+
 @pytest.mark.parametrize(
     ("query", "reference"),
     [
@@ -395,6 +425,15 @@ def test_implicit_join_keys_respect_each_join_scope(query, implicit_join_catalog
             "WITH t AS (SELECT m FROM m.a) SELECT b.k FROM t JOIN (SELECT 1 AS k) b USING (k)",
             "k is not a column of the left side",
         ),
+        # A forwarding star does not output k either.
+        (
+            "SELECT b.k FROM (SELECT * FROM (SELECT m FROM m.a) x) t JOIN (SELECT 1 AS k) b USING (k)",
+            "k is not a column of the left side",
+        ),
+        (
+            "SELECT b.k FROM (SELECT 1 AS label, x.* FROM (SELECT m FROM m.a) x) t JOIN (SELECT 1 AS k) b USING (k)",
+            "k is not a column of the left side",
+        ),
         # The source of c has a column m, which c does not declare.
         ("SELECT c.k FROM m.c c JOIN (SELECT 20 AS m) x USING (m)", "m is not a column of the left side"),
     ],
@@ -448,12 +487,31 @@ def test_natural_join_of_measure_free_inputs_uses_model_fields(join, measure_inp
         "SELECT b.k FROM (SELECT m AS total FROM m.a) t NATURAL JOIN (SELECT 2 AS k) b",
         "WITH t AS (SELECT m AS total FROM m.a) SELECT b.k FROM t NATURAL JOIN (SELECT 2 AS k) b",
         "SELECT b.k FROM (SELECT m FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
-        "SELECT b.k FROM (SELECT m FROM m.a UNION ALL SELECT m FROM m.b) t NATURAL JOIN (SELECT 2 AS k) b ORDER BY b.k",
+        "SELECT b.k FROM (SELECT * FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
+        "SELECT b.k FROM (SELECT 1 AS label, x.* FROM (SELECT m FROM m.a) x) t NATURAL JOIN (SELECT 2 AS k) b",
     ],
 )
 def test_natural_join_does_not_use_measure_backing_columns(query, implicit_join_catalog, connection):
-    expected = [(2,), (2,)] if "UNION ALL" in query else [(2,)]
-    assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
+    assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == [(2,)]
+
+
+def test_natural_join_does_not_use_measure_backing_columns_multi_row(connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+        version: 0.3.0.dev0
+        name: m
+        datasets:
+          - name: a
+            source: SELECT 1 AS k UNION ALL SELECT 3 AS k
+            primary_key: [k]
+            fields: [{name: k, expression: {sql: k}}]
+            metrics: [{name: m, expression: {sql: SUM(k)}}]
+        """,
+    )
+    query = "SELECT b.k FROM (SELECT m FROM m.a) t NATURAL JOIN (SELECT 2 AS k) b ORDER BY b.k"
+    assert connection.execute(expand(query, catalog)).fetchall() == [(2,), (2,)]
 
 
 @pytest.mark.parametrize(
@@ -468,9 +526,17 @@ def test_natural_join_still_rejects_logical_measure_keys(query, implicit_join_ca
         expand(query, implicit_join_catalog)
 
 
+@pytest.mark.parametrize(
+    "relation",
+    [
+        "(SELECT k, m FROM m.a) t",
+        "(SELECT * FROM (SELECT k, m FROM m.a) x) t",
+        "(SELECT 1 AS label, x.* FROM (SELECT k, m FROM m.a) x) t",
+    ],
+)
 @pytest.mark.parametrize(("key", "expected"), [(1, [(1,)]), (2, [])])
-def test_natural_join_keeps_explicit_logical_field_keys(key, expected, implicit_join_catalog, connection):
-    query = f"SELECT b.k FROM (SELECT k, m FROM m.a) t NATURAL JOIN (SELECT {key} AS k) b"
+def test_natural_join_keeps_explicit_logical_field_keys(relation, key, expected, implicit_join_catalog, connection):
+    query = f"SELECT b.k FROM {relation} NATURAL JOIN (SELECT {key} AS k) b"
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == expected
 
 
