@@ -1087,9 +1087,6 @@ def test_flags_an_invalid_ossie_sql_2026_expression() -> None:
 
 
 _COMPLIANCE_EXPRESSIONS = Path(__file__).parents[2] / "compliance" / "expressions"
-# Query-shaped fixture line. expression_language.md lists SELECT as unsupported
-# in expressions; rejecting it is a separate change from these construct checks.
-_INVALID_QUERY_EXPRESSION = "SELECT a FROM t"
 
 
 def _compliance_expressions(name: str) -> list[str]:
@@ -1105,10 +1102,7 @@ def test_valid_compliance_expressions_are_accepted(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize(
-    "expression",
-    [line for line in _compliance_expressions("invalid.txt") if line != _INVALID_QUERY_EXPRESSION],
-)
+@pytest.mark.parametrize("expression", _compliance_expressions("invalid.txt"))
 def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
@@ -1396,8 +1390,10 @@ def test_select_distinct_is_a_query_not_a_bare_distinct() -> None:
         "x IN ()",
         "a b",
         "SUM(DISTINCT)",
+        "(SELECT SUM(o.amount) FROM orders o)",
+        "SUM(x) UNION SELECT 1",
     ],
-    ids=["interval", "empty-in", "alias", "bare-distinct"],
+    ids=["interval", "empty-in", "alias", "bare-distinct", "subquery", "set-operation"],
 )
 def test_parse_tree_returns_none_for_rejected_portable_constructs(expression: str) -> None:
     assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
@@ -1423,6 +1419,8 @@ def test_rejected_portable_constructs_do_not_emit_secondary_scope_or_drift_diagn
                     "nonportable_dialects": [{"dialect": "POSTGRES", "expression": "SUM(DISTINCT customer_id)"}],
                 },
             },
+            # The columns inside a subquery are not the metric's references.
+            {"name": "subquery_metric", "expression": {"sql": "(SELECT SUM(o.amount) FROM orders o)"}},
         ],
     }
     document = _document([dataset], [])
@@ -7314,6 +7312,24 @@ def _metric_document(expression: str, dialect: str = "OSSIE_SQL_2026") -> dict:
 def test_a_portable_expression_that_is_a_query_is_an_error(expression: str, reported: str) -> None:
     result = _VALIDATE.validate_sql(_metric_document(expression))
     assert _is_error_not_warning(result)
+    assert len(result) == 1
+    assert reported in result[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression, reported",
+    [
+        ("EXISTS (SELECT * FROM orders WHERE orders.customer_id = 1)", "contains a subquery"),
+        ("(SELECT SUM(orders.customer_id) AS total FROM orders)", "contains a subquery"),
+        ("orders.product_id IN (SELECT ROW_NUMBER() FROM orders)", "contains a subquery"),
+        ("SELECT * FROM a UNION SELECT * FROM b", "is a set operation (UNION)"),
+    ],
+)
+def test_a_portable_query_is_named_before_the_constructs_inside_it(expression: str, reported: str) -> None:
+    # The `*`, the alias and the unwindowed ROW_NUMBER are inside the query, so
+    # removing the query is the fix and the error names it (follow-up to #698).
+    result = _VALIDATE.validate_sql(_metric_document(expression))
     assert len(result) == 1
     assert reported in result[0]
 
