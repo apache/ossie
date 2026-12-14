@@ -567,8 +567,11 @@ class _DocumentDumper(yaml.SafeDumper):
 
     def represent_scalar(self, tag: str, value: str, style: str | None = None) -> yaml.ScalarNode:
         if tag == "tag:yaml.org,2002:str":
-            if "\x85" in value:
-                # A literal NEXT LINE is folded into whitespace by YAML 1.1 readers.
+            if any(char in value for char in "\x85  "):
+                # PyYAML writes NEXT LINE, LINE SEPARATOR and PARAGRAPH SEPARATOR raw,
+                # as line breaks. YAML 1.1 readers fold a raw NEXT LINE into a space,
+                # and YAML 1.2 readers keep the indentation after the other two as
+                # text. Double quotes escape them as \N, \L and \P.
                 style = '"'
             elif _YAML_12_NUMBER.fullmatch(value):
                 style = "'"

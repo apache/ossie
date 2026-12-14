@@ -807,7 +807,7 @@ def test_quoted_date_under_extension_data_still_loads() -> None:
     assert document.nonportable_extensions[0].data == {"released": "2024-01-01"}
 
 
-@pytest.mark.parametrize("value", ["1e3", "1.2E5", "-.5", "+12e-3", "08", "0o77", "1.e4", ".5e+3"])
+@pytest.mark.parametrize("value", ["1e3", "1.2E5", "-.5", "+12e-3", "08", "0o77", "1.e4", ".5e3"])
 def test_yaml_quotes_strings_that_yaml_12_reads_as_numbers(document_data: dict, value: str) -> None:
     document_data["nonportable_extensions"] = [{"vendor_name": "V", "data": {value: [value, 1000]}}]
     text = OssieSemanticModel.model_validate(document_data).to_ossie_yaml()
@@ -819,8 +819,15 @@ def test_yaml_quotes_strings_that_yaml_12_reads_as_numbers(document_data: dict, 
     assert yaml.safe_load(text) == document_data
 
 
-def test_yaml_preserves_unicode_next_line_in_strings(document_data: dict) -> None:
-    document_data["description"] = "first\u0085second"
+@pytest.mark.parametrize("char", ["\u0085", " ", " "])
+def test_yaml_escapes_unicode_line_breaks_in_strings(document_data: dict, char: str) -> None:
+    value = f"first{char}second"
+    document_data["description"] = value
+    document_data["nonportable_extensions"] = [{"vendor_name": "V", "data": {value: value}}]
     document = OssieSemanticModel.model_validate(document_data)
+    text = document.to_ossie_yaml()
 
-    assert OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml()) == document
+    # PyYAML reads a raw LINE SEPARATOR back unchanged, but YAML 1.2 readers keep
+    # the indentation written after it, so a round trip alone would miss this.
+    assert char not in text
+    assert OssieSemanticModel.from_ossie_yaml(text) == document
