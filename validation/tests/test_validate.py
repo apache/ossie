@@ -82,6 +82,26 @@ def test_referenced_json_keeps_exponent_numbers(tmp_path):
     assert document["threshold"] == 1e-7
 
 
+def test_json_with_a_byte_order_mark_is_read_like_yaml(tmp_path, core_schema):
+    # PyYAML skips a leading BOM; RFC 8259 lets a JSON parser do the same.
+    model = {"version": "0.3.0.dev0", "name": "sales", "datasets": [{"name": "orders", "source": "orders"}]}
+    path = tmp_path / "model.json"
+    path.write_text("\ufeff" + json.dumps(model), encoding="utf-8")
+    assert _VALIDATE.validate_file(path, core_schema)
+
+    reference = {"name": "sales", "iri": path.name}
+    document, errors = _VALIDATE.resolve_document_reference(reference, tmp_path, "semantic_model_ref")
+    assert not errors
+    assert document == model
+
+
+def test_json_byte_order_mark_is_skipped_only_at_the_start(tmp_path, core_schema, capsys):
+    path = tmp_path / "model.json"
+    path.write_text('\ufeff\ufeff{"name":"sales"}', encoding="utf-8")
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert f"Invalid JSON: {path}" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("content", "error_path"),
     [
