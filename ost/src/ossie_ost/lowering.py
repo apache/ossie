@@ -40,8 +40,15 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 
-from ossie.models import OssieCardinality, OssieDataset, OssieExpression, OssieMetric, OssieSemanticModel
-from ossie_ost.expander import Sql, expression_text
+from ossie.models import (
+    OssieCardinality,
+    OssieDataset,
+    OssieDialectExpression,
+    OssieExpression,
+    OssieMetric,
+    OssieSemanticModel,
+)
+from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call
 
 # An identifier: regular, or in double quotes, in which "" is a quote.
 IDENTIFIER = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
@@ -99,13 +106,14 @@ class Entry:
 
     ``parts`` are the identifiers of its reference, as written; ``name``
     is its column name in the SQL result binding (Section 3.8.1), and
-    ``key`` its normalized form.
+    ``key`` its normalized form. ``alias`` is the alias as written, if any.
     """
 
     text: str
     parts: tuple[str, ...]
     name: str
     key: str
+    alias: str | None = None
 
     def identifier(self) -> exp.Identifier:
         """Return the output name as an identifier, quoted if the query quoted it."""
@@ -179,6 +187,13 @@ def _filter(text) -> exp.Expression:
         statements = []
     if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
         raise _invalid(f"filter is not a boolean expression: {text}")
+    # A filter is a Layer 1 expression written by the caller (Section 3.4),
+    # in OSSIE_SQL_2026, which reserves METRIC: the lowering writes the
+    # filter into its WHERE, where the expander would read the call as the
+    # lowering's own and pass it through.
+    for node in statements[0].walk():
+        if is_metric_call(node):
+            raise _invalid(f"filter calls METRIC: {text}")
     return statements[0]
 
 
@@ -217,7 +232,7 @@ def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
             raise _invalid(f"not a reference in {part}: {json.dumps(item)}")
         parts = tuple(_split(item))
         name = alias if alias is not None else parts[-1]
-        entries.append(Entry(item, parts, _spelling(name), normalize(name)))
+        entries.append(Entry(item, parts, _spelling(name), normalize(name), alias))
     return tuple(entries)
 
 
@@ -520,6 +535,20 @@ class _Lowerer:
     # Rows 10 to 12.
 
     def _check_model_metrics(self, metrics, trees) -> None:
+        for e, r in metrics:
+            # expression_language.md, Metric Definition: a metrics entry
+            # already marks its expression as a measure, so an
+            # OSSIE_SQL_2026 expression MUST NOT call METRIC. An expression
+            # of a vendor dialect is opaque and may call a function of that
+            # name, which the lowering carries into the SQL it writes.
+            if expression_dialect(r.metric.expression) is None:
+                for node in trees[id(e)].walk():
+                    if is_metric_call(node):
+                        raise ValueError(
+                            f"metric {r} calls METRIC, which is reserved for metric definition: a "
+                            "metrics entry already marks its expression as a measure, so write the "
+                            "operand alone, as in SUM(amount) rather than METRIC(SUM(amount))"
+                        )
         for e, r in metrics:
             for c in trees[id(e)].find_all(exp.Column):
                 # A column in a window's PARTITION BY or ORDER BY is the
@@ -875,11 +904,20 @@ class _Lowerer:
     def _model_with_components(self, metrics: list[Metric]) -> OssieSemanticModel:
         added: dict[str, list[OssieMetric]] = {}
         for x in metrics:
+            # A measure taken from a metric of a vendor dialect keeps that
+            # dialect: the expression is opaque to the specification, so it
+            # may call a function the dialect has, and storing it as sql
+            # would claim it is portable OSSIE_SQL_2026.
+            dialect = expression_dialect(x.ref.metric.expression) if x.ref.metric is not None else None
             for c in x.components:
                 if c.definition is not None:
-                    added.setdefault(normalize_name(c.home.name), []).append(
-                        OssieMetric(name=c.measure, expression=OssieExpression(sql=c.definition.sql(dialect=Sql)))
+                    text = c.definition.sql(dialect=Sql)
+                    expression = (
+                        OssieExpression(sql=text)
+                        if dialect is None
+                        else OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=text)])
                     )
+                    added.setdefault(normalize_name(c.home.name), []).append(OssieMetric(name=c.measure, expression=expression))
         if not added:
             return self.model.document
         datasets = []

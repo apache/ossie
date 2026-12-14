@@ -42,8 +42,9 @@ from pathlib import Path
 
 import duckdb
 
+from ossie_ost import json_binding
 from ossie_ost.expander import Catalog, expand, references
-from ossie_ost.lowering import Lowering, lower
+from ossie_ost.lowering import Lowering, Model, lower, parse_query
 from ossie_ost.parser import (
     Command,
     Kind,
@@ -608,11 +609,20 @@ def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table
     # Expand over the model with the measures that the lowering added.
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
     try:
-        expanded = expand(lowering.sql, catalog)
+        expanded = expand(lowering.sql, catalog, generated=True)
         table = session.query(expanded, False)
     except Exception as e:  # noqa: BLE001 - every failure is output
         table = _to_error(e)
     return lowering.sql + "\n", table
+
+
+def _execute_json(session: Session, model: str, query: str) -> str:
+    lowering = _lower(session, model, query)
+    # A binding's errors come after those of Section 8.
+    cols = json_binding.columns(parse_query(query), Model(session.catalog.models[model.lower()]))
+    catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
+    table = session.query(expand(lowering.sql, catalog, generated=True), False)
+    return json_binding.render(cols, table.families, table.rows)
 
 
 def _skip(session: Session, reason: str) -> None:
@@ -652,6 +662,7 @@ BUILTINS: dict[str, Function] = {
     "expand": Function((Kind.QUERY,), _expand),
     "executeExpand": Function((Kind.QUERY,), _execute_expand),
     "executeLower": Function((Kind.STRING, Kind.QUERY), _execute_lower),
+    "executeJson": Function((Kind.STRING, Kind.QUERY), _execute_json),
     "lower": Function((Kind.STRING, Kind.QUERY), _lower_sql),
     "modelFile": Function((Kind.STRING, Kind.STRING), _model_file),
     "modelInline": Function((Kind.STRING, Kind.STRING), _model_inline),

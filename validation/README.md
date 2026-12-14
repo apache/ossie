@@ -25,9 +25,10 @@ mapping documents.
 
 The validator reads `.json` files as JSON, including documents referenced by
 mappings. For example, `1e-7` is a number and `"1e-7"` is a string. Other
-files use the YAML loader. Both loaders reject duplicate keys. Schema checks
-compare decimal literals before rounding to a Python float. YAML keeps its
-existing scalar types, so a quoted number remains a string.
+files use the YAML loader. Both loaders reject duplicate keys and skip a
+leading UTF-8 byte order mark. Schema checks compare decimal literals
+before rounding to a Python float. YAML keeps its existing scalar types,
+so a quoted number remains a string.
 
 ## Usage
 

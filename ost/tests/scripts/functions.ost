@@ -498,6 +498,57 @@ createView("v_ping", select * from v_pong);
 createView("v_pong", select * from v_ping);
 expand(select * from v_ping);
 > error: view v_ping reads itself
+# METRIC defines a measure, which the expander does not support yet. A view
+# whose query calls it is accepted, and every query that reads the view is
+# rejected, including one that never names the measure.
+createView("v_metric", select deptno, METRIC(SUM(sal)) as m from scott.emp);
+expand(select agg(m) from v_metric);
+> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+expand(select deptno from v_metric);
+> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+# executeExpand expands the query it is given, whatever it reads, so a
+# query over tables alone is rejected here. A SQL command is expanded only
+# if it reads a model or a view, so a command that calls METRIC over
+# tables alone is executed as written, and the database answers that it
+# has no such function.
+executeExpand(select METRIC(SUM(sal)) as m from scott.emp);
+> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+
+# A dataset's source is read by the database (core-spec/spec.md, Source),
+# which may have a function named metric, so a source that calls one is
+# passed through as written. The clerks of scott.emp have salaries
+# 800 + 1100 + 950 + 1300 = 4150.00, doubled by the macro below.
+create macro metric(x) as x * 2;
+modelInline("mac", {_|
+version: 0.3.0.dev0
+name: mac
+datasets:
+  - name: clerk
+    source: SELECT job, metric(sal) AS sal FROM scott.emp
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+|_});
+executeExpand(select agg(sum_sal) as c from mac.clerk where job = 'CLERK');
+> {_|
+SELECT
+  SUM(sal) AS c
+FROM (
+  SELECT
+    job,
+    METRIC(sal) AS sal
+  FROM scott.emp
+) AS clerk
+WHERE
+  job = 'CLERK'
+|_} : string
++---------+
+| c       |
++---------+
+| 8300.00 |
++---------+
+
 # A CTE may read a CTE defined before it in the same WITH. The expander
 # expands each CTE after the CTEs it reads, so the measure that c_staff
 # passes through reaches the query that evaluates it
@@ -1007,6 +1058,45 @@ FROM scott.emp AS staff
 # If the expansion fails, the output is the error.
 executeExpand(select agg(nope) from m.staff);
 > error: unknown measure nope
+
+expand(select distinct sum_sal from m.staff);
+> error: DISTINCT over unevaluated measure sum_sal
+expand((select sum_sal from m.staff) union all (select sum_sal from m.staff));
+> error: UNION ALL over unevaluated measure sum_sal
+expand(select sum_sal from m.staff union select sum_sal from m.staff);
+> error: UNION over unevaluated measure sum_sal
+expand((select sum_sal from m.staff) intersect (select sum_sal from m.staff));
+> error: INTERSECT over unevaluated measure sum_sal
+expand(select sum_sal from m.staff except select sum_sal from m.staff);
+> error: EXCEPT over unevaluated measure sum_sal
+expand((select agg(sum_sal) as s from m.staff) union all (select agg(sum_sal) as s from m.staff));
+> {_|
+(
+  SELECT
+    SUM(sal) AS s
+  FROM scott.emp AS staff
+)
+UNION ALL
+(
+  SELECT
+    SUM(sal) AS s
+  FROM scott.emp AS staff
+)
+|_} : string
+expand((select deptno from m.staff) union all (select deptno from m.staff));
+> {_|
+(
+  SELECT
+    deptno
+  FROM scott.emp AS staff
+)
+UNION ALL
+(
+  SELECT
+    deptno
+  FROM scott.emp AS staff
+)
+|_} : string
 
 # Errors.
 expand(select agg(nope) from m.staff);

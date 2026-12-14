@@ -172,6 +172,26 @@ def test_referenced_json_keeps_exponent_numbers(tmp_path):
     assert document["threshold"] == 1e-7
 
 
+def test_json_with_a_byte_order_mark_is_read_like_yaml(tmp_path, core_schema):
+    # PyYAML skips a leading BOM; RFC 8259 lets a JSON parser do the same.
+    model = {"version": "0.3.0.dev0", "name": "sales", "datasets": [{"name": "orders", "source": "orders"}]}
+    path = tmp_path / "model.json"
+    path.write_text("\ufeff" + json.dumps(model), encoding="utf-8")
+    assert _VALIDATE.validate_file(path, core_schema)
+
+    reference = {"name": "sales", "iri": path.name}
+    document, errors = _VALIDATE.resolve_document_reference(reference, tmp_path, "semantic_model_ref")
+    assert not errors
+    assert document == model
+
+
+def test_json_byte_order_mark_is_skipped_only_at_the_start(tmp_path, core_schema, capsys):
+    path = tmp_path / "model.json"
+    path.write_text('\ufeff\ufeff{"name":"sales"}', encoding="utf-8")
+    assert not _VALIDATE.validate_file(path, core_schema)
+    assert f"Invalid JSON: {path}" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("content", "error_path"),
     [
@@ -2547,6 +2567,104 @@ def test_embedded_model_core_errors_name_their_mapping_index(run_validator, offl
     assert "Duplicate dataset name 'orders'" in output
 
 
+def _ontology_with_embedded_mappings(*concept_mappings: list[dict]) -> dict:
+    """Return an ontology whose Order is identified by nr, with one embedded mapping per list given."""
+    nr = {"name": "nr", "roles": [{"concept": "Integer"}], "verbalizes": ["{Order} has {Integer}"]}
+    document = _ontology_with_embedded_model(_document([_ORDERS], []))
+    document["concepts"] = [{"name": "Order", "type": "EntityType", "identify_by": ["nr"], "relationships": [nr]}]
+    document["ontology_mappings"] = [
+        {"semantic_model": _document([_ORDERS], []), "concept_mappings": mappings} for mappings in concept_mappings
+    ]
+    return document
+
+
+def _order_by(*expressions: str) -> dict:
+    """Return a concept mapping of Order with one object mapping per nr expression."""
+    return {
+        "concept": "Order",
+        "object_mappings": [{"referent_mappings": [{"relationship": "nr", "expression": e}]} for e in expressions],
+    }
+
+
+def test_embedded_concept_mappings_get_the_mapping_cross_checks() -> None:
+    mappings = [
+        {"concept": "Ghost", "object_mappings": [{"expression": "orders.customer_id"}]},
+        _order_by("orders.customer_id", "orders.no_such_field", "   ", ")) AND AND (("),
+        {
+            "concept": "Order",
+            "object_mappings": [{"referent_mappings": [{"relationship": "ghost", "expression": "orders.product_id"}]}],
+        },
+    ]
+
+    findings = validate_ontology(_ontology_with_embedded_mappings(mappings))
+
+    order = "ontology_mappings -> 0 -> concept_mappings -> 1 -> object_mappings -> {} -> referent_mappings -> 0"
+    assert findings == [
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 0: concept 'Ghost' is not declared in the ontology",
+        f"[Reference] {order.format(1)}: expression names 'orders.no_such_field' "
+        f"but dataset 'orders' declares no field 'no_such_field'",
+        f"[Reference] {order.format(2)}: expression is empty",
+        f"[Reference] Warning: {order.format(3)}: expression does not parse as a SQL expression, "
+        f"so the fields it names are not checked",
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 2 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "relationship 'ghost' is not declared on concept 'Order' or a concept it extends",
+    ]
+    assert isinstance(findings[3], _VALIDATE.ValidationWarning)
+
+
+def test_embedded_concept_mapping_findings_name_their_mapping_index() -> None:
+    document = _ontology_with_embedded_mappings([_order_by("orders.customer_id")], [_order_by("orders.no_such_field")])
+
+    assert validate_ontology(document) == [
+        "[Reference] ontology_mappings -> 1 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression names 'orders.no_such_field' but dataset 'orders' declares no field 'no_such_field'"
+    ]
+
+
+def test_embedded_concept_mappings_check_fields_against_their_own_model() -> None:
+    document = _ontology_with_embedded_mappings([_order_by("orders.customer_id")], [_order_by("orders.customer_id")])
+    # The second model's orders has no customer_id, though the first one's does.
+    document["ontology_mappings"][1]["semantic_model"]["datasets"][0]["fields"] = [_field("product_id")]
+
+    assert validate_ontology(document) == [
+        "[Reference] ontology_mappings -> 1 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression names 'orders.customer_id' but dataset 'orders' declares no field 'customer_id'"
+    ]
+
+
+def test_embedded_concept_mappings_without_sqlglot_warn_once(monkeypatch) -> None:
+    monkeypatch.setattr(_VALIDATE, "SQLGLOT_AVAILABLE", False)
+    document = _ontology_with_embedded_mappings([_order_by("orders.no_such_field")], [_order_by("   ")])
+
+    findings = validate_ontology(document)
+
+    # Only an empty expression is still found; the fields are not checked, and that is said once.
+    missing = (
+        "[Reference] Warning: sqlglot is not installed, so the fields the mapping "
+        "expressions name are not checked. Install with: pip install sqlglot"
+    )
+    assert findings.count(missing) == 1
+    assert [f for f in findings if not isinstance(f, _VALIDATE.ValidationWarning)] == [
+        "[Reference] ontology_mappings -> 1 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression is empty"
+    ]
+
+
+def test_ontology_cli_fails_an_embedded_mapping_that_names_a_missing_field(run_validator, offline) -> None:
+    flights = yaml.safe_load((Path(__file__).parents[2] / "examples/flights.yaml").read_text())
+    flights["ontology_mappings"][0]["concept_mappings"][0]["object_mappings"][0]["referent_mappings"][0]["expression"] = (
+        "RUNWAY.no_such_field"
+    )
+
+    exit_code, output = run_validator(flights, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert (
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        "expression names 'RUNWAY.no_such_field' but dataset 'RUNWAY' declares no field 'no_such_field'"
+    ) in output
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -2806,10 +2924,128 @@ def _ontology_relationship(name: str, role: str, **fields) -> dict:
     }
 
 
+_UNPARSED = "[Reference] Warning: this validator has no parser for derived_by and requires; {} not syntax-checked"
+
+
 def test_ontology_checks_accept_the_flights_example() -> None:
     flights = yaml.safe_load((Path(__file__).parents[2] / "examples/flights.yaml").read_text())
 
-    assert validate_ontology(flights) == []
+    # The first finding counts the example's derived_by and requires expressions.
+    # The embedded mapping gets the two warnings examples/flights.mapping.yaml
+    # gets for the same expressions, which are not SQL.
+    unparsed = "expression does not parse as a SQL expression, so the fields it names are not checked"
+    referent = (
+        "ontology_mappings -> 0 -> concept_mappings -> 8 -> link_mappings -> {} -> object_mapping -> referent_mappings -> 0"
+    )
+    assert validate_ontology(flights) == [
+        _UNPARSED.format("20 expressions"),
+        f"[Reference] Warning: {referent.format(0)}: {unparsed}",
+        f"[Reference] Warning: {referent.format(1)}: {unparsed}",
+    ]
+    assert all(isinstance(finding, _VALIDATE.ValidationWarning) for finding in validate_ontology(flights))
+
+
+def test_derived_by_and_requires_expressions_are_counted_in_one_warning() -> None:
+    net = _ontology_relationship("net", "Integer", requires=["Integer >= 0"])
+    total = _ontology_relationship(
+        "total", "Integer", derived_by=["Order.net + Order.tax", "Order.gross"], requires=["Integer >= 0"]
+    )
+    order = _concept("Order", derived_by=["EXISTS ( Order.total )"], requires=["Order.total > 0"], relationships=[net, total])
+    price = _ontology_relationship("price", "Integer", requires=["Integer >= 0"])
+    item = _concept(
+        "Item",
+        derived_by=["EXISTS ( Order.total )"],
+        requires=["Item.price > 0", "Item.quantity > 0"],
+        relationships=[price],
+    )
+    document = _ontology([order, item], requires=["COUNT[Order] > 0", "COUNT[Item] > 0"])
+
+    findings = validate_ontology(document)
+
+    # 2 on the ontology, 2 on Order, 1 on Order.net, 3 on Order.total, 3 on Item, 1 on Item.price
+    assert findings == [_UNPARSED.format("12 expressions")]
+    assert isinstance(findings[0], _VALIDATE.ValidationWarning)
+
+
+@pytest.mark.parametrize(
+    ("requires", "counted"),
+    [(["Order.total > 0"], "1 expression"), (["Order.total > 0", "Order.total < 100"], "2 expressions")],
+)
+def test_the_unparsed_warning_agrees_in_number(requires: list[str], counted: str) -> None:
+    assert validate_ontology(_ontology([_concept("Order", requires=requires)])) == [_UNPARSED.format(counted)]
+
+
+def test_an_ontology_with_no_derived_by_or_requires_expression_gets_no_warning() -> None:
+    order = _concept("Order", derived_by=[], relationships=[_ontology_relationship("nr", "Integer")])
+
+    assert validate_ontology(_ontology([order], requires=[])) == []
+
+
+def test_shapes_that_are_not_lists_or_mappings_are_not_counted() -> None:
+    order = _concept("Order", derived_by="EXISTS ( Order.nr )", relationships=["nr", {"name": "total", "requires": 3}])
+    item = _concept("Item", requires=None, relationships=3)
+
+    assert validate_ontology(_ontology([order, item, "Customer"], requires={"all": "Order.nr > 0"})) == []
+
+
+def test_an_ontology_with_errors_still_gets_the_unparsed_warning() -> None:
+    order = _concept("Order", extends=["Ghost"], requires=["Order.total > 0"])
+
+    assert validate_ontology(_ontology([order])) == [
+        "[Reference] Concept 'Order' extends unknown concept 'Ghost'",
+        _UNPARSED.format("1 expression"),
+    ]
+
+
+@pytest.mark.parametrize("blank", ["   ", "-- todo", ";", "/* later */"], ids=["whitespace", "comment", "semicolon", "block"])
+def test_a_derived_by_or_requires_expression_that_holds_nothing_is_an_error(blank: str) -> None:
+    total = _ontology_relationship("total", "Integer", derived_by=["Order.net", blank])
+    order = _concept("Order", requires=[blank, "Order.total > 0"], relationships=[total])
+    item = _concept("Item", derived_by=[blank])
+
+    findings = validate_ontology(_ontology([order, item], requires=["COUNT[Order] > 0", blank]))
+
+    # Only the three that hold something are counted.
+    assert findings == [
+        "[Reference] Ontology 'o' requires -> 1: expression is empty",
+        "[Reference] Concept 'Order' requires -> 0: expression is empty",
+        "[Reference] Relationship 'Order.total' derived_by -> 1: expression is empty",
+        "[Reference] Concept 'Item' derived_by -> 0: expression is empty",
+        _UNPARSED.format("3 expressions"),
+    ]
+    assert [type(f) for f in findings] == [str] * 4 + [_VALIDATE.ValidationWarning]
+
+
+def test_an_ontology_whose_only_expression_is_blank_gets_no_warning() -> None:
+    assert validate_ontology(_ontology([_concept("Order", requires=["  "])])) == [
+        "[Reference] Concept 'Order' requires -> 0: expression is empty"
+    ]
+
+
+def test_entries_that_are_not_strings_are_not_counted() -> None:
+    total = _ontology_relationship("total", "Integer", derived_by=[None, "Order.net"])
+    order = _concept("Order", requires=[3, "Order.total > 0", {"sql": "x"}], relationships=[total])
+
+    assert validate_ontology(_ontology([order], requires=[["COUNT[Order] > 0"]])) == [_UNPARSED.format("2 expressions")]
+
+
+def test_ontology_cli_fails_a_blank_requires_expression(run_validator, offline) -> None:
+    document = _ontology([_concept("Order", requires=["-- todo", "Order.nr > 0"])])
+
+    exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert f"  {_UNPARSED.format('1 expression')}\n" in output
+    assert "  [Reference] Concept 'Order' requires -> 0: expression is empty\n" in output
+
+
+def test_ontology_cli_passes_an_expression_it_cannot_read_with_the_warning(run_validator, offline) -> None:
+    document = _ontology([_concept("Order", derived_by=[")) AND AND (( ."])])
+
+    exit_code, output = run_validator(document, _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 0
+    assert output == f"  {_UNPARSED.format('1 expression')}\nValidation PASSED: model.json\n"
 
 
 @pytest.mark.parametrize("data", [None, [], {}, {"datasets": []}, {"concepts": {"name": "A"}}])
@@ -2842,6 +3078,37 @@ def test_duplicate_relationship_names_are_scoped_to_their_concept() -> None:
     errors = validate_ontology(_ontology([order, item]))
 
     assert errors == ["[Unique] Duplicate relationship 'nr' in concept 'Order'"]
+
+
+@pytest.mark.parametrize(
+    ("roles", "duplicate"),
+    [
+        ([{"concept": "Employee"}], "Employee"),
+        ([{"concept": "Employee", "name": "Employee"}], "Employee"),
+        ([{"concept": "Date"}, {"concept": "Date"}], "Date"),
+        ([{"concept": "Date", "name": "start"}, {"concept": "Date", "name": "start"}], "start"),
+        ([{"concept": "String", "name": "Date"}, {"concept": "Date"}], "Date"),
+    ],
+)
+def test_relationship_roles_need_distinct_names(roles: list[dict], duplicate: str) -> None:
+    relationship = {"name": "assignment", "roles": roles, "verbalizes": ["{Employee} has an assignment"]}
+    employee = _concept("Employee", relationships=[relationship])
+
+    assert validate_ontology(_ontology([employee])) == [
+        f"[Unique] Duplicate role name '{duplicate}' in relationship 'Employee.assignment'"
+    ]
+
+
+def test_role_names_are_local_to_each_relationship() -> None:
+    relationships = [
+        {
+            "name": name,
+            "roles": [{"concept": "Employee", "name": "manager"}],
+            "verbalizes": ["{Employee} reports to {Employee:manager}"],
+        }
+        for name in ("reports_to", "reports_up_to")
+    ]
+    assert validate_ontology(_ontology([_concept("Employee", relationships=relationships)])) == []
 
 
 @pytest.mark.parametrize(
@@ -3077,6 +3344,32 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
     assert validate_ontology(_ontology(components)) == [
         f"[Reference] Value type 'VT{_LONG_CHAIN}' does not extend a built-in value type"
     ]
+
+
+@pytest.mark.parametrize("roles", [None, [], [{"concept": "String"}, {"concept": "Date"}]])
+def test_identifying_relationships_must_be_binary(roles: list[dict] | None) -> None:
+    relationship = {"name": "code", "verbalizes": ["{Order} has a code"]}
+    if roles is not None:
+        relationship["roles"] = roles
+    order = _concept("Order", identify_by=["nr", "code"], relationships=[_ontology_relationship("nr", "Integer"), relationship])
+
+    assert validate_ontology(_ontology([order])) == [
+        f"[Arity] Concept 'Order' identify_by references relationship 'code' with arity {1 + len(roles or [])}; "
+        "identifying relationships must be binary"
+    ]
+
+
+def test_identifying_relationship_uses_the_first_declaration_in_extends_order() -> None:
+    party = _concept("Party", relationships=[{"name": "nr", "verbalizes": ["{Party} is numbered"]}])
+    account = _concept("Account", relationships=[_ontology_relationship("nr", "Integer")])
+    customer = _concept("Customer", extends=["Party", "Account"], identify_by=["nr"])
+
+    assert validate_ontology(_ontology([customer, account, party])) == [
+        "[Arity] Concept 'Customer' identify_by references relationship 'nr' with arity 1; "
+        "identifying relationships must be binary"
+    ]
+    customer["extends"].reverse()
+    assert validate_ontology(_ontology([customer, account, party])) == []
 
 
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
@@ -4726,6 +5019,70 @@ def test_expression_context_names_the_declaring_element(kind, dataset_name, expe
     assert expr.context("m") == expected
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "db.s.orders",
+        "SELECT * FROM o",
+        '"my.table"',
+        {"kind": "table", "identifier": ["orders"]},
+        {"kind": "table", "identifier": ["db", "s", "orders"]},
+        {"kind": "table", "identifier": ["prod", "sales", "eu.orders"]},
+        {"kind": "table", "identifier": ["donn\u00e9es", "my table", '"quoted"']},
+        {"kind": "table", "identifier": ["prod", "sales", "eu", "deeper", "orders"]},
+    ],
+)
+def test_schema_accepts_each_source_form(core_schema: dict, source: object) -> None:
+    dataset = {**_ORDERS, "source": source}
+
+    assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "",
+        42,
+        ["db", "s", "orders"],
+        {"identifier": ["db", "s", "orders"]},
+        {"kind": "table"},
+        {"kind": "table", "identifier": "db.s.orders"},
+        {"kind": "table", "identifier": []},
+        {"kind": "table", "identifier": ["db", ""]},
+        {"kind": "table", "identifier": ["db", 2024]},
+        {"kind": "table", "identifier": ["db", None]},
+        {"kind": "table", "identifier": [{"name": "t", "level": "table"}]},
+        {"kind": "table", "identifier": ["db", "t"], "connection": "prod"},
+    ],
+)
+def test_schema_rejects_malformed_sources(core_schema: dict, source: object) -> None:
+    dataset = {**_ORDERS, "source": source}
+
+    assert _VALIDATE.validate_schema(_document([dataset], []), core_schema) != []
+
+
+@pytest.mark.parametrize("kind", ["view", "query", "file", "TABLE"])
+def test_schema_rejects_unknown_kinds_by_name(core_schema: dict, kind: str) -> None:
+    dataset = {**_ORDERS, "source": {"kind": kind, "identifier": ["db", "t"]}}
+
+    errors = _VALIDATE.validate_schema(_document([dataset], []), core_schema)
+
+    assert any("source -> kind" in e and repr(kind) in e and "'table'" in e for e in errors)
+
+
+@pytest.mark.parametrize("source", ["SELECT * FROM db.s.orders", '"my.table"', "db..t"])
+def test_string_sources_keep_their_meaning_without_diagnostics(core_schema: dict, source: str) -> None:
+    dataset = {**_ORDERS, "source": source}
+
+    assert _VALIDATE.validate_document(_document([dataset], []), core_schema) == []
+
+
+def test_dataset_sources_example_is_valid(core_schema: dict) -> None:
+    example = Path(__file__).parents[2] / "examples" / "dataset_sources.yaml"
+
+    assert _VALIDATE.validate_document(yaml.safe_load(example.read_text()), core_schema) == []
+
+
 # ---------------------------------------------------------------------------
 # Issue #279: cross-dialect metric drift and expression purity.
 # Diagnostics come from validate_document, which runs the shipped checker.
@@ -4953,6 +5310,18 @@ def _warning_text(errors: list) -> list[str]:
             'SUM(amount) FILTER (WHERE STARTSWITH("RETURNS"."STATUS", \'A\'))',
             ["ANSI_SQL=[\"EQ(starts_with(orders.status, 'a'),1)\"]", "SNOWFLAKE=[\"EQ(starts_with(returns.status, 'a'),1)\"]"],
         ),
+        # sqlglot's default dialect writes TO_CHAR without its format, so the
+        # call is spelled out with it, however deep it sits.
+        (
+            "SUM(amount) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')",
+            "SUM(amount) FILTER (WHERE TO_CHAR(d, 'MM') = '2024')",
+            ["ANSI_SQL=[\"EQ(tochar(d, format='yyyy'),'2024')\"]", "SNOWFLAKE=[\"EQ(tochar(d, format='mm'),'2024')\"]"],
+        ),
+        (
+            "SUM(amount) FILTER (WHERE UPPER(TO_CHAR(d, 'MON')) = 'JAN')",
+            "SUM(amount) FILTER (WHERE UPPER(TO_CHAR(d, 'DY')) = 'JAN')",
+            ["upper(tochar(d, format='mon'))", "upper(tochar(d, format='dy'))"],
+        ),
         # Only DECODE(TRUE, ...) is a searched CASE.
         (
             "SUM(DECODE(TRUE, is_active = 1, amount))",
@@ -5179,6 +5548,14 @@ def test_impure_metric_call_is_reported_and_not_executed(core_schema, offline, m
         [
             ("ANSI_SQL", "status IN (1, 2)"),
             ("SNOWFLAKE", "status IN (2, 1)"),
+        ],
+        [
+            # Spelled out, a call the default dialect cannot write whole still
+            # has one key wherever it parses to the same tree.
+            ("ANSI_SQL", "SUM(amt) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')"),
+            ("SNOWFLAKE", "SUM(amt) FILTER (WHERE '2024' = TO_VARCHAR(\"D\", 'YYYY'))"),
+            ("DATABRICKS", "SUM(amt) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')"),
+            ("BIGQUERY", "SUM(amt) FILTER (WHERE TO_CHAR(d, 'YYYY') = '2024')"),
         ],
         [
             # The default parser reads `day` as a column; it is the date unit.
