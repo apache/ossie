@@ -1625,6 +1625,68 @@ def test_nested_referent_checks_the_inherited_relationship(offline, mapping_sche
     ]
 
 
+def test_referent_mapping_cannot_map_a_value_type(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    ontology["concepts"].append(
+        {
+            "name": "OrderCode",
+            "type": "ValueType",
+            "extends": ["String"],
+            "relationships": [{"name": "length", "roles": [{"concept": "Integer"}], "verbalizes": ["{OrderCode} has {Integer}"]}],
+        }
+    )
+    order = next(c for c in ontology["concepts"] if c["name"] == "Order")
+    _set_relationship(order, "code", "OrderCode")
+    referents = [{"relationship": "length", "expression": "orders.order_id"}]
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"] = [
+        {
+            "concept": "OrderCode",
+            "object_mappings": [{"referent_mappings": referents}],
+            "link_mappings": [{"object_mapping": {"referent_mappings": referents}}],
+        },
+        {
+            "concept": "String",
+            "object_mappings": [{"referent_mappings": referents}],
+        },
+        {
+            "concept": "Order",
+            "object_mappings": [
+                {"concept": "OrderCode", "referent_mappings": referents},
+                {"referent_mappings": [{"relationship": "code", "referent_mappings": referents}]},
+                {"referent_mappings": [{"relationship": "nr", "referent_mappings": referents}]},
+            ],
+            "link_mappings": [
+                {
+                    "object_mapping": {"expression": "orders.order_id"},
+                    "children": [
+                        {"relationship": "code", "object_mapping": {"referent_mappings": referents}},
+                        {"relationship": "total", "object_mapping": {"referent_mappings": referents}},
+                    ],
+                }
+            ],
+        },
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0: "
+        "value type 'OrderCode' cannot be mapped with referent_mappings",
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> object_mapping: "
+        "value type 'OrderCode' cannot be mapped with referent_mappings",
+        "[Reference] concept_mappings -> 1 -> object_mappings -> 0: value type 'String' cannot be mapped with referent_mappings",
+        "[Reference] concept_mappings -> 2 -> object_mappings -> 0: "
+        "value type 'OrderCode' cannot be mapped with referent_mappings",
+        "[Reference] concept_mappings -> 2 -> object_mappings -> 1 -> referent_mappings -> 0: "
+        "value type 'OrderCode' cannot be mapped with referent_mappings",
+        "[Reference] concept_mappings -> 2 -> object_mappings -> 2 -> referent_mappings -> 0: "
+        "value type 'Integer' cannot be mapped with referent_mappings",
+        "[Reference] concept_mappings -> 2 -> link_mappings -> 0 -> children -> 0 -> object_mapping: "
+        "value type 'OrderCode' cannot be mapped with referent_mappings",
+        "[Reference] concept_mappings -> 2 -> link_mappings -> 0 -> children -> 1 -> object_mapping: "
+        "value type 'Decimal' cannot be mapped with referent_mappings",
+    ]
+
+
 def test_mapping_link_level_matches_relationship_arity(offline, mapping_schema, tmp_path):
     mapping = _write_mapping_set(tmp_path)
     mapping["concept_mappings"][0]["link_mappings"] = [

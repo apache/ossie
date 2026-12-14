@@ -49,25 +49,25 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 Ontology documents (--schema ontology/ontology.json) are checked for unique
 concept and relationship names, valid namespace-prefix IRIs, and for extends,
 identify_by, roles and QName prefixes that resolve to something declared, and
-for EntityType / ValueType extends rules and the arity each relationship
-multiplicity needs (ontology.md). The derived_by and requires expressions are
-not parsed: one that holds nothing is an error, and a document that has any
-others gets a warning that counts them. Each ontology_mappings semantic model
-gets the same core checks as a standalone model, and its concept_mappings the
-cross-checks of a mapping document against the ontology and that model, with
-the mapping path on every diagnostic.
+for EntityType / ValueType extends and identify_by rules and the arity each
+relationship multiplicity needs (ontology.md). The derived_by and requires
+expressions are not parsed: one that holds nothing is an error, and a document
+that has any others gets a warning that counts them. Each ontology_mappings
+semantic model gets the same core checks as a standalone model, and its
+concept_mappings the cross-checks of a mapping document against the ontology
+and that model, with the mapping path on every diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
 it resolves to, every concept the mapping names is declared there or built in,
 every relationship a referent or link mapping names is declared on its concept
-or inherited through extends, a referent mapping names a binary relationship,
-whose other role its nested referent mappings resolve on, a link mapping names
-one at the level its arity calls for, and every dataset.field an expression
-names is a declared field of the model, identifiers compared as
-expression_language.md compares them. An expression alone can map a value type
-or an entity with a simple identifier. A referenced document is checked
-against its own schema first.
+or inherited through extends, a referent mapping maps an entity type through a
+binary relationship, whose other role its nested referent mappings resolve on,
+a link mapping names one at the level its arity calls for, and every
+dataset.field an expression names is a declared field of the model, identifiers
+compared as expression_language.md compares them. An expression alone can map a
+value type or an entity with a simple identifier. A referenced document is
+checked against its own schema first.
 
 nonportable_extensions payloads are not interpreted unless a vendor is named.
 With --vendor NAME the entries of a semantic model or a mapping document carrying
@@ -3740,8 +3740,8 @@ def validate_ontology(data: dict) -> list[str]:
     types, and every value type reaches a built-in value type. A value type that
     does not is reported at the top of its hierarchy rather than again for every
     value type below it. A built-in concept keeps its type when it is declared.
-    Each relationship named by identify_by must be binary (ontology.md,
-    Identifying relationships).
+    Only entity types may declare identify_by, and each relationship it names
+    must be binary (ontology.md, Identifying relationships).
     A multiplicity must fit its relationship's arity (ontology.md,
     Multiplicities): ManyToOne needs at least one entry in roles, and OneToOne
     exactly one.
@@ -3848,19 +3848,23 @@ def validate_ontology(data: dict) -> list[str]:
             rootless.remove(concept)  # reported once, also when the concept is declared twice
             errors.append(f"[Reference] Value type '{concept}' does not extend a built-in value type")
 
-        for identifier in as_list(component.get("identify_by")):
-            if not isinstance(identifier, str):
-                continue
-            relationship = relationships.find(concept, identifier)
-            if relationship is None:
-                errors.append(f"[Reference] Concept '{concept}' identify_by references unknown relationship '{identifier}'")
-                continue
-            roles = relationship.get("roles", [])
-            if isinstance(roles, list) and len(roles) != 1:
-                errors.append(
-                    f"[Arity] Concept '{concept}' identify_by references relationship '{identifier}' "
-                    f"with arity {1 + len(roles)}; identifying relationships must be binary"
-                )
+        if concept_kind == "ValueType":
+            if kind_map.get(concept) == "ValueType" and "identify_by" in component:
+                errors.append(f"[Reference] Value type '{concept}' cannot declare identify_by")
+        else:
+            for identifier in as_list(component.get("identify_by")):
+                if not isinstance(identifier, str):
+                    continue
+                relationship = relationships.find(concept, identifier)
+                if relationship is None:
+                    errors.append(f"[Reference] Concept '{concept}' identify_by references unknown relationship '{identifier}'")
+                    continue
+                roles = relationship.get("roles", [])
+                if isinstance(roles, list) and len(roles) != 1:
+                    errors.append(
+                        f"[Arity] Concept '{concept}' identify_by references relationship '{identifier}' "
+                        f"with arity {1 + len(roles)}; identifying relationships must be binary"
+                    )
 
         prefix = undeclared_qname_prefix(component.get("iri"), prefixes)
         if prefix:
@@ -4174,8 +4178,7 @@ class OntologyRelationships:
     def __init__(self, components: list[dict]):
         self._declared: dict[str, dict[str, dict]] = {}
         self._supertypes: dict[str, list[str]] = {}
-        self._value_types = set(BUILT_IN_VALUE_TYPES)
-        self._entity_types = {name for name, kind in BUILT_IN_CONCEPT_KINDS.items() if kind == "EntityType"}
+        self._kinds: dict[str, str | None] = dict(BUILT_IN_CONCEPT_KINDS)
         self._identifiers: dict[str, list[str]] = {}
         for component in components:
             # validate_ontology also accepts fragments with schema errors.
@@ -4188,12 +4191,16 @@ class OntologyRelationships:
                 if isinstance(r, dict) and isinstance(r.get("name"), str)
             )
             self._supertypes.setdefault(concept, []).extend(s for s in as_list(component.get("extends")) if isinstance(s, str))
-            if component.get("type") == "ValueType":
-                self._value_types.add(concept)
-            else:
+            concept_kind = component.get("type")
+            if concept_kind in ("EntityType", "ValueType"):
+                known_kind = self._kinds.setdefault(concept, concept_kind)
+                if known_kind != concept_kind and concept not in BUILT_IN_CONCEPT_KINDS:
+                    self._kinds[concept] = None
+            if concept_kind != "ValueType":
                 self._identifiers[concept] = component.get("identify_by", [])
-                if component.get("type") == "EntityType":
-                    self._entity_types.add(concept)
+
+    def is_value_type(self, concept: str) -> bool:
+        return self._kinds.get(concept) == "ValueType"
 
     def ancestors(self, concept: str) -> list[str]:
         """Return the concept followed by every concept it extends, each once.
@@ -4213,7 +4220,7 @@ class OntologyRelationships:
 
     def is_entity_type(self, concept: str) -> bool:
         """Return whether the concept is an entity type, the built-in Any included."""
-        return concept in self._entity_types
+        return self._kinds.get(concept) == "EntityType"
 
     def find(self, concept: str, name: str) -> dict | None:
         for current in self.ancestors(concept):
@@ -4223,7 +4230,7 @@ class OntologyRelationships:
 
     def allows_expression_only(self, concept: str) -> bool:
         """Return whether one expression can identify an object of this concept."""
-        if concept in self._value_types:
+        if self.is_value_type(concept):
             return True
         # The first identify_by up the extends chain, in the order ancestors()
         # walks it: a subtype without its own preferred identifier is referenced
@@ -4235,7 +4242,7 @@ class OntologyRelationships:
         relationship = self.find(declaring, self._identifiers[declaring][0])
         roles = relationship.get("roles", []) if relationship else []
         # The entity plays the implicit first role of a binary relationship.
-        return len(roles) == 1 and roles[0]["concept"] in self._value_types
+        return len(roles) == 1 and isinstance(roles[0], dict) and self.is_value_type(roles[0].get("concept"))
 
 
 def validate_mapping(data: dict, base: Path | None) -> list[str]:
@@ -4245,14 +4252,15 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     every concept the mapping names must be declared in that ontology or be a
     built-in concept, every relationship a referent or link mapping names must
     be declared on the concept whose mapping names it, directly or through
-    extends, a referent mapping must name a binary relationship, whose other
-    role its nested referent mappings resolve on, a link mapping must name one
-    at the level its arity calls for, a link object's concept being that
-    relationship's last role (the mapped concept at the root) or related to it
-    through extends either way, Any included, a child relationship's tuple
-    extending its parent's, an expression alone mapping a value type or an
-    entity with a simple identifier, its own or inherited through extends, and
-    every dataset.field an expression names must be a field of that semantic
+    extends, a referent mapping must map an entity type through a binary
+    relationship, whose other role its nested referent mappings resolve on, a
+    link mapping must name one at the level its arity calls for, a link object's
+    concept being that relationship's last role (the mapped concept at the root)
+    or related to it through extends either way, Any included, a child
+    relationship's tuple extending its parent's, an expression alone mapping a
+    value type or an entity with a simple identifier, its own or inherited
+    through extends, and every dataset.field an expression names must be a field
+    of that semantic
     model, comparing identifiers the way expression_language.md does: regular
     ones without regard to case, quoted ones as written, and the model's names
     the way a reference to them reads (declared_name). A dataset that declares
@@ -4368,22 +4376,22 @@ def mapping_relationship_errors(
 ) -> list[str]:
     """Report the relationships and identifiers of a mapping that do not fit its ontology.
 
-    A referent mapping names a binary relationship of the mapped concept. Its
-    nested referent mappings name relationships of the concept that plays the
-    last role of that relationship. A link mapping names a relationship of the
-    concept mapping's concept, at the level that matches the relationship's
-    arity. Its root maps that concept and a child maps the objects in the last
-    position of its relationship's links, and an object mapping that names a
-    concept itself maps that concept instead, at the root as well, which must
-    be that last role or related to it through extends (a subtype or a
-    supertype, and Any for every entity type). A child relationship's tuple must
-    extend its parent's, comparing each position the same way. A relationship
-    named at the wrong level gets the arity error alone, without the role check
-    below the root (ontology.md, Object mappings and Link mappings). A
-    relationship written as Concept.name names the concept being mapped or one
-    it extends, as in the spec examples.
-    An expression without referent mappings maps a value type or an entity with
-    a simple identifier (OntologyRelationships.allows_expression_only).
+    A referent mapping maps an entity type and names a binary relationship of
+    that concept. Its nested referent mappings name relationships of the concept
+    that plays the last role of that relationship. A link mapping names a
+    relationship of the concept mapping's concept, at the level that matches the
+    relationship's arity. Its root maps that concept and a child maps the
+    objects in the last position of its relationship's links, and an object
+    mapping that names a concept itself maps that concept instead, at the root
+    as well, which must be that last role or related to it through extends (a
+    subtype or a supertype, and Any for every entity type). A child
+    relationship's tuple must extend its parent's, comparing each position the
+    same way. A relationship named at the wrong level gets the arity error
+    alone, without the role check below the root (ontology.md, Object mappings
+    and Link mappings). A relationship written as Concept.name names the concept
+    being mapped or one it extends, as in the spec examples. An expression
+    without referent mappings maps a value type or an entity with a simple
+    identifier (OntologyRelationships.allows_expression_only).
     """
     errors = []
 
@@ -4441,6 +4449,9 @@ def mapping_relationship_errors(
         if "referent_mappings" not in node:
             if "expression" in node and concept in concepts and not relationships.allows_expression_only(concept):
                 errors.append(f"[Reference] {path}: entity '{concept}' has no simple identifier and requires referent_mappings")
+            return
+        if concept in concepts and relationships.is_value_type(concept):
+            errors.append(f"[Reference] {path}: value type '{concept}' cannot be mapped with referent_mappings")
             return
         for index, referent in enumerate(as_list(node.get("referent_mappings"))):
             if not isinstance(referent, dict):
