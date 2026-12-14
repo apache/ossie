@@ -108,6 +108,14 @@ def _load(path):
     return yaml.safe_load(body)
 
 
+# Keep quoted tokens and comments intact, including the newline that ends a
+# line comment. The textual grader also runs without a SQL parser.
+_SQL_PROTECTED = re.compile(
+    r"""('(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\r\n]*(?:\r\n?|\n|$)|/\*.*?\*/)""",
+    re.DOTALL,
+)
+
+
 def _normalize(expression):
     """Collapse insignificant whitespace in an expression.
 
@@ -116,8 +124,11 @@ def _normalize(expression):
     """
     if expression is None:
         return ""
-    collapsed = re.sub(r"\s+", " ", str(expression)).strip()
-    return re.sub(r"\s*([(),])\s*", r"\1", collapsed)
+    parts = _SQL_PROTECTED.split(str(expression))
+    for index in range(0, len(parts), 2):
+        collapsed = re.sub(r"\s+", " ", parts[index])
+        parts[index] = re.sub(r"\s*([(),])\s*", r"\1", collapsed)
+    return "".join(parts).strip()
 
 
 def _field_owners(document):

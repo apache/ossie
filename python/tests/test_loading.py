@@ -258,6 +258,21 @@ def test_same_key_in_separate_objects_is_preserved() -> None:
         assert json.loads(document.to_ossie_json()) == data
 
 
+@pytest.mark.parametrize(
+    ("load", "dump"),
+    [
+        (OssieSemanticModel.from_ossie_yaml, yaml.safe_dump),
+        (OssieSemanticModel.from_ossie_json, json.dumps),
+    ],
+    ids=["yaml", "json"],
+)
+def test_a_leading_byte_order_mark_is_skipped(load, dump) -> None:
+    data = yaml.safe_load(_YAML_MODEL)
+
+    document = load("\ufeff" + dump(data))
+    assert json.loads(document.to_ossie_json()) == data
+
+
 def test_json_entry_point_still_requires_json() -> None:
     with pytest.raises(json.JSONDecodeError):
         OssieSemanticModel.from_ossie_json(_YAML_MODEL)
@@ -419,6 +434,28 @@ def test_document_loader_rejects_yaml_values_that_pydantic_coerces(text: str, pa
     with pytest.raises(ValueError, match="JSON cannot represent") as error:
         OssieSemanticModel.from_ossie_yaml(text)
     assert path in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "listed"),
+    [
+        (_YAML_MODEL + "description: 2024-01-01\n", "description (date)"),
+        (_YAML_MODEL + "description: 2024-01-01 10:00:00\n", "description (datetime)"),
+        (_YAML_MODEL.replace("name: sales", "name: !!binary c2FsZXM="), "name (bytes)"),
+        ("!!set {a: null}", "the root (set)"),
+    ],
+)
+def test_document_loader_names_the_type_it_rejects(text: str, listed: str) -> None:
+    """An unquoted date looks like a string in the source; the diagnostic says what YAML read."""
+    with pytest.raises(ValueError) as error:
+        OssieSemanticModel.from_ossie_yaml(text)
+    assert str(error.value) == f"property holds a value JSON cannot represent, so it cannot round-trip: {listed}"
+
+
+def test_document_loader_names_a_non_finite_root() -> None:
+    with pytest.raises(ValueError) as error:
+        OssieSemanticModel.from_ossie_yaml(".inf")
+    assert str(error.value) == "property holds a number JSON cannot represent, so it cannot round-trip: the root"
 
 
 def test_python_construction_still_accepts_bytes_and_sets() -> None:

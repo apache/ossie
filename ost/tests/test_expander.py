@@ -117,6 +117,41 @@ def test_star_keeps_a_hidden_measure_input_separate(items, cte, staff_connection
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(0, 70)]
 
 
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal", "0 AS sal, *", "0 AS sal, deptno, s"])
+@pytest.mark.parametrize(
+    ("prefix", "relation"),
+    [
+        ("", "(SELECT * FROM (SELECT deptno, sum_sal AS s FROM m.staff) v) t"),
+        ("WITH v AS (SELECT deptno, sum_sal AS s FROM m.staff), t AS (SELECT v.* FROM v) ", "t"),
+        ("WITH v AS (SELECT deptno, sum_sal AS s FROM m.staff), w AS (SELECT * FROM v) ", "(SELECT w.* FROM w) t"),
+    ],
+)
+def test_plain_star_forwards_logical_names_through_subqueries(prefix, relation, items, staff_connection):
+    query = f"{prefix}SELECT deptno, SUM(sal), AGG(s) FROM (SELECT {items} FROM {relation}) u GROUP BY deptno ORDER BY deptno"
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 0, 30), (20, 0, 40)]
+
+
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal"])
+@pytest.mark.parametrize("forward", ["1 AS label, v.*", "v.*, 1 AS label", "*, 1 AS label", "deptno AS d2, *"])
+@pytest.mark.parametrize("cte", [False, True])
+def test_star_with_other_items_forwards_logical_names(cte, forward, items, staff_connection):
+    # The forwarding SELECT outputs its own items and the logical names of
+    # v, but not sal, which backs the measure s.
+    source = "SELECT deptno, sum_sal AS s FROM m.staff"
+    prefix = f"WITH v AS ({source}), t AS (SELECT {forward} FROM v) " if cte else ""
+    relation = "t" if cte else f"(SELECT {forward} FROM ({source}) v) t"
+    query = f"{prefix}SELECT deptno, SUM(sal), AGG(s) FROM (SELECT {items} FROM {relation}) u GROUP BY deptno ORDER BY deptno"
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 0, 30), (20, 0, 40)]
+
+
+def test_expanded_star_forwards_logical_names(staff_connection):
+    # The inner SELECT expands t.* and projects s through "s$sal". The outer
+    # star must not see that backing column either.
+    inner = "SELECT 0 AS sal, t.* FROM (SELECT deptno, sum_sal AS s FROM m.staff) t"
+    query = f'SELECT deptno, SUM("s$sal"), AGG(s) FROM (SELECT 1 AS "s$sal", u.* FROM ({inner}) u) w GROUP BY 1 ORDER BY 1'
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 2, 30), (20, 1, 40)]
+
+
 @pytest.mark.parametrize(
     ("items", "outer", "expected"),
     [
@@ -131,6 +166,76 @@ def test_star_retains_fields_and_renamed_measures(items, outer, expected, staff_
     query = f"SELECT {outer} FROM (SELECT {items} FROM (SELECT deptno, sum_sal AS s FROM m.staff) t) u GROUP BY deptno ORDER BY 1"
 
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == expected
+
+
+def _positions_catalog():
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+      - name: staff_count
+        expression:
+          sql: COUNT(*)
+      - name: sum_both
+        expression:
+          sql: SUM(sal + deptno)
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    ("items", "relation", "order"),
+    [
+        # The measure's input column moves to the end of the list.
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "3"),
+        ("sum_sal, -deptno AS d", "m.staff", "2"),
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "(3)"),
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "3, 1"),
+        # A measure with no input column, one whose input column the list
+        # already has, and one with two input columns.
+        ("staff_count, sum_sal, -deptno AS d", "m.staff", "3"),
+        ("sum_sal, sal, -deptno AS d", "m.staff", "3"),
+        ("sum_both, sum_sal, -deptno AS d", "m.staff", "3"),
+        # A star that an alias of a hidden measure input expands.
+        ("t.*, -deptno AS sal", "(SELECT deptno, sum_sal FROM m.staff) t", "3"),
+    ],
+)
+def test_order_by_position_names_the_item_as_written(items, relation, order, staff_connection):
+    # Only the row of department 20 sorts first by -deptno.
+    query = f"SELECT AGG(sum_sal) FROM (SELECT {items} FROM {relation} ORDER BY {order} LIMIT 1) u"
+
+    assert staff_connection.execute(expand(query, _positions_catalog())).fetchall() == [(40,)]
+
+
+def test_order_by_position_keeps_its_direction_and_null_order():
+    query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY 3 DESC NULLS FIRST, 1"
+
+    assert "ORDER BY 2 DESC NULLS FIRST, 1" in " ".join(expand(query, _positions_catalog()).split())
+
+
+def test_order_by_unary_plus_is_not_a_position():
+    query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY +3"
+
+    assert "ORDER BY +3" in " ".join(expand(query, _positions_catalog()).split())
+
+
+@pytest.mark.parametrize("order", ["2", "0", "-1", "(-1)"])
+def test_order_by_position_outside_the_select_list_is_rejected(order):
+    # After projection, the list is sal, deptno, so position 2 would sort by deptno.
+    query = f"SELECT sum_both FROM m.staff ORDER BY {order}"
+
+    with pytest.raises(ValueError, match=rf"ORDER BY position {order.strip('()')} is outside the SELECT list"):
+        expand(query, _positions_catalog())
 
 
 @pytest.mark.parametrize(
@@ -149,6 +254,54 @@ def test_distinct_rejects_measure_pass_through(sql):
 def test_distinct_allows_fields_and_evaluated_measures():
     assert "DISTINCT" in expand("select distinct deptno from m.staff", staff_catalog())
     assert "SUM(sal)" in expand("select distinct agg(sum_sal) from m.staff", staff_catalog())
+
+
+@pytest.mark.parametrize(
+    "sql, message",
+    [
+        (
+            "(SELECT sum_sal FROM m.staff) UNION ALL (SELECT sum_sal FROM m.staff)",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT sum_sal FROM m.staff UNION SELECT sum_sal FROM m.staff",
+            "UNION over unevaluated measure sum_sal",
+        ),
+        (
+            "(SELECT sum_sal FROM m.staff) INTERSECT (SELECT sum_sal FROM m.staff)",
+            "INTERSECT over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT sum_sal FROM m.staff EXCEPT SELECT sum_sal FROM m.staff",
+            "EXCEPT over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT * FROM m.staff UNION ALL SELECT * FROM m.staff",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "WITH t AS (SELECT sum_sal FROM m.staff) SELECT * FROM t UNION ALL SELECT * FROM t",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+    ],
+)
+def test_set_operator_rejects_measure_pass_through(sql, message):
+    with pytest.raises(ValueError, match=message):
+        expand(sql, staff_catalog())
+
+
+def test_set_operator_allows_fields_and_evaluated_measures():
+    catalog = staff_catalog()
+    assert "UNION ALL" in expand(
+        "(SELECT deptno FROM m.staff) UNION ALL (SELECT deptno FROM m.staff)",
+        catalog,
+    )
+    result = expand(
+        "(SELECT AGG(sum_sal) AS s FROM m.staff) UNION ALL (SELECT AGG(sum_sal) AS s FROM m.staff)",
+        catalog,
+    )
+    assert "UNION ALL" in result
+    assert "SUM(sal)" in result
 
 
 def _query_source_catalog(source: str) -> Catalog:
@@ -403,3 +556,38 @@ def test_weekday_numbers_survive_a_second_expansion(expression: str, sunday: int
     with duckdb.connect() as db:
         assert db.execute(once).fetchone() == (sunday,)
         assert db.execute(twice).fetchone() == (sunday,)
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        (
+            "GREATEST(sal, comm)",
+            "CASE WHEN sal IS NULL OR comm IS NULL THEN NULL ELSE GREATEST(sal, comm) END",
+        ),
+        (
+            "least(sal, comm, 1000)",
+            "CASE WHEN sal IS NULL OR comm IS NULL OR 1000 IS NULL THEN NULL ELSE LEAST(sal, comm, 1000) END",
+        ),
+        (
+            "GREATEST(sal + comm, sal)",
+            "CASE WHEN (sal + comm) IS NULL OR sal IS NULL THEN NULL ELSE GREATEST(sal + comm, sal) END",
+        ),
+    ],
+)
+def test_greatest_and_least_are_null_if_any_argument_is_null(expression: str, expected: str) -> None:
+    # OSSIE_SQL_2026: GREATEST and LEAST are the functions of SQL:2023
+    # feature T054, NULL if any argument is NULL. DuckDB's skip NULLs.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expected} AS x\n" in result
+
+
+def test_greatest_and_least_are_wrapped_once_on_a_second_expansion() -> None:
+    # executeLower expands the SQL that the lowering wrote in the same
+    # dialect, so a call the expander already wrapped stays as it is.
+    once = expand("SELECT GREATEST(sal, comm) AS g, LEAST(comm, sal, 1000) AS l FROM m.staff", staff_catalog())
+    twice = expand(once, staff_catalog())
+    # The second expansion may lay the CASE out on several lines.
+    for sql in (once, twice):
+        assert sql.count("CASE") == 2
+        assert "ELSE CASE" not in " ".join(sql.split())

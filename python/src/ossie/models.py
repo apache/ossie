@@ -80,15 +80,20 @@ def _invalid_below(
     accepts the non-standard `NaN`, `Infinity` and `-Infinity`, none of which JSON can
     express -- a `NaN` reaching `to_ossie_json` comes back out as `null`.
 
-    `free_form` marks the parts of `ai_context` where a null is legal: its object form
-    sets `additionalProperties: true`, so an extra key may hold any value. A non-finite
+    A non-JSON value (such as a YAML date, timestamp, set, bytes, or
+    ``!!omap``/``!!pairs`` tuple) or a non-string mapping key is rejected everywhere
+    except in free-form ``ai_context`` extras, which pass it through. In a typed field,
+    Pydantic would otherwise coerce it: it decodes bytes into a string and turns an
+    unordered set into a list. The value is reported with its Python type, because an
+    unquoted date looks like a string in the source.
+
+    `free_form` marks where a null is legal: an ``ai_context`` extra, since its object
+    form sets `additionalProperties: true`, and the values under
+    ``nonportable_extensions`` ``data`` and an ontology's ``annotations``. A non-finite
     number is rejected there too, since it still cannot be serialized.
 
-    `extension_data` marks values under `nonportable_extensions` ``data`` and under an
-    ontology's ``annotations``. Those objects must be JSON: any non-JSON value (such
-    as a YAML date, timestamp, time, set, bytes, or ``!!omap``/``!!pairs`` tuple) or a
-    non-string mapping key is a schema error. The same YAML forms stay allowed inside
-    ``ai_context`` extras.
+    `extension_data` marks the values under ``data`` and ``annotations``. Those objects
+    hold arbitrary JSON, so unlike an ``ai_context`` extra they reject a non-JSON value.
 
     `active` holds the containers on the current branch, so a self-reference raises
     while an anchor reused on a sibling branch still walks. `walked` holds containers
@@ -97,12 +102,12 @@ def _invalid_below(
     shaped `[*previous, *previous]` expands to 2^n copies of the anchored subtree.
     """
     if isinstance(node, float) and not math.isfinite(node):
-        return [(path, _NON_FINITE)]
+        return [(path or "the root", _NON_FINITE)]
     # Pydantic would decode !!binary into a string or turn an unordered
     # !!set into a list. Only free-form ai_context extras allow YAML types.
     require_json = extension_data or not free_form
     if require_json and node is not None and not isinstance(node, _JSON_TYPES):
-        return [(path or "the root", _NOT_JSON)]
+        return [(f"{path or 'the root'} ({type(node).__name__})", _NOT_JSON)]
     if not isinstance(node, (dict, list)):
         return []
     if id(node) in active:
@@ -441,6 +446,21 @@ class OssieMetric(BaseModel):
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
 
+class OssieTableSource(BaseModel):
+    """A table or view, named by its parts, outermost first."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["table"]
+    identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+# Only `table` is defined; later kinds join this alias as a discriminated union.
+OssieStructuredSource = OssieTableSource
+# A string keeps its consumer-specific meaning: a table reference or a query.
+OssieSource = Annotated[str, Field(min_length=1)] | OssieStructuredSource
+
+
 def _distinct(names: list[str]) -> list[str]:
     """Mirror the schema's `uniqueItems`, which `Field` cannot express.
 
@@ -463,7 +483,7 @@ class OssieDataset(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(..., min_length=1)
-    source: str = Field(..., min_length=1)
+    source: OssieSource
     # The schema gives both `minItems: 1`, as it does the relationship column arrays.
     # An empty key names nothing, and `Field` mirrors minItems as `min_length` here.
     # Each key is also `uniqueItems`: one that names a field twice declares fewer
@@ -547,8 +567,11 @@ class _DocumentDumper(yaml.SafeDumper):
 
     def represent_scalar(self, tag: str, value: str, style: str | None = None) -> yaml.ScalarNode:
         if tag == "tag:yaml.org,2002:str":
-            if "\x85" in value:
-                # A literal NEXT LINE is folded into whitespace by YAML 1.1 readers.
+            if any(char in value for char in "\x85  "):
+                # PyYAML writes NEXT LINE, LINE SEPARATOR and PARAGRAPH SEPARATOR raw,
+                # as line breaks. YAML 1.1 readers fold a raw NEXT LINE into a space,
+                # and YAML 1.2 readers keep the indentation after the other two as
+                # text. Double quotes escape them as \N, \L and \P.
                 style = '"'
             elif _YAML_12_NUMBER.fullmatch(value):
                 style = "'"
@@ -638,9 +661,10 @@ class OssieDocument(BaseModel):
         """Parse an Ossie JSON document, checking what pydantic alone cannot.
 
         The counterpart of :meth:`to_ossie_json`; see :meth:`from_ossie_yaml` for what
-        is and is not checked.
+        is and is not checked. A leading byte order mark is skipped, as
+        :meth:`from_ossie_yaml` does and RFC 8259 allows.
         """
-        return cls._from_document(json.loads(text, object_pairs_hook=unique_json_object))
+        return cls._from_document(json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object))
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:
