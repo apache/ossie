@@ -501,6 +501,8 @@ that are deterministic:
   * `"stores"` - tables `store_sales`, `store_returns`, `item`,
     `date_dim`, `store` and `customers` in schema `stores`, as in
     `compliance/wide_table/stores/stores.sql`.
+  * `"history"` - tables `customers` and `orders` in schema `history`,
+    as in `compliance/wide_table/history/history.sql`.
 
   Each script starts as if it began with `connect("empty")`.
   `connect` also forgets the models and views that the script has
