@@ -15,50 +15,119 @@
 # specific language governing permissions and limitations
 # under the License.
 
+# Labels pull requests by the files they change, using .github/labeler.yml.
+# Runs after PR Signal completes. workflow_run always runs from the default
+# branch, so this job never checks out or runs pull request code; it reads
+# the changed file list from the API. See
+# https://infra.apache.org/github-actions-workflow-run.html
 name: Auto Label PRs
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["PR Signal"]
+    types: [completed]
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+permissions: {}
 
 jobs:
   label-by-files:
-    if: github.repository_owner == 'apache'
+    if: >-
+      github.repository_owner == 'apache' &&
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     steps:
+      # The default branch, never the pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          persist-credentials: false
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad head sha"; exit 1; }
+          PR=$(gh pr list -R "$REPO" --state open --search "$HEAD_SHA" \
+                 --json number,headRefOid \
+                 --jq ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number" | head -n1)
+          echo "number=$PR" >> "$GITHUB_OUTPUT"
+      - if: steps.pr.outputs.number != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         with:
           script: |
             const fs = require('fs');
-            const content = fs.readFileSync('.github/labeler.yml', 'utf8');
-            const labels = content.split('\n')
-              .filter(line => /^\S.*:/.test(line) && !line.startsWith('#'))
-              .map(line => line.split(':')[0].trim());
-            for (const name of labels) {
-              try {
-                await github.rest.issues.getLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name
-                });
-              } catch (e) {
-                if (e.status === 404) {
-                  await github.rest.issues.createLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    name,
-                    color: '0e8a16'
-                  });
-                }
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.PR_NUMBER);
+
+            // Read .github/labeler.yml. It only uses the form
+            //   <label>:
+            //     - changed-files:
+            //         - any-glob-to-any-file: '<glob>'   (or a list of globs)
+            // so a small reader is enough; anything else fails loudly.
+            const config = {};
+            let current = null;
+            for (const raw of fs.readFileSync('.github/labeler.yml', 'utf8').split('\n')) {
+              const line = raw.replace(/\s+#.*$/, '');
+              if (!line.trim() || line.trimStart().startsWith('#')) continue;
+              const top = line.match(/^([^\s:][^:]*):\s*$/);
+              if (top) { current = top[1].trim(); config[current] = []; continue; }
+              const inline = line.match(/any-glob-to-any-file:\s*'([^']+)'/);
+              const item = line.match(/^\s+-\s+'([^']+)'\s*$/);
+              if ((inline || item) && current === null) {
+                core.setFailed(`Glob before any label in .github/labeler.yml: ${raw}`);
+                return;
+              }
+              if (inline) config[current].push(inline[1]);
+              else if (item) config[current].push(item[1]);
+              else if (!/^\s+-\s+(changed-files|any-glob-to-any-file):\s*$/.test(line)) {
+                core.setFailed(`Unsupported line in .github/labeler.yml: ${raw}`);
+                return;
               }
             }
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          sync-labels: true
+
+            // '**' matches any number of folders, '*' matches within one name.
+            const toRegex = (glob) => new RegExp('^' + glob
+              .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+              .replace(/\*\*\/?/g, '\u0000')
+              .replace(/\*/g, '[^/]*')
+              .replace(/\?/g, '[^/]')
+              .replace(/\u0000/g, '.*') + '$');
+
+            const files = (await github.paginate(github.rest.pulls.listFiles,
+              { owner, repo, pull_number: issue_number, per_page: 100 }))
+              .flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+
+            const wanted = Object.entries(config)
+              .filter(([, globs]) => globs.some(g => files.some(f => toRegex(g).test(f))))
+              .map(([label]) => label);
+            const managed = new Set(Object.keys(config));
+
+            for (const name of wanted) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch (e) {
+                if (e.status !== 404) throw e;
+                await github.rest.issues.createLabel({ owner, repo, name, color: '0e8a16' });
+              }
+            }
+
+            // Same behaviour as actions/labeler with sync-labels: add matching
+            // labels, remove managed labels that no longer match, leave others.
+            const { data: pr } = await github.rest.issues.get({ owner, repo, issue_number });
+            const present = pr.labels.map(l => l.name);
+            const toAdd = wanted.filter(l => !present.includes(l));
+            const toRemove = present.filter(l => managed.has(l) && !wanted.includes(l));
+            if (toAdd.length) {
+              await github.rest.issues.addLabels({ owner, repo, issue_number, labels: toAdd });
+            }
+            for (const name of toRemove) {
+              await github.rest.issues.removeLabel({ owner, repo, issue_number, name });
+            }
+            console.log(`PR #${issue_number}: added [${toAdd}], removed [${toRemove}]`);
