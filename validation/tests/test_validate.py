@@ -5311,6 +5311,10 @@ def test_metric_dialect_drift_is_reported(core_schema, offline, left, right, fra
     [
         ("ANSI_SQL", "NOW()", "NOW"),
         ("DATABRICKS", "NOW()", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE()", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME()", "NOW"),
         ("ANSI_SQL", "RANDOM()", "RANDOM"),
         ("ANSI_SQL", "pg_read_file('/etc/passwd')", "pg_read_file"),
         ("DUCKDB", "SUM(amount) * epoch(get_current_timestamp())", "NOW"),
