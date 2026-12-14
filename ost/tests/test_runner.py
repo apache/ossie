@@ -423,11 +423,11 @@ def test_byte_order_mark():
     assert str(e.value) == "x.ost:1:1: byte-order mark"
 
 
-@pytest.mark.parametrize("name", ["retail", "stores"])
+@pytest.mark.parametrize("name", ["history", "retail", "stores"])
 def test_fixture_matches_compliance(name):
-    # The fixtures of connect("retail") and connect("stores") have the
-    # statements of the wide table compliance data, without its comments
-    # and its DROP SCHEMA.
+    # The fixtures of connect("history"), connect("retail") and
+    # connect("stores") have the statements of the wide table compliance
+    # data, without its comments and its DROP SCHEMA.
     def statements(text: str) -> list[str]:
         lines = [line for line in text.splitlines() if line.strip() and not line.startswith("--")]
         return [line for line in lines if not line.startswith("DROP SCHEMA")]

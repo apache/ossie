@@ -651,7 +651,7 @@ def _ost(session: Session, script: str) -> str:
 
 
 # The fixtures that ``connect`` can load, other than "empty".
-FIXTURES = ("retail", "scott", "stores")
+FIXTURES = ("history", "retail", "scott", "stores")
 
 # The properties that ``set`` can change, and their default values.
 PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1}
