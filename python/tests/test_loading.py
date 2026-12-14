@@ -338,6 +338,19 @@ def test_yaml_export_preserves_a_decimal_and_a_numeric_looking_string() -> None:
     assert reloaded.ai_context.precise == Decimal("1.0000000000000001")
 
 
+def test_yaml_round_trip_preserves_decimal_and_enum() -> None:
+    document = OssieSemanticModel.from_ossie_yaml(
+        _YAML_MODEL
+        + "    fields: [{name: id, datatype: Integer, expression: {sql: id}}]\n"
+        + "ai_context: {precise: 1.0000000000000001}\n"
+    )
+
+    reloaded = OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml())
+
+    assert reloaded.datasets[0].fields[0].datatype.value == "Integer"
+    assert reloaded.ai_context.precise == Decimal("1.0000000000000001")
+
+
 def test_yaml_decimal_values_survive_export_and_reload() -> None:
     text = _YAML_MODEL + (
         "ai_context: {tiny: 1.0e-400, normal: 0.29}\n"

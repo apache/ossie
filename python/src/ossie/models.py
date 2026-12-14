@@ -91,6 +91,8 @@ def _json_ready(value: Any) -> Any:
         return {(key if isinstance(key, str) else _json_key(key)): _json_ready(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_json_ready(item) for item in value]
+    if isinstance(value, Enum):
+        return _json_ready(value.value)
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     return _json_ready(_JSON_VALUE.dump_python(value, mode="json"))
