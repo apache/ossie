@@ -28,6 +28,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: community-pr-helper-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
 jobs:
   welcome:
     if: >-
