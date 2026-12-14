@@ -470,6 +470,7 @@ class _Lowerer:
         taken = {e.key.upper() for e in (*q.dimensions, *q.metrics)}
         query_metrics = [self._metric(e, r, trees.get(id(e)), taken) for e, r in metrics]
         homes, joins = self._check_paths(dimensions, query_metrics, filter_dataset)
+        self._check_metric_calls(model_metrics, trees)
         sql = self._sql(dimensions, query_metrics, homes, joins, taken)
         return Lowering(self._header(query_metrics) + sql, self._model_with_components(query_metrics))
 
@@ -536,20 +537,6 @@ class _Lowerer:
 
     def _check_model_metrics(self, metrics, trees) -> None:
         for e, r in metrics:
-            # expression_language.md, Metric Definition: a metrics entry
-            # already marks its expression as a measure, so an
-            # OSSIE_SQL_2026 expression MUST NOT call METRIC. An expression
-            # of a vendor dialect is opaque and may call a function of that
-            # name, which the lowering carries into the SQL it writes.
-            if expression_dialect(r.metric.expression) is None:
-                for node in trees[id(e)].walk():
-                    if is_metric_call(node):
-                        raise ValueError(
-                            f"metric {r} calls METRIC, which is reserved for metric definition: a "
-                            "metrics entry already marks its expression as a measure, so write the "
-                            "operand alone, as in SUM(amount) rather than METRIC(SUM(amount))"
-                        )
-        for e, r in metrics:
             for c in trees[id(e)].find_all(exp.Column):
                 # A column in a window's PARTITION BY or ORDER BY is the
                 # window's (row 11), as in the example of Section 5.2.
@@ -567,6 +554,27 @@ class _Lowerer:
         for e, r in metrics:
             if next(_aggregates(trees[id(e)]), None) is None:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
+
+    def _check_metric_calls(self, metrics, trees) -> None:
+        """Reject a model-scoped metric of OSSIE_SQL_2026 that calls METRIC.
+
+        expression_language.md, Metric Definition: a metrics entry already
+        marks its expression as a measure, so an OSSIE_SQL_2026 expression
+        MUST NOT call METRIC. An expression of a vendor dialect is opaque
+        and may call a function of that name, which the lowering carries
+        into the SQL it writes. The model is invalid rather than the query,
+        so this runs after the rows of Section 8, and a query that meets
+        one reports its code.
+        """
+        for e, r in metrics:
+            if expression_dialect(r.metric.expression) is None:
+                for node in trees[id(e)].walk():
+                    if is_metric_call(node):
+                        raise ValueError(
+                            f"metric {r} calls METRIC, which is reserved for metric definition: a "
+                            "metrics entry already marks its expression as a measure, so write the "
+                            "operand alone, as in SUM(amount) rather than METRIC(SUM(amount))"
+                        )
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
         """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""

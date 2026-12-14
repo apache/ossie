@@ -283,10 +283,12 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     Raises ValueError if ``sql`` is invalid, or uses a feature that the
     expander does not support yet.
 
-    ``generated`` marks SQL that the lowering wrote rather than a person:
-    a model-scoped metric of a vendor dialect reaches it as written, so
-    METRIC is not reserved in it. A view it reads is still a query that a
-    person wrote, and is checked as ``_replace_views`` inlines it.
+    ``generated`` marks SQL that the lowering or the expander wrote
+    rather than a person, in which METRIC is not reserved: a model-scoped
+    metric of a vendor dialect reaches the lowering as written, and an
+    expansion holds each source and vendor dialect's expression that it
+    read. A view it reads is still a query that a person wrote, and is
+    checked as ``_replace_views`` inlines it.
     """
     tree = _parse(sql)
     _replace_views(tree, catalog, [])
@@ -298,9 +300,7 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     # either may call a function of it, and the expansion passes the call
     # through to the database.
     if not generated:
-        for node in tree.walk():
-            if is_metric_construct(node):
-                raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
+        _reject_metric(tree)
     # Expand each SELECT after the SELECTs within it, so that the
     # measures of its subqueries and CTEs are known.
     # Keep the logical names separate from backing columns that measure
@@ -365,9 +365,7 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
         if name in path:
             raise ValueError(f"view {name} reads itself")
         query = _parse(view)
-        for node in query.walk():
-            if is_metric_construct(node):
-                raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
+        _reject_metric(query)
         _replace_views(query, catalog, path + [name])
         alias = table.args.get("alias") or exp.TableAlias(this=table.this.copy())
         table.replace(exp.Subquery(this=query, alias=alias))
@@ -1212,23 +1210,68 @@ def is_metric_call(node: exp.Expression) -> bool:
     return isinstance(node, exp.Anonymous) and node.name.upper() == "METRIC"
 
 
+# The modifiers of a call that sqlglot keeps around the call, between it
+# and its qualifier, as in main.metric(x) FILTER (WHERE y).
+_CALL_MODIFIERS = (exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+
+
 def is_metric_construct(node: exp.Expression) -> bool:
     """Return whether ``node`` is the unqualified call that defines a measure.
 
     The construct is unqualified, so a qualified call, such as
     ``main.metric(x)`` or the table function ``main.metric(5)``, is a
     function of the database that happens to have the name. sqlglot keeps
-    the qualifier of a call on a Dot, and that of a table function on the
-    Table around it.
+    the qualifier of a call on a Dot; that of a call with a modifier, such
+    as FILTER, on the Column around the modifier; and that of a table
+    function on the Table around it.
+
+    A call on the right of a dot is qualified only if the left of the dot
+    is a name. DuckDB reads ``x.metric()`` as ``metric(x)`` when ``x`` is
+    not a schema, so ``SUM(sal).metric()`` is the construct. A name, as in
+    ``sal.metric()``, reads as a schema, since a schema and a column look
+    alike here.
     """
     if not is_metric_call(node):
         return False
-    parent = node.parent
-    if isinstance(parent, exp.Dot):
-        return parent.expression is not node
+    call = _with_modifiers(node)
+    parent = call.parent
+    if isinstance(parent, exp.Dot) and parent.expression is call:
+        return not _is_name(parent.this)
+    if isinstance(parent, exp.Column) and parent.this is call:
+        return not any(parent.args.get(part) for part in ("table", "db", "catalog"))
     if isinstance(parent, exp.Table):
         return not (parent.args.get("db") or parent.args.get("catalog"))
     return True
+
+
+def _with_modifiers(call: exp.Expression) -> exp.Expression:
+    """Return ``call`` with the modifiers that sqlglot keeps around it."""
+    while isinstance(call.parent, _CALL_MODIFIERS) and call.parent.this is call:
+        call = call.parent
+    return call
+
+
+def _is_name(node: exp.Expression) -> bool:
+    """Return whether ``node`` is a name, such as ``main`` or ``db.main``."""
+    if isinstance(node, exp.Identifier):
+        return True
+    if isinstance(node, exp.Dot):
+        return _is_name(node.this) and _is_name(node.expression)
+    return isinstance(node, exp.Column) and all(isinstance(part, exp.Identifier) for part in node.parts)
+
+
+def _reject_metric(tree: exp.Expression) -> None:
+    """Raise ValueError if ``tree`` calls METRIC, the construct that defines a measure.
+
+    The error names the call as the query wrote it, with the expression
+    before the dot of a call such as ``SUM(sal).metric()``.
+    """
+    for node in tree.walk():
+        if is_metric_construct(node):
+            call = _with_modifiers(node)
+            if isinstance(call.parent, exp.Dot) and call.parent.expression is call:
+                node = call.parent
+            raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
 
 
 def _measure_ref(node: exp.Expression) -> exp.Expression | None:
