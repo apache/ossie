@@ -61,11 +61,12 @@ Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
 it resolves to, every concept the mapping names is declared there or built in,
 every relationship a referent or link mapping names is declared on its concept
-or inherited through extends, a referent mapping names a binary relationship,
-whose other role its nested referent mappings resolve on, a link mapping names
-one at the level its arity calls for, and every dataset.field an expression
-names is a declared field of the model, identifiers compared as
-expression_language.md compares them. An expression alone can map a value type
+or inherited through extends, a referent mapping names a binary relationship
+of the concept's identifier, whose other role its nested referent mappings
+resolve on, the referent mappings of an object mapping cover that identifier,
+a link mapping names one at the level its arity calls for, and every
+dataset.field an expression names is a declared field of the model,
+identifiers compared as expression_language.md compares them. An expression alone can map a value type
 or an entity with a simple identifier. A referenced document is checked
 against its own schema first.
 
@@ -4021,18 +4022,28 @@ class OntologyRelationships:
                 return self._declared[current][name]
         return None
 
+    def identifier(self, concept: str) -> list[tuple[str, dict | None]] | None:
+        """Return (name, relationship) for each part of the identifier of an entity, or None when it has none.
+
+        The identifier is the first identify_by up the extends chain, in the order
+        ancestors() walks it: a subtype without its own preferred identifier is
+        referenced the way its supertype is. Its names resolve on the concept that
+        declares it, so a relationship of the same name elsewhere does not replace
+        them. A name that resolves to nothing pairs with None.
+        """
+        declaring = next((c for c in self.ancestors(concept) if self._identifiers.get(c)), None)
+        if declaring is None:
+            return None
+        return [(name, self.find(declaring, name)) for name in self._identifiers[declaring] if isinstance(name, str)]
+
     def allows_expression_only(self, concept: str) -> bool:
         """Return whether one expression can identify an object of this concept."""
         if concept in self._value_types:
             return True
-        # The first identify_by up the extends chain, in the order ancestors()
-        # walks it: a subtype without its own preferred identifier is referenced
-        # the way its supertype is. Its names resolve on the concept that declares
-        # it, so a relationship of the same name elsewhere does not replace them.
-        declaring = next((c for c in self.ancestors(concept) if self._identifiers.get(c)), None)
-        if declaring is None or len(self._identifiers[declaring]) != 1:
+        parts = self.identifier(concept)
+        if parts is None or len(parts) != 1:
             return False
-        relationship = self.find(declaring, self._identifiers[declaring][0])
+        relationship = parts[0][1]
         roles = relationship.get("roles", []) if relationship else []
         # The entity plays the implicit first role of a binary relationship.
         return len(roles) == 1 and roles[0]["concept"] in self._value_types
@@ -4165,7 +4176,9 @@ def mapping_relationship_errors(
 ) -> list[str]:
     """Report the relationships and identifiers of a mapping that do not fit its ontology.
 
-    A referent mapping names a binary relationship of the mapped concept. Its
+    A referent mapping names a binary relationship of the mapped concept that is
+    part of its identifier (OntologyRelationships.identifier), and the referent
+    mappings of one object mapping map every part of it. Its
     nested referent mappings name relationships of the concept that plays the
     last role of that relationship. A link mapping names a relationship of the
     concept mapping's concept, at the level that matches the relationship's
@@ -4215,12 +4228,16 @@ def mapping_relationship_errors(
             if "expression" in node and concept in concepts and not relationships.allows_expression_only(concept):
                 errors.append(f"[Reference] {path}: entity '{concept}' has no simple identifier and requires referent_mappings")
             return
+        parts = relationships.identifier(concept) if concept is not None else None
+        mapped: list[dict] = []
+        all_resolved = True
         for index, referent in enumerate(as_list(node.get("referent_mappings"))):
             if not isinstance(referent, dict):
                 continue
             here = f"{path} -> referent_mappings -> {index}"
             relationship = resolve(concept, referent.get("relationship"), here)
             if relationship is None:
+                all_resolved = False
                 continue
             # The mapped concept plays the implicit first role of an identifying relationship.
             arity = len(as_list(relationship.get("roles"))) + 1
@@ -4229,8 +4246,24 @@ def mapping_relationship_errors(
                     f"[Reference] {here}: relationship '{referent['relationship']}' has arity {arity} "
                     "but a referent mapping requires a binary relationship"
                 )
+                all_resolved = False
                 continue
+            if parts is not None and not any(relationship is part for _, part in parts):
+                names = ", ".join(name for name, _ in parts)
+                errors.append(
+                    f"[Reference] {here}: relationship '{referent['relationship']}' is not part of "
+                    f"the identifier of '{concept}' (identify_by: {names})"
+                )
+                all_resolved = False
+                continue
+            mapped.append(relationship)
             check_identifier(referent, role_concept(relationship), here)
+        # Every part of the identifier is needed to reference an object, as in
+        # the OrderLineItem example of ontology.md, Object mappings. A referent
+        # already reported above may have been meant as the missing part.
+        for name, part in parts if all_resolved and parts else ():
+            if part is not None and not any(part is m for m in mapped):
+                errors.append(f"[Reference] {path}: referent_mappings do not map '{name}', part of the identifier of '{concept}'")
 
     def check_object_mapping(node: object, concept: str | None, path: str) -> None:
         if not isinstance(node, dict):
