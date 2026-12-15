@@ -20,7 +20,8 @@
 #
 # This case tests COUNT(DISTINCT expr) and SUM(DISTINCT expr) from
 # core-spec/expression_language.md, Aggregation Functions. It uses the same
-# join as B5a, which counts each owner once when evaluating a measure.
+# join as B5a (b05_manager_counted_once.ost), which counts each owner once
+# when evaluating a measure.
 #
 # Run from the root of the repository with
 #   uv run --project ost ost -d compliance compliance/query/distinct_join.ost
@@ -30,19 +31,22 @@ connect("scott");
 modelFile("scott_model", "scott/scott_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# Distinct owners and distinct salaries
-# Question: For each species, how many pets have owners, how many owners and
-#   salary values do they represent, and how do the two salary sums differ?
+# Distinct owners, salaries and commissions
+# Question: For each species, how many pets have owners? How many distinct
+#   owners, salaries and commissions are there? How do the salary sums differ?
 # JONES has two cats. FORD and SCOTT each have one and both earn 3000.
 # For CAT the four rows give three owners and two salaries. SUM counts
 # 2975 and 3000 twice each, while SUM(DISTINCT ...) counts each value once.
 # Summing once per owner would give 8975, as in B5a.
+# Only ALLEN has a non-NULL commission among the owners. DOG has one
+# distinct commission despite the NULL for JONES. CAT and HAMSTER have none.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT p.species,
          COUNT(*) AS matches,
          COUNT(DISTINCT e.empno) AS owners,
          COUNT(DISTINCT e.sal) AS salaries,
+         COUNT(DISTINCT e.comm) AS commissions,
          SUM(e.sal) AS all_pay,
          SUM(DISTINCT e.sal) AS distinct_pay
   FROM scott_model.emp AS e
@@ -55,6 +59,7 @@ SELECT
   COUNT(*) AS matches,
   COUNT(DISTINCT e.empno) AS owners,
   COUNT(DISTINCT e.sal) AS salaries,
+  COUNT(DISTINCT e.comm) AS commissions,
   SUM(e.sal) AS all_pay,
   SUM(DISTINCT e.sal) AS distinct_pay
 FROM scott.emp AS e
@@ -65,12 +70,12 @@ GROUP BY
 ORDER BY
   p.species
 |_} : string
-+---------+---------+--------+----------+----------+--------------+
-| species | matches | owners | salaries | all_pay  | distinct_pay |
-+---------+---------+--------+----------+----------+--------------+
-| CAT     |       4 |      3 |        2 | 11950.00 |      5975.00 |
-| DOG     |       2 |      2 |        2 |  4575.00 |      4575.00 |
-| HAMSTER |       1 |      1 |        1 |  1100.00 |      1100.00 |
-+---------+---------+--------+----------+----------+--------------+
++---------+---------+--------+----------+-------------+----------+--------------+
+| species | matches | owners | salaries | commissions | all_pay  | distinct_pay |
++---------+---------+--------+----------+-------------+----------+--------------+
+| CAT     |       4 |      3 |        2 |           0 | 11950.00 |      5975.00 |
+| DOG     |       2 |      2 |        2 |           1 |  4575.00 |      4575.00 |
+| HAMSTER |       1 |      1 |        1 |           0 |  1100.00 |      1100.00 |
++---------+---------+--------+----------+-------------+----------+--------------+
 
 # End distinct_join.ost
