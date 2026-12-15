@@ -1186,6 +1186,26 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "x LIKE y = TRUE",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
+        (
+            "FALSE = NULL IS NULL AND (NULL IS NULL)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x NOT IN (1, 2) = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x NOT BETWEEN 1 AND 2 = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IS NOT NULL = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x = y NOT IN (1, 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
     ],
     ids=[
         "interval-add",
@@ -1204,6 +1224,11 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "chained-lt",
         "is-null-then-eq",
         "like-then-eq",
+        "eq-is-null-then-and",
+        "not-in-then-eq",
+        "not-between-then-eq",
+        "is-not-null-then-eq",
+        "eq-then-not-in",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -1215,7 +1240,21 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
-    ["(a = b) = c", "a = (b = c)", "FALSE = (NULL IS NULL)", "(FALSE = NULL) IS NULL", "a = b AND c = d"],
+    [
+        "(a = b) = c",
+        "a = (b = c)",
+        "FALSE = (NULL IS NULL)",
+        "(FALSE = NULL) IS NULL",
+        "a = b AND c = d",
+        "(a != b) = TRUE",
+        "(a <> b) = TRUE",
+        "FALSE = (NULL IS NULL) AND (NULL IS NULL)",
+        "(x NOT IN (1, 2)) = TRUE",
+        "(x IS NOT NULL) = TRUE",
+        "(NOT a = b) = c",
+        "(x NOT BETWEEN 1 AND 2) = TRUE",
+        "(x BETWEEN 1 AND 2) = TRUE",
+    ],
 )
 def test_parenthesized_comparisons_stay_portable(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None

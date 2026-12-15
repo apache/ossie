@@ -80,6 +80,11 @@ NOT a = b
 a = (b = c)
 FALSE = (NULL IS NULL)
 (FALSE = NULL) IS NULL
+(a != b) = TRUE
+FALSE = (NULL IS NULL) AND (NULL IS NULL)
+(x NOT IN (1, 2)) = TRUE
+(x IS NOT NULL) = TRUE
+(NOT a = b) = c
 a AND b OR NOT c
 TRUE AND NOT FALSE
 
