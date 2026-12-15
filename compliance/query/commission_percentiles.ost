@@ -1,0 +1,57 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Compliance query: Commission percentiles over an even number of values
+# Spec: core-spec/expression_language.md, Aggregation Functions
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# Question: Which commission is at the middle and lower quarter of the distribution?
+# The four non-NULL commissions in order are 0, 300, 500 and 1400.
+# The median and continuous p50 interpolate between 300 and 500.
+# Continuous p25 is three quarters of the way from 0 to 300.
+# Discrete p25 and p50 instead select the first and second ordered values.
+executeExpand(
+  SELECT MEDIAN(e.comm) AS median_comm,
+         PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY e.comm) AS cont_p50,
+         PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY e.comm) AS disc_p50,
+         PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY e.comm) AS cont_p25,
+         PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY e.comm) AS disc_p25
+  FROM scott_model.emp AS e);
+> {_|
+SELECT
+  MEDIAN(e.comm) AS median_comm,
+  QUANTILE_CONT(e.comm, 0.5
+  ORDER BY
+    e.comm) AS cont_p50,
+  QUANTILE_DISC(e.comm, 0.5
+  ORDER BY
+    e.comm) AS disc_p50,
+  QUANTILE_CONT(e.comm, 0.25
+  ORDER BY
+    e.comm) AS cont_p25,
+  QUANTILE_DISC(e.comm, 0.25
+  ORDER BY
+    e.comm) AS disc_p25
+FROM scott.emp AS e
+|_} : string
++-------------+----------+----------+----------+----------+
+| median_comm | cont_p50 | disc_p50 | cont_p25 | disc_p25 |
++-------------+----------+----------+----------+----------+
+|      400.00 |   400.00 |   300.00 |   225.00 |     0.00 |
++-------------+----------+----------+----------+----------+
