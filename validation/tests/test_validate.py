@@ -1206,6 +1206,10 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "x = y NOT IN (1, 2)",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
+        (
+            "COALESCE(x > 0, a = b = c)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
     ],
     ids=[
         "interval-add",
@@ -1229,6 +1233,7 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "not-between-then-eq",
         "is-not-null-then-eq",
         "eq-then-not-in",
+        "chained-eq-in-argument",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -1254,6 +1259,11 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
         "(NOT a = b) = c",
         "(x NOT BETWEEN 1 AND 2) = TRUE",
         "(x BETWEEN 1 AND 2) = TRUE",
+        "COALESCE(x > 0, y > 0)",
+        "IF(x IS NULL, y IS NULL, FALSE)",
+        "NULLIF(x = 1, y = 2)",
+        "SUM(x) OVER (PARTITION BY a > 0, b > 0)",
+        "ROW_NUMBER() OVER (ORDER BY a > 0, b > 0)",
     ],
 )
 def test_parenthesized_comparisons_stay_portable(expression: str) -> None:

@@ -2087,12 +2087,17 @@ def _top_level_predicate_ops(tokens: list, start: int, end: int) -> int:
 
 
 def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
-    """Whether *tokens[start:end]* has two predicates in one clause without parentheses."""
+    """Whether *tokens[start:end]* has two predicates in one clause without parentheses.
+
+    A comma ends a clause too: each function argument and each PARTITION BY or
+    ORDER BY item is its own expression in the grammar, so
+    ``COALESCE(x > 0, y > 0)`` holds two comparisons, not a chain.
+    """
     lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
     case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
     and_tt, or_tt = getattr(TokenType, "AND", None), getattr(TokenType, "OR", None)
     between_tt = getattr(TokenType, "BETWEEN", None)
-    clause_breaks = _token_types(("WHEN", "THEN", "ELSE"))
+    clause_breaks = _token_types(("WHEN", "THEN", "ELSE", "COMMA"))
     index = start
     segment_start = start
     pending_between = False
