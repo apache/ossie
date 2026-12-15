@@ -33,6 +33,7 @@ on:
       - "examples/people*.yaml"
       - "examples/tpcds_semantic_model.yaml"
       - "examples/renamed_fields.yaml"
+      - "examples/dataset_sources.yaml"
       - "examples/minimal.yaml"
       - "examples/minimal.json"
       - "examples/foaf_owl_import.yaml"
@@ -69,6 +70,9 @@ jobs:
         with:
           version: "0.12.19"
 
+      # dev/release/verify-release.sh -t runs the steps below, except the run on
+      # the declared sqlglot minimum, from a source release archive. Keep the
+      # two lists in sync.
       - name: Run duplicate-key validator tests
         run: uv run validation/test_validate.py
 
@@ -106,10 +110,11 @@ jobs:
       - name: Validate renamed-fields example
         run: uv run validation/validate.py examples/renamed_fields.yaml
 
+      - name: Validate dataset sources example
+        run: uv run validation/validate.py examples/dataset_sources.yaml
+
       - name: Validate minimal examples
-        run: |
-          uv run validation/validate.py examples/minimal.yaml
-          uv run validation/validate.py examples/minimal.json
+        run: uv run validation/validate.py examples/minimal.yaml examples/minimal.json
 
       - name: Validate FOAF example
         run: uv run validation/validate.py examples/foaf_owl_import.yaml --schema ontology/ontology.json

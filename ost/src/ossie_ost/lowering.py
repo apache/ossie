@@ -40,8 +40,15 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 
-from ossie.models import OssieCardinality, OssieDataset, OssieExpression, OssieMetric, OssieSemanticModel
-from ossie_ost.expander import Sql, expression_text
+from ossie.models import (
+    OssieCardinality,
+    OssieDataset,
+    OssieDialectExpression,
+    OssieExpression,
+    OssieMetric,
+    OssieSemanticModel,
+)
+from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call
 
 # An identifier: regular, or in double quotes, in which "" is a quote.
 IDENTIFIER = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
@@ -98,13 +105,15 @@ class Entry:
     """A dimension or a metric of the query.
 
     ``parts`` are the identifiers of its reference, as written; ``name``
-    is its output name (Section 3.3), and ``key`` its normalized form.
+    is its column name in the SQL result binding (Section 3.8.1), and
+    ``key`` its normalized form. ``alias`` is the alias as written, if any.
     """
 
     text: str
     parts: tuple[str, ...]
     name: str
     key: str
+    alias: str | None = None
 
     def identifier(self) -> exp.Identifier:
         """Return the output name as an identifier, quoted if the query quoted it."""
@@ -138,7 +147,7 @@ def _invalid(detail: str) -> LoweringError:
 
 
 def parse_query(text: str) -> Query:
-    """Parse a query in the JSON binding of Section 3.7.
+    """Parse a query in the JSON query representation of Section 3.7.
 
     Raises E_INVALID_QUERY if it is malformed.
     """
@@ -178,6 +187,13 @@ def _filter(text) -> exp.Expression:
         statements = []
     if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
         raise _invalid(f"filter is not a boolean expression: {text}")
+    # A filter is a Layer 1 expression written by the caller (Section 3.4),
+    # in OSSIE_SQL_2026, which reserves METRIC: the lowering writes the
+    # filter into its WHERE, where the expander would read the call as the
+    # lowering's own and pass it through.
+    for node in statements[0].walk():
+        if is_metric_call(node):
+            raise _invalid(f"filter calls METRIC: {text}")
     return statements[0]
 
 
@@ -216,7 +232,7 @@ def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
             raise _invalid(f"not a reference in {part}: {json.dumps(item)}")
         parts = tuple(_split(item))
         name = alias if alias is not None else parts[-1]
-        entries.append(Entry(item, parts, _spelling(name), normalize(name)))
+        entries.append(Entry(item, parts, _spelling(name), normalize(name), alias))
     return tuple(entries)
 
 
@@ -448,7 +464,6 @@ class _Lowerer:
             raise LoweringError("E_EMPTY_AGGREGATION_QUERY", "the query has neither dimensions nor metrics")
         dimensions, metrics, columns = self._resolve()
         filter_dataset = self._check_filter(columns)
-        self._check_names()
         model_metrics = [(e, r) for e, r in metrics if r.kind == "model_metric"]
         trees = {id(e): _parse_expression(expression_text(r.metric.expression)) for e, r in model_metrics}
         self._check_model_metrics(model_metrics, trees)
@@ -517,22 +532,27 @@ class _Lowerer:
             raise LoweringError("E_CROSS_DATASET_FILTER", f"filter reads datasets {names}: {text}")
         return next(iter(datasets.values()), None)
 
-    # Row 10.
-
-    def _check_names(self) -> None:
-        seen: dict[str, Entry] = {}
-        for e in (*self.query.dimensions, *self.query.metrics):
-            if e.key in seen:
-                raise LoweringError("E_NAME_COLLISION", f"{seen[e.key].text} and {e.text} have output name {e.name}")
-            seen[e.key] = e
-
-    # Rows 11 to 13.
+    # Rows 10 to 12.
 
     def _check_model_metrics(self, metrics, trees) -> None:
         for e, r in metrics:
+            # expression_language.md, Metric Definition: a metrics entry
+            # already marks its expression as a measure, so an
+            # OSSIE_SQL_2026 expression MUST NOT call METRIC. An expression
+            # of a vendor dialect is opaque and may call a function of that
+            # name, which the lowering carries into the SQL it writes.
+            if expression_dialect(r.metric.expression) is None:
+                for node in trees[id(e)].walk():
+                    if is_metric_call(node):
+                        raise ValueError(
+                            f"metric {r} calls METRIC, which is reserved for metric definition: a "
+                            "metrics entry already marks its expression as a measure, so write the "
+                            "operand alone, as in SUM(amount) rather than METRIC(SUM(amount))"
+                        )
+        for e, r in metrics:
             for c in trees[id(e)].find_all(exp.Column):
                 # A column in a window's PARTITION BY or ORDER BY is the
-                # window's (row 12), as in the example of Section 5.2.
+                # window's (row 11), as in the example of Section 5.2.
                 if not _within_aggregate(c) and not c.find_ancestor(exp.Window):
                     raise LoweringError(
                         "E_UNAGGREGATED_FINER_GRAIN_REFERENCE",
@@ -549,7 +569,7 @@ class _Lowerer:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
-        """Return the home dataset of an aggregate of a model-scoped metric (row 13)."""
+        """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
         call = node.this if isinstance(node, exp.Filter) else node
         where = node.expression if isinstance(node, exp.Filter) else None
         args = self._datasets(metric, list(call.find_all(exp.Column)))
@@ -660,10 +680,10 @@ class _Lowerer:
         value = tree.copy().transform(replace).transform(fold)
         return None if isinstance(value, exp.Null) else value
 
-    # Rows 14 to 18.
+    # Rows 13 to 17.
 
     def _check_paths(self, dimensions, metrics: list[Metric], filter_dataset):
-        """Check rows 14 to 18, and return the home dataset of each branch, and its join tree."""
+        """Check rows 13 to 17, and return the home dataset of each branch, and its join tree."""
         m = self.model
 
         def reaches(metric: Metric, target: OssieDataset) -> bool:
@@ -884,11 +904,20 @@ class _Lowerer:
     def _model_with_components(self, metrics: list[Metric]) -> OssieSemanticModel:
         added: dict[str, list[OssieMetric]] = {}
         for x in metrics:
+            # A measure taken from a metric of a vendor dialect keeps that
+            # dialect: the expression is opaque to the specification, so it
+            # may call a function the dialect has, and storing it as sql
+            # would claim it is portable OSSIE_SQL_2026.
+            dialect = expression_dialect(x.ref.metric.expression) if x.ref.metric is not None else None
             for c in x.components:
                 if c.definition is not None:
-                    added.setdefault(normalize_name(c.home.name), []).append(
-                        OssieMetric(name=c.measure, expression=OssieExpression(sql=c.definition.sql(dialect=Sql)))
+                    text = c.definition.sql(dialect=Sql)
+                    expression = (
+                        OssieExpression(sql=text)
+                        if dialect is None
+                        else OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=text)])
                     )
+                    added.setdefault(normalize_name(c.home.name), []).append(OssieMetric(name=c.measure, expression=expression))
         if not added:
             return self.model.document
         datasets = []
@@ -899,7 +928,7 @@ class _Lowerer:
 
 
 def lower(model: OssieSemanticModel, query: str) -> Lowering:
-    """Lower a Layer 3 query over ``model``, in the JSON binding of Section 3.7.
+    """Lower a Layer 3 query over ``model``, in the JSON query representation of Section 3.7.
 
     Raises :class:`LoweringError` for an error of Section 8, and
     ValueError if the model is invalid or the query needs a feature

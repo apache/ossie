@@ -25,7 +25,8 @@ mapping documents.
 
 The validator reads `.json` files as JSON, including documents referenced by
 mappings. For example, `1e-7` is a number and `"1e-7"` is a string. Other
-files use the YAML loader. Both loaders reject duplicate keys.
+files use the YAML loader. Both loaders reject duplicate keys and skip a
+leading UTF-8 byte order mark.
 
 ## Usage
 

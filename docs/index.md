@@ -59,7 +59,12 @@ The Ossie core specification (current version: **0.3.0.dev0**, latest released: 
 | **Non-portable Extensions** | Vendor-specific metadata in `nonportable_extensions`. Core semantics do not depend on it. Behavior defined only there is not portable Ossie behavior. |
 | **AI Context** | Optional annotations at every level (model, dataset, field, relationship, metric) to help AI tools understand business meaning — including instructions, synonyms, and example queries. |
 
-An expression carries a primary, portable form in `OSSIE_SQL_2026` and may also carry vendor-specific variants. The `dialect` label is a free-form string, so expressions can be tailored to any platform while maintaining a common model structure.
+An [expression object](../core-spec/spec.md#expression-object) may contain
+portable `sql` in `OSSIE_SQL_2026`, a non-empty list of `nonportable_dialects`
+entries, or both. The `dialect` label is a free-form string, and Ossie does not
+define how to evaluate those entries. A dialect-only expression can therefore
+be valid without being portable. Supply `sql` when the expression must have the
+same defined meaning across Ossie implementations.
 
 For the full specification, see [core-spec/spec.md](../core-spec/spec.md). For validation tooling, see [validation/validate.py](../validation/validate.py). For a complete example, see the [TPC-DS semantic model](../examples/tpcds_semantic_model.yaml).
 
@@ -197,7 +202,7 @@ A typical Ossie-based workflow looks like this:
 
 ### Multi-Dialect Expression System
 
-A key architectural feature of Ossie is its multi-dialect expression system. An expression carries a primary, portable form in `OSSIE_SQL_2026`, and fields and metrics can also carry vendor-specific variants in multiple dialects simultaneously:
+A key architectural feature of Ossie is its multi-dialect expression system. An expression may provide portable `sql`, one or more platform-specific `nonportable_dialects` entries, or both. This example provides both:
 
 ```yaml
 expression:
@@ -209,7 +214,7 @@ expression:
       expression: lower(email)
 ```
 
-This allows a single semantic model to be consumed natively by different platforms without expression translation. Each converter selects the dialect that matches its target platform, falling back to the portable `OSSIE_SQL_2026` form when a platform-specific dialect is not available. The `dialect` label is a free-form string, and every dialect is opaque to Ossie: `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect.
+This allows a single semantic model to be consumed natively by different platforms without expression translation. Each converter selects the dialect that matches its target platform, falling back to the top-level `sql` if it is present. If neither a matching dialect nor `sql` is available, there is no portable fallback. The `dialect` label is a free-form string, and every dialect is opaque to Ossie: `OSSIE_SQL_2026` is written in the top-level `sql`, not as a dialect.
 
 ---
 
@@ -238,7 +243,7 @@ You can build a converter in your own repository, or contribute one to the [apac
 No. Import converters translate existing vendor-specific models into the Ossie format automatically. Your existing models remain intact — Ossie provides an additional interchange layer on top of them.
 
 **How do I validate an Ossie model?**
-Use the [validation script](../validation/validate.py) included in the repository. It checks your model against the [JSON Schema](../core-spec/ossie-schema.json), validates SQL expressions across dialects, and ensures referential integrity between datasets and relationships. Schema errors are reported first; semantic checks run after those errors are fixed so malformed document shapes cannot interrupt validation. With `--report` the script also prints a portability report for the model: how many fields and metrics have an `OSSIE_SQL_2026` form, which are written in `ANSI_SQL` or in other dialects only, and how much of the document sits in `nonportable_extensions`.
+Use the [validation script](../validation/validate.py) included in the repository. It checks your model against the [JSON Schema](../core-spec/ossie-schema.json), validates SQL expressions across dialects, and ensures referential integrity between datasets and relationships. Schema errors are reported first; semantic checks run after those errors are fixed so malformed document shapes cannot interrupt validation. With `--report` the script also prints a portability report for the model: how many fields and metrics have a top-level `sql`, which are written in `nonportable_dialects` entries only, and how much of the document sits in `nonportable_extensions`.
 
 ### Technical
 

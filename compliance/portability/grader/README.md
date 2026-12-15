@@ -63,14 +63,13 @@ PLACEHOLDER, ADDED, RELABELED, DROPPED_DIAGNOSED, DROPPED_SILENT, REJECTED.
   the dataset-scoped metrics, so `AGG(orders.total_amount)` for
   `AGG(sales.total_amount)` needs review too.
 - **Textual by default, semantic where it can be.** PORTABLE means the converter
-  returned the same expression it was given (modulo cosmetic whitespace). When
-  the input has a top-level `sql`, that text must survive (as `sql` or an
-  identical ANSI_SQL sibling); a differing ANSI_SQL sibling alone is not
-  PORTABLE. A returned `sql` whose text differs from the authored one is
-  REWRITTEN even when the input had only an ANSI_SQL entry and that entry came
-  back unchanged. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is not the
-  `sql` form: like any other entry it is opaque, so returning `sql` as such an
-  entry is RELABELED. True semantic equivalence of SQL is undecidable in general, so
+  returned the authored top-level `sql` as `sql`, with the same expression
+  (modulo cosmetic whitespace). The `sql` form is the only portable one: every
+  entry in `nonportable_dialects`, `ANSI_SQL` and `OSSIE_SQL_2026` included, is
+  opaque like any other dialect (#870), so the same text returned only as such an
+  entry is RELABELED, and an entry that comes back unchanged survives in a vendor
+  dialect only (SURVIVED_VENDOR_ONLY). A returned `sql` whose text differs from the
+  authored one is REWRITTEN. True semantic equivalence of SQL is undecidable in general, so
   the grader auto-clears only the changes a normalized tree proves equal and
   leaves the rest for a human.
 - **NULL placement in a window `ORDER BY` follows the authored tag.** sqlglot's
@@ -79,7 +78,9 @@ PLACEHOLDER, ADDED, RELABELED, DROPPED_DIAGNOSED, DROPPED_SILENT, REJECTED.
   with NULL as the largest value, so making the default explicit (`DESC NULLS
   FIRST`) is cosmetic and flipping it (`DESC NULLS LAST`) needs review. An
   `ANSI_SQL` expression leaves the default to the engine, so an omitted and an
-  explicit placement are only cosmetic when they agree under both orderings.
+  explicit placement are only cosmetic when they agree under both orderings (the
+  tree comparison keeps this rule, although an `ANSI_SQL` entry is no longer graded
+  as portable).
 - **REJECTED means no document came back.** A valid document with no elements is a
   return, so each element is DROPPED (diagnosed or silent).
 - **Identity beyond name.** A dropped input element and an added output element
