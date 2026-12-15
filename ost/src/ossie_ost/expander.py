@@ -204,17 +204,23 @@ class Catalog:
 
     models: dict[str, OssieSemanticModel] = field(default_factory=dict)
     views: dict[str, str] = field(default_factory=dict)
+    current_catalog: str | None = None
     table_columns: Callable[[str], list[str] | None] | None = None
 
     def __bool__(self) -> bool:
         """Return whether the catalog has a model or a view."""
         return bool(self.models or self.views)
 
-    def add_model(self, name: str, yaml: str) -> None:
-        model = OssieSemanticModel.from_ossie_yaml(yaml)
+    def _add_model(self, name: str, model: OssieSemanticModel) -> None:
         if model.name != name:
             raise ValueError(f"model is named {model.name!r}, not {name!r}")
         self.models[name.lower()] = model
+
+    def add_model(self, name: str, yaml: str) -> None:
+        self._add_model(name, OssieSemanticModel.from_ossie_yaml(yaml))
+
+    def add_json_model(self, name: str, text: str) -> None:
+        self._add_model(name, OssieSemanticModel.from_ossie_json(text))
 
     def add_view(self, name: str, sql: str) -> None:
         self.views[name.lower()] = sql
@@ -231,7 +237,7 @@ class Catalog:
 
     def dataset(self, table: exp.Table) -> OssieDataset | None:
         """Return the dataset that a table reference is to, or None."""
-        if not table.db or table.catalog:
+        if not table.db or (table.catalog and table.catalog.lower() != (self.current_catalog or "").lower()):
             return None
         model = self.models.get(table.db.lower())
         if model is None:
@@ -279,14 +285,30 @@ class _QueryOutput:
     measures: Measures = field(default_factory=dict)
 
 
-def expand(sql: str, catalog: Catalog) -> str:
+def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     """Return a query, without measures, equivalent to ``sql``.
 
     Raises ValueError if ``sql`` is invalid, or uses a feature that the
     expander does not support yet.
+
+    ``generated`` marks SQL that the lowering wrote rather than a person:
+    a model-scoped metric of a vendor dialect reaches it as written, so
+    METRIC is not reserved in it. A view it reads is still a query that a
+    person wrote, and is checked as ``_replace_views`` inlines it.
     """
     tree = _parse(sql)
     _replace_views(tree, catalog, [])
+    # The query, and each view it reads, are Layer 2 queries, which reserve
+    # METRIC. This runs before a dataset's source is read, and before a
+    # metric expression is substituted: a source query and a vendor
+    # dialect's expression are read by the consumer
+    # (core-spec/spec.md, Source), which does not reserve the name, so
+    # either may call a function of it, and the expansion passes the call
+    # through to the database.
+    if not generated:
+        for node in tree.walk():
+            if is_metric_construct(node):
+                raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
     # Expand each SELECT after the SELECTs within it, so that the
     # measures of its subqueries and CTEs are known.
     # Keep the logical names separate from backing columns that measure
@@ -339,7 +361,9 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
     """Replace each view that ``tree`` reads with its query, recursively.
 
     ``path`` lists the views being expanded, outermost first. Raises
-    ValueError if a view reads itself, directly or through other views.
+    ValueError if a view reads itself, directly or through other views,
+    or if a view's query calls METRIC: a view holds a query that a person
+    wrote, whatever the query that reads the view was written by.
     """
     for table in list(tree.find_all(exp.Table)):
         view = catalog.view(table)
@@ -349,6 +373,9 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
         if name in path:
             raise ValueError(f"view {name} reads itself")
         query = _parse(view)
+        for node in query.walk():
+            if is_metric_construct(node):
+                raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
         _replace_views(query, catalog, path + [name])
         alias = table.args.get("alias") or exp.TableAlias(this=table.this.copy())
         table.replace(exp.Subquery(this=query, alias=alias))
@@ -825,7 +852,11 @@ def _expand_join(
         names.append(name)
         taken.add(name.lower())
 
-    joined_name = find_new_name(ctes, "joined")
+    # Generated CTEs are visible to scalar subqueries too. Reserve
+    # unqualified physical-table references in addition to user CTE names.
+    relation_names = set(ctes)
+    relation_names.update(table.name.lower() for table in select.find_all(exp.Table) if not table.db)
+    joined_name = find_new_name(relation_names, "joined")
 
     # Project, in "joined", the key and the columns of each relation
     # whose measures the query evaluates.
@@ -891,6 +922,15 @@ def _expand_join(
             child = child.parent
         return False
 
+    def comparison_key(expression: exp.Expression) -> exp.Expression:
+        # Remove parentheses only on a copy. The tree keeps operator precedence,
+        # but the SQL generator still needs the original parentheses.
+        if expression.find(exp.Paren) is None:
+            return expression
+        return exp.replace_tree(expression.copy(), lambda part: part.unnest())
+
+    comparison_keys = {id(key): comparison_key(key) for key in keys}
+
     def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
@@ -905,6 +945,9 @@ def _expand_join(
                     continue
                 return exp.column(name, "g")
             if node == key and not any(may_bind_locally(column) for column in node.find_all(exp.Column)):
+                return exp.column(name, "g")
+            normalized = comparison_keys[id(key)]
+            if type(node) is type(normalized) and node.find_ancestor(exp.Select) is select and comparison_key(node) == normalized:
                 return exp.column(name, "g")
         return node
 
@@ -934,7 +977,7 @@ def _expand_join(
     with_ = select.args.get("with_") or exp.With()
     with_.append("expressions", exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier(joined_name))))
     if keys:
-        spine_name = find_new_name(ctes, "spine")
+        spine_name = find_new_name(relation_names, "spine")
         spine = exp.select(*[exp.column(n) for n in names]).distinct().from_(joined_name)
         with_.append("expressions", exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier(spine_name))))
         select.set("from_", exp.From(this=exp.alias_(exp.to_table(spine_name), "g", table=True)))
@@ -969,7 +1012,7 @@ def _measures(
         for field in dataset.fields or []:
             if expression_text(field.expression).lower() != field.name.lower():
                 raise ValueError(f"view expander does not support field expressions yet: {field.name}")
-        return {m.name.lower(): _metric(m.expression) for m in dataset.metrics or []}
+        return {m.name.lower(): _metric(m.expression, m.name) for m in dataset.metrics or []}
     if not relation.db and (cte := ctes.get(relation.name.lower())) is not None:
         return output.measures if (output := outputs.get(id(cte))) is not None else {}
     return {}
@@ -1214,19 +1257,73 @@ def _is_operator(node: exp.Expression | None) -> bool:
     return isinstance(node, (exp.Binary, exp.Unary)) and not isinstance(node, exp.Paren)
 
 
-def _metric(expression: OssieExpression) -> exp.Expression | ValueError:
+def _metric(expression: OssieExpression, name: str) -> exp.Expression | ValueError:
     """Parse the expression of a metric.
 
     Removes the qualifier of each column, so that the expression is
-    valid whatever the relation's alias.
+    valid whatever the relation's alias. Returns, rather than raises,
+    the error of an expression that cannot be used, so that a query
+    that does not evaluate this metric is unaffected.
     """
     try:
         tree = _parse(expression_text(expression))
+        portable = expression_dialect(expression) is None
     except ValueError as e:
         return e
+    # expression_language.md, Metric Definition: an OSSIE_SQL_2026
+    # expression MUST NOT call METRIC, since a metrics entry already marks
+    # its expression as a measure. The name is reserved there only, so an
+    # expression read from a vendor dialect may call a function of that
+    # name, which the expansion passes through to the database.
+    if portable:
+        for node in tree.walk():
+            if is_metric_call(node):
+                return ValueError(
+                    f"metric {name} calls METRIC, which is reserved for metric definition: a metrics entry "
+                    "already marks its expression as a measure, so write the operand alone, as in "
+                    "SUM(amount) rather than METRIC(SUM(amount))"
+                )
     for column in tree.find_all(exp.Column):
         column.set("table", None)
     return tree
+
+
+def is_metric_call(node: exp.Expression) -> bool:
+    """Return whether ``node`` is a call to METRIC, qualified or not.
+
+    METRIC defines a measure (relational_semantics.md 5.1), which the
+    expander does not support yet. sqlglot reads an unknown function as
+    Anonymous, whatever its arity, and keeps the name as written, which
+    the reservation covers in every capitalization. Only the name of a
+    call is reserved, so a field, metric or column may still be named
+    metric (expression_language.md, Metric Definition).
+
+    An OSSIE_SQL_2026 expression must not call the name however it is
+    written, which is what the document validator reports too
+    (validation/validate.py reads the name of every call). Use
+    ``is_metric_construct`` for a Layer 2 query, which may call a
+    function of the database with that name.
+    """
+    return isinstance(node, exp.Anonymous) and node.name.upper() == "METRIC"
+
+
+def is_metric_construct(node: exp.Expression) -> bool:
+    """Return whether ``node`` is the unqualified call that defines a measure.
+
+    The construct is unqualified, so a qualified call, such as
+    ``main.metric(x)`` or the table function ``main.metric(5)``, is a
+    function of the database that happens to have the name. sqlglot keeps
+    the qualifier of a call on a Dot, and that of a table function on the
+    Table around it.
+    """
+    if not is_metric_call(node):
+        return False
+    parent = node.parent
+    if isinstance(parent, exp.Dot):
+        return parent.expression is not node
+    if isinstance(parent, exp.Table):
+        return not (parent.args.get("db") or parent.args.get("catalog"))
+    return True
 
 
 def _measure_ref(node: exp.Expression) -> exp.Expression | None:
@@ -1238,16 +1335,34 @@ def _measure_ref(node: exp.Expression) -> exp.Expression | None:
     return None
 
 
+def expression_dialect(expression: OssieExpression) -> str | None:
+    """Return the dialect ``expression_text`` reads, or None for ``sql``.
+
+    None means OSSIE_SQL_2026, which reserves METRIC; a dialect means the
+    text is opaque to the specification and reserves nothing. Raises the
+    error of an expression that the expander cannot read at all, so that
+    no caller reads such an expression as OSSIE_SQL_2026.
+    """
+    if expression.sql is not None:
+        return None
+    by_dialect = {d.dialect: d.expression for d in expression.nonportable_dialects or []}
+    for dialect in DIALECTS:
+        if dialect in by_dialect:
+            return dialect
+    raise ValueError("no sql and no expression in dialect " + " or ".join(d.value for d in DIALECTS))
+
+
 def expression_text(expression: OssieExpression) -> str:
     """Return the text of an expression in a dialect that the expander can read.
 
     That is its ``sql``, which is in OSSIE_SQL_2026, or else its
-    expression in one of ``DIALECTS``.
+    expression in one of ``DIALECTS``, as ``expression_dialect`` names.
     """
     if expression.sql is not None:
         return expression.sql
+    dialect = expression_dialect(expression)
+    # The last entry of a dialect wins, as it did before this was shared
+    # with expression_dialect: a document with two entries of one dialect
+    # keeps the expression it had.
     by_dialect = {d.dialect: d.expression for d in expression.nonportable_dialects or []}
-    for dialect in DIALECTS:
-        if dialect in by_dialect:
-            return by_dialect[dialect]
-    raise ValueError("no sql and no expression in dialect " + " or ".join(d.value for d in DIALECTS))
+    return by_dialect[dialect]
