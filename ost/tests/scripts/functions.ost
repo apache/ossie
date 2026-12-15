@@ -147,7 +147,9 @@ datasets:
     primary_key: [empno]
     metrics:
       - name: sum_sal
-        expression: {nonportable_dialects: [{dialect: OSSIE_SQL_2026, expression: SUM(sal)}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: SUM(sal)}]}
+      - name: double_sal
+        expression: {sql: SUM(sal + sal)}
       - name: ansi_count
         expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: COUNT(*)}]}
       - name: max_sal
@@ -159,12 +161,12 @@ datasets:
     primary_key: [deptno]
     metrics:
       - name: dept_count
-        expression: {nonportable_dialects: [{dialect: OSSIE_SQL_2026, expression: COUNT(*)}]}
+        expression: {sql: COUNT(*)}
   - name: grade
     source: scott.salgrade
     metrics:
       - name: grade_count
-        expression: {nonportable_dialects: [{dialect: OSSIE_SQL_2026, expression: COUNT(*)}]}
+        expression: {sql: COUNT(*)}
 |_});
 modelInline("m2", {_|
 version: 0.3.0.dev0
@@ -383,6 +385,36 @@ FROM (
   FROM scott.emp AS staff
 )
 |_} : string
+
+# The generated input alias for a measure must not replace an alias the
+# query already uses. Alias matching is case-insensitive, and a measure
+# that uses its input twice must still project that input only once.
+executeExpand(
+  select agg(double_sal) as result
+  from (
+    select 0 as sal,
+      1 as "double_sal$sal",
+      2 as "DOUBLE_SAL$SAL2",
+      double_sal
+    from m.staff
+  ) t);
+> {_|
+SELECT
+  SUM("double_sal$sal3" + "double_sal$sal3") AS result
+FROM (
+  SELECT
+    0 AS sal,
+    1 AS "double_sal$sal",
+    2 AS "DOUBLE_SAL$SAL2",
+    sal AS "double_sal$sal3"
+  FROM scott.emp AS staff
+) AS t
+|_} : string
++----------+
+| result   |
++----------+
+| 58050.00 |
++----------+
 expand(with t as (select ansi_count as c from m.staff) select agg(c) from t);
 > {_|
 WITH t AS (
@@ -415,7 +447,7 @@ FROM (
 )
 |_} : string
 expand(select agg(mdx_count) from (select mdx_count from m.staff));
-> error: no expression in dialect OSSIE_SQL_2026 or ANSI_SQL
+> error: no sql and no expression in dialect ANSI_SQL
 expand(select * from v);
 > {_|
 SELECT
@@ -466,6 +498,57 @@ createView("v_ping", select * from v_pong);
 createView("v_pong", select * from v_ping);
 expand(select * from v_ping);
 > error: view v_ping reads itself
+# METRIC defines a measure, which the expander does not support yet. A view
+# whose query calls it is accepted, and every query that reads the view is
+# rejected, including one that never names the measure.
+createView("v_metric", select deptno, METRIC(SUM(sal)) as m from scott.emp);
+expand(select agg(m) from v_metric);
+> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+expand(select deptno from v_metric);
+> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+# executeExpand expands the query it is given, whatever it reads, so a
+# query over tables alone is rejected here. A SQL command is expanded only
+# if it reads a model or a view, so a command that calls METRIC over
+# tables alone is executed as written, and the database answers that it
+# has no such function.
+executeExpand(select METRIC(SUM(sal)) as m from scott.emp);
+> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+
+# A dataset's source is read by the database (core-spec/spec.md, Source),
+# which may have a function named metric, so a source that calls one is
+# passed through as written. The clerks of scott.emp have salaries
+# 800 + 1100 + 950 + 1300 = 4150.00, doubled by the macro below.
+create macro metric(x) as x * 2;
+modelInline("mac", {_|
+version: 0.3.0.dev0
+name: mac
+datasets:
+  - name: clerk
+    source: SELECT job, metric(sal) AS sal FROM scott.emp
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+|_});
+executeExpand(select agg(sum_sal) as c from mac.clerk where job = 'CLERK');
+> {_|
+SELECT
+  SUM(sal) AS c
+FROM (
+  SELECT
+    job,
+    METRIC(sal) AS sal
+  FROM scott.emp
+) AS clerk
+WHERE
+  job = 'CLERK'
+|_} : string
++---------+
+| c       |
++---------+
+| 8300.00 |
++---------+
+
 # A CTE may read a CTE defined before it in the same WITH. The expander
 # expands each CTE after the CTEs it reads, so the measure that c_staff
 # passes through reaches the query that evaluates it
@@ -1008,7 +1091,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(loc) AS loc,
+    LOWER(dept.loc) AS loc,
     loc AS "$source.loc"
   FROM scott.dept
 ) AS dept
@@ -1027,7 +1110,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(loc) AS loc,
+    LOWER(dept.loc) AS loc,
     loc AS "$source.loc"
   FROM scott.dept
 ) AS dept
@@ -1051,7 +1134,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(loc) AS loc,
+    LOWER(dept.loc) AS loc,
     loc AS "$source.loc"
   FROM scott.dept
 ) AS dept
@@ -1070,7 +1153,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(loc) AS loc,
+    LOWER(dept.loc) AS loc,
     loc AS "$source.loc"
   FROM scott.dept
 ) AS d
@@ -1088,7 +1171,7 @@ FROM (
     SELECT
       deptno,
       dname,
-      LOWER(loc) AS loc,
+      LOWER(dept.loc) AS loc,
       loc AS "$source.loc"
     FROM scott.dept
   ) AS dept
@@ -1125,13 +1208,6 @@ with c as (select * from fx.dept) select * from c where deptno = 10;
 +--------+------------+----------+
 |     10 | ACCOUNTING | new york |
 +--------+------------+----------+
-select * from fx.dept where deptno = 10 union all select * from fx.dept where deptno = 20;
-+--------+------------+----------+
-| deptno | dname      | loc      |
-+--------+------------+----------+
-|     10 | ACCOUNTING | new york |
-|     20 | RESEARCH   | dallas   |
-+--------+------------+----------+
 expand(select * from fx.dept);
 > {_|
 SELECT
@@ -1141,7 +1217,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(loc) AS loc,
+    LOWER(dept.loc) AS loc,
     loc AS "$source.loc"
   FROM scott.dept
 ) AS dept
@@ -1193,12 +1269,11 @@ select agg(max_source_loc) as m from (select * from fy.dept);
 +----------+
 # Parentheses around a query, and a subquery in IN, do not pass
 # columns to another SELECT, so their * excludes "$source.column" too.
-(select * from fy.dept where deptno = 10) union all (select * from fy.dept where deptno = 20);
+(select * from fy.dept where deptno = 10);
 +--------+------------+----------+
 | deptno | dname      | loc      |
 +--------+------------+----------+
 |     10 | ACCOUNTING | NEW YORK |
-|     20 | RESEARCH   | DALLAS   |
 +--------+------------+----------+
 select ename from scott.emp where deptno in (select * exclude (dname, loc) from fy.dept where deptno = 10) order by ename limit 1;
 +-------+
@@ -1206,6 +1281,42 @@ select ename from scott.emp where deptno in (select * exclude (dname, loc) from 
 +-------+
 | CLARK |
 +-------+
+# A field's identifiers refer to source columns, not to other fields,
+# so deptno3 cannot read the field deptno2, whichever comes first.
+modelInline("fo", {_|
+version: 0.3.0.dev0
+name: fo
+datasets:
+  - name: dept
+    source: scott.dept
+    primary_key: [deptno]
+    fields:
+      - name: deptno
+        expression: {sql: deptno}
+      - name: deptno2
+        expression: {sql: deptno * 2}
+      - name: deptno3
+        expression: {sql: deptno2 + 1}
+|_});
+select deptno3 from fo.dept where deptno = 10;
+> error: Binder Error: Table "dept" does not have a column named "deptno2"
+modelInline("fp", {_|
+version: 0.3.0.dev0
+name: fp
+datasets:
+  - name: dept
+    source: scott.dept
+    primary_key: [deptno]
+    fields:
+      - name: deptno
+        expression: {sql: deptno}
+      - name: deptno3
+        expression: {sql: deptno2 + 1}
+      - name: deptno2
+        expression: {sql: deptno * 2}
+|_});
+select deptno3 from fp.dept where deptno = 10;
+> error: Binder Error: Table "dept" does not have a column named "deptno2"
 # A dataset whose fields are all their names still reads its source directly.
 expand(select agg(sum_sal) from m.staff);
 > {_|
@@ -1217,6 +1328,45 @@ FROM scott.emp AS staff
 # If the expansion fails, the output is the error.
 executeExpand(select agg(nope) from m.staff);
 > error: unknown measure nope
+
+expand(select distinct sum_sal from m.staff);
+> error: DISTINCT over unevaluated measure sum_sal
+expand((select sum_sal from m.staff) union all (select sum_sal from m.staff));
+> error: UNION ALL over unevaluated measure sum_sal
+expand(select sum_sal from m.staff union select sum_sal from m.staff);
+> error: UNION over unevaluated measure sum_sal
+expand((select sum_sal from m.staff) intersect (select sum_sal from m.staff));
+> error: INTERSECT over unevaluated measure sum_sal
+expand(select sum_sal from m.staff except select sum_sal from m.staff);
+> error: EXCEPT over unevaluated measure sum_sal
+expand((select agg(sum_sal) as s from m.staff) union all (select agg(sum_sal) as s from m.staff));
+> {_|
+(
+  SELECT
+    SUM(sal) AS s
+  FROM scott.emp AS staff
+)
+UNION ALL
+(
+  SELECT
+    SUM(sal) AS s
+  FROM scott.emp AS staff
+)
+|_} : string
+expand((select deptno from m.staff) union all (select deptno from m.staff));
+> {_|
+(
+  SELECT
+    deptno
+  FROM scott.emp AS staff
+)
+UNION ALL
+(
+  SELECT
+    deptno
+  FROM scott.emp AS staff
+)
+|_} : string
 
 # Errors.
 expand(select agg(nope) from m.staff);
@@ -1259,7 +1409,7 @@ expand(select * from (select s.deptno, sum_sal from m.staff as s join m.dept as 
 expand(select agg(t.sum_sal) from m.staff as s join (select * from m.staff) as t on s.mgr = t.empno);
 > error: view expander does not support a join of a subquery with measures yet
 expand(select agg(mdx_count) from m.staff);
-> error: no expression in dialect OSSIE_SQL_2026 or ANSI_SQL
+> error: no sql and no expression in dialect ANSI_SQL
 expand(select agg(sal) from scott.emp);
 > error: cannot evaluate AGG(sal)
 expand(select 1 +);

@@ -43,6 +43,7 @@ from ossie import (
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
+    OssieTableSource,
     OssieTimeGranularity,
     OssieVendor,
 )
@@ -60,7 +61,9 @@ def test_dialect_is_free_form_in_core_schema() -> None:
     dialect = schema["$defs"]["Dialect"]
     assert "enum" not in dialect
     assert dialect["type"] == "string"
-    assert "OSSIE_SQL_2026" in dialect["examples"]
+    assert "ANSI_SQL" in dialect["examples"]
+    # The portable form is the top-level `sql`, not a dialect token.
+    assert "OSSIE_SQL_2026" not in dialect["examples"]
 
 
 def _registered_tokens(registry: str) -> set[str]:
@@ -85,9 +88,9 @@ def _registry_mismatch(kind: str, code: str, in_code: set[str], in_registry: set
 
 
 def test_registry_mismatch_names_each_side() -> None:
-    assert _registry_mismatch("dialects", "code", {"A", "B"}, {"B", "C"}) == (
-        "code and extensions/dialects.md do not list the same dialects: "
-        "in extensions/dialects.md but not in code: C; in code but not in extensions/dialects.md: A"
+    assert _registry_mismatch("nonportable_dialects", "code", {"A", "B"}, {"B", "C"}) == (
+        "code and extensions/nonportable_dialects.md do not list the same nonportable_dialects: "
+        "in extensions/nonportable_dialects.md but not in code: C; in code but not in extensions/nonportable_dialects.md: A"
     )
     assert _registry_mismatch("vendors", "code", {"a"}, {"a", "b"}) == (
         "code and extensions/vendors.md do not list the same vendors: in extensions/vendors.md but not in code: b"
@@ -96,10 +99,10 @@ def test_registry_mismatch_names_each_side() -> None:
 
 def test_dialect_enum_matches_the_registry() -> None:
     # The field accepts any string; the enum is the well-known values, so it
-    # carries exactly what extensions/dialects.md registers.
+    # carries exactly what extensions/nonportable_dialects.md registers.
     listed = {member.value for member in OssieDialect}
-    registered = _registered_tokens("dialects")
-    assert listed == registered, _registry_mismatch("dialects", "OssieDialect", listed, registered)
+    registered = _registered_tokens("nonportable_dialects")
+    assert listed == registered, _registry_mismatch("nonportable_dialects", "OssieDialect", listed, registered)
 
 
 def test_vendor_enum_matches_the_registry() -> None:
@@ -486,6 +489,7 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
         "Field": OssieField,
         "FieldExtendedMetadata": OssieFieldExtendedMetadata,
         "Dataset": OssieDataset,
+        "TableSource": OssieTableSource,
         "Relationship": OssieRelationship,
         "Metric": OssieMetric,
         "MetricExtendedMetadata": OssieMetricExtendedMetadata,
@@ -574,6 +578,7 @@ def test_is_time_may_be_omitted() -> None:
 _CONSTRAINED_NODES = {
     "SemanticModel": OssieSemanticModel,
     "Dataset": OssieDataset,
+    "TableSource": OssieTableSource,
     "Field": OssieField,
     "Metric": OssieMetric,
     "Relationship": OssieRelationship,
@@ -810,6 +815,54 @@ def test_relationship_columns_equal_length() -> None:
 def test_semantic_model_datasets_min_length() -> None:
     with pytest.raises(ValidationError):
         OssieSemanticModel(name="model", datasets=[])
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("db.s.orders", str),
+        ("SELECT * FROM orders", str),
+        ({"kind": "table", "identifier": ["db", "s", "orders"]}, OssieTableSource),
+    ],
+)
+def test_dataset_source_forms_parse_by_kind(source: object, expected: type) -> None:
+    dataset = OssieDataset.model_validate({"name": "orders", "source": source})
+
+    assert isinstance(dataset.source, expected)
+
+
+@pytest.mark.parametrize("kind", ["view", "query", "file"])
+def test_dataset_source_rejects_unknown_kind(kind: str) -> None:
+    with pytest.raises(ValidationError, match="'table'"):
+        OssieDataset.model_validate({"name": "o", "source": {"kind": kind, "identifier": ["x"]}})
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [["orders"], ["prod", "sales", "eu.orders"], ["Sales", "my table", '"quoted"'], ["a", "a"]],
+)
+def test_table_identifier_parts_round_trip_unchanged(identifier: list[str]) -> None:
+    source = {"kind": "table", "identifier": identifier}
+
+    dataset = OssieDataset.model_validate({"name": "orders", "source": source})
+
+    assert dataset.source.identifier == identifier
+    assert dataset.model_dump(exclude_none=True)["source"] == source
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    ["db.s.orders", [], ["db", ""], ["db", 2024], ["db", None], [{"name": "orders", "level": "table"}]],
+)
+def test_table_identifier_must_be_a_list_of_non_empty_strings(identifier: object) -> None:
+    with pytest.raises(ValidationError):
+        OssieDataset.model_validate({"name": "o", "source": {"kind": "table", "identifier": identifier}})
+
+
+@pytest.mark.parametrize("extra", [{"connection": "prod"}, {"qualification": "relative"}])
+def test_table_source_rejects_extra_keys(extra: dict) -> None:
+    with pytest.raises(ValidationError):
+        OssieTableSource.model_validate({"kind": "table", "identifier": ["db", "orders"], **extra})
 
 
 # ---------------------------------------------------------------------------

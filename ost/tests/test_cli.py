@@ -137,6 +137,18 @@ def test_verbose_stdin(cwd, capsys, monkeypatch):
     assert captured.err == "-: passed\nost: 1 script, 1 passed, 0 failed\n"
 
 
+@pytest.mark.parametrize("files", [("-", "a.ost"), ("a.ost", "-")])
+def test_verbose_stdin_with_file(cwd, capsys, monkeypatch, files):
+    (cwd / "a.ost").write_text(PASS)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(PASS.encode()), encoding="utf-8"))
+
+    assert run_main(["-v", *files]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == PASS
+    assert captured.err == "\n".join(f"{name}: passed" for name in files) + "\nost: 2 scripts, 2 passed, 0 failed\n"
+
+
 def test_directory_skips_output_dir(cwd):
     (cwd / "d/e").mkdir(parents=True)
     (cwd / "d/a.ost").write_text(PASS)
