@@ -1,0 +1,76 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query: DISTINCT on a join that repeats rows
+#
+# This case tests COUNT(DISTINCT expr) and SUM(DISTINCT expr) from
+# core-spec/expression_language.md, Aggregation Functions. It uses the same
+# join as B5a, which counts each owner once when evaluating a measure.
+#
+# Run from the root of the repository with
+#   uv run --project ost ost -d compliance compliance/query/distinct_join.ost
+# ============================================================================
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Distinct owners and distinct salaries
+# Question: For each species, how many pets have owners, how many owners and
+#   salary values do they represent, and how do the two salary sums differ?
+# JONES has two cats. FORD and SCOTT each have one and both earn 3000.
+# For CAT the four rows give three owners and two salaries. SUM counts
+# 2975 and 3000 twice each, while SUM(DISTINCT ...) counts each value once.
+# Summing once per owner would give 8975, as in B5a.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT p.species,
+         COUNT(*) AS matches,
+         COUNT(DISTINCT e.empno) AS owners,
+         COUNT(DISTINCT e.sal) AS salaries,
+         SUM(e.sal) AS all_pay,
+         SUM(DISTINCT e.sal) AS distinct_pay
+  FROM scott_model.emp AS e
+  JOIN scott_model.pet AS p ON p.empno = e.empno
+  GROUP BY p.species
+  ORDER BY p.species);
+> {_|
+SELECT
+  p.species,
+  COUNT(*) AS matches,
+  COUNT(DISTINCT e.empno) AS owners,
+  COUNT(DISTINCT e.sal) AS salaries,
+  SUM(e.sal) AS all_pay,
+  SUM(DISTINCT e.sal) AS distinct_pay
+FROM scott.emp AS e
+JOIN scott.pet AS p
+  ON p.empno = e.empno
+GROUP BY
+  p.species
+ORDER BY
+  p.species
+|_} : string
++---------+---------+--------+----------+----------+--------------+
+| species | matches | owners | salaries | all_pay  | distinct_pay |
++---------+---------+--------+----------+----------+--------------+
+| CAT     |       4 |      3 |        2 | 11950.00 |      5975.00 |
+| DOG     |       2 |      2 |        2 |  4575.00 |      4575.00 |
+| HAMSTER |       1 |      1 |        1 |  1100.00 |      1100.00 |
++---------+---------+--------+----------+----------+--------------+
+
+# End distinct_join.ost

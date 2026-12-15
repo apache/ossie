@@ -113,6 +113,7 @@ comment that describes their group.
 Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
 query, rather than a rule of the Relational Query Interface:
+[`distinct_join.ost`](distinct_join.ost),
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost), and
 [`numeric_semantics.ost`](numeric_semantics.ost). Their cases have no IDs.
