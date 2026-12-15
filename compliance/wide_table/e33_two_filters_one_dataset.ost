@@ -40,8 +40,7 @@ modelFile("retail_model", "retail/retail_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 # e33. Two filters are deferred even when both read the same dataset.
 # Question: Can the two bounds of a34 be given as separate entries?
-# Section 3.4 limits the number of entries, even if combining them with AND
-# would yield a valid single filter.
+# Section 3.4 says "A query with two or more filters MUST be rejected".
 # Spec: 3.4, 8
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
