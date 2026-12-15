@@ -38,8 +38,8 @@
     "Dialect": {
       "type": "string",
       "minLength": 1,
-      "examples": ["OSSIE_SQL_2026", "ANSI_SQL", "DB_DIALECT", "BI_EXPRESSION", "SEMANTIC_MODEL_EXPRESSION", "PROGRAMMING_LANGUAGE"],
-      "description": "Expression language a metric or field expression is declared in. Any non-empty string is accepted. OSSIE_SQL_2026 is the only dialect this specification defines; others are opaque to Ossie. See extensions/dialects.md."
+      "examples": ["ANSI_SQL", "DB_DIALECT", "BI_EXPRESSION", "SEMANTIC_MODEL_EXPRESSION", "PROGRAMMING_LANGUAGE"],
+      "description": "Expression language of a nonportable_dialects entry. Any non-empty string is accepted, and every value is opaque to Ossie. The portable OSSIE_SQL_2026 form is written in the top-level sql, not as a dialect. See extensions/nonportable_dialects.md."
     },
     "Vendor": {
       "type": "string",
@@ -117,7 +117,7 @@
         "sql": {
           "type": "string",
           "minLength": 1,
-          "description": "Primary, portable expression written in OSSIE_SQL_2026. When both this field and an OSSIE_SQL_2026 entry in `nonportable_dialects` are present, this field is authoritative."
+          "description": "Primary, portable expression written in OSSIE_SQL_2026. It is the only portable form: entries in `nonportable_dialects` are opaque."
         },
         "nonportable_dialects": {
           "type": "array",
@@ -266,6 +266,55 @@
       "required": ["name", "expression"],
       "additionalProperties": false
     },
+    "Source": {
+      "description": "A reference to a table or view, or a query. A string has a consumer-specific meaning. An object is identified by `kind`.",
+      "type": ["string", "object"],
+      "if": {
+        "type": "string"
+      },
+      "then": {
+        "minLength": 1
+      },
+      "else": {
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "enum": ["table"],
+            "description": "What the source is. Later versions may add kinds."
+          }
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "table"
+            }
+          }
+        },
+        "then": {
+          "$ref": "#/$defs/TableSource"
+        }
+      }
+    },
+    "TableSource": {
+      "type": "object",
+      "description": "A table or view",
+      "properties": {
+        "kind": {
+          "const": "table"
+        },
+        "identifier": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "description": "Name parts, outermost first; the last part names the table or view. Each part is one name as stored."
+        }
+      },
+      "required": ["kind", "identifier"],
+      "additionalProperties": false
+    },
     "Dataset": {
       "type": "object",
       "description": "Logical dataset representing a business entity (fact or dimension table)",
@@ -276,9 +325,7 @@
           "description": "Unique identifier for the dataset"
         },
         "source": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Reference to underlying physical table/view (database.schema.table) or query"
+          "$ref": "#/$defs/Source"
         },
         "primary_key": {
           "type": "array",

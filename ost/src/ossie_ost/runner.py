@@ -42,8 +42,9 @@ from pathlib import Path
 
 import duckdb
 
+from ossie_ost import json_binding
 from ossie_ost.expander import Catalog, expand, references
-from ossie_ost.lowering import Lowering, lower
+from ossie_ost.lowering import Lowering, Model, lower, parse_query
 from ossie_ost.parser import (
     Command,
     Kind,
@@ -217,7 +218,7 @@ def round_double(x: float, digits: int) -> str:
     # Enough precision for the largest double, plus the digits.
     context = decimal.Context(prec=310 + digits, rounding=decimal.ROUND_HALF_UP)
     exponent = decimal.Decimal(1).scaleb(-digits)
-    s = str(decimal.Decimal(x).quantize(exponent, context=context))
+    s = format(decimal.Decimal(x).quantize(exponent, context=context), "f")
     # Rounding a small negative number gives "-0.00"; write "0.00".
     return s[1:] if s.startswith("-") and not s.strip("-0.") else s
 
@@ -572,7 +573,11 @@ def _model_inline(session: Session, name: str, yaml: str) -> None:
 
 
 def _model_file(session: Session, name: str, path: str) -> None:
-    session.catalog.add_model(name, session.read_file(path))
+    text = session.read_file(path)
+    if Path(path).suffix.lower() == ".json":
+        session.catalog.add_json_model(name, text)
+    else:
+        session.catalog.add_model(name, text)
 
 
 def _create_view(session: Session, name: str, sql: str) -> None:
@@ -608,11 +613,20 @@ def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table
     # Expand over the model with the measures that the lowering added.
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
     try:
-        expanded = expand(lowering.sql, catalog)
+        expanded = expand(lowering.sql, catalog, generated=True)
         table = session.query(expanded, False)
     except Exception as e:  # noqa: BLE001 - every failure is output
         table = _to_error(e)
     return lowering.sql + "\n", table
+
+
+def _execute_json(session: Session, model: str, query: str) -> str:
+    lowering = _lower(session, model, query)
+    # A binding's errors come after those of Section 8.
+    cols = json_binding.columns(parse_query(query), Model(session.catalog.models[model.lower()]))
+    catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
+    table = session.query(expand(lowering.sql, catalog, generated=True), False)
+    return json_binding.render(cols, table.families, table.rows)
 
 
 def _skip(session: Session, reason: str) -> None:
@@ -641,7 +655,7 @@ def _ost(session: Session, script: str) -> str:
 
 
 # The fixtures that ``connect`` can load, other than "empty".
-FIXTURES = ("retail", "scott", "stores")
+FIXTURES = ("history", "retail", "scott", "stores")
 
 # The properties that ``set`` can change, and their default values.
 PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1}
@@ -652,6 +666,7 @@ BUILTINS: dict[str, Function] = {
     "expand": Function((Kind.QUERY,), _expand),
     "executeExpand": Function((Kind.QUERY,), _execute_expand),
     "executeLower": Function((Kind.STRING, Kind.QUERY), _execute_lower),
+    "executeJson": Function((Kind.STRING, Kind.QUERY), _execute_json),
     "lower": Function((Kind.STRING, Kind.QUERY), _lower_sql),
     "modelFile": Function((Kind.STRING, Kind.STRING), _model_file),
     "modelInline": Function((Kind.STRING, Kind.STRING), _model_inline),

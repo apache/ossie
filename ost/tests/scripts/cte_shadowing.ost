@@ -15,7 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# An inner CTE with the same name must not replace the outer measure definition.
+# An inner CTE with the same name must not replace the outer measure definition,
+# and inside its own scope the inner CTE must take precedence over the outer one:
+# the outer c has only revenue, the inner c has only profit.
 CREATE TABLE sales (id INTEGER, amount INTEGER, cost INTEGER);
 INSERT INTO sales VALUES (1, 100, 40), (2, 200, 70);
 modelInline("m", {_|
@@ -39,8 +41,9 @@ datasets:
 |_});
 executeExpand(
 WITH c AS (SELECT revenue FROM m.sales)
-SELECT AGG(revenue) AS rev FROM c
-WHERE EXISTS (WITH c AS (SELECT profit FROM m.sales) SELECT 1 FROM c)
+SELECT AGG(revenue) AS rev,
+  (WITH c AS (SELECT profit FROM m.sales) SELECT AGG(profit) FROM c) AS prof
+FROM c
 );
 > {_|
 WITH c AS (
@@ -49,10 +52,8 @@ WITH c AS (
   FROM sales
 )
 SELECT
-  SUM(amount) AS rev
-FROM c
-WHERE
-  EXISTS(
+  SUM(amount) AS rev,
+  (
     WITH c AS (
       SELECT
         amount,
@@ -60,12 +61,13 @@ WHERE
       FROM sales
     )
     SELECT
-      1
+      SUM(amount - cost)
     FROM c
-  )
+  ) AS prof
+FROM c
 |_} : string
-+-----+
-| rev |
-+-----+
-| 300 |
-+-----+
++-----+------+
+| rev | prof |
++-----+------+
+| 300 |  190 |
++-----+------+

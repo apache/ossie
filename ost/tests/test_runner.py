@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import os
 import re
 import time
@@ -32,6 +33,7 @@ from ossie_ost.runner import (
     quote,
     raw_string,
     render_table,
+    round_double,
 )
 
 SCRIPTS = sorted((Path(__file__).parent / "scripts").glob("*.ost"))
@@ -200,6 +202,16 @@ def test_format_real():
     assert format_real(-largest) == "-3.4028235e+38"
 
 
+def test_round_double_uses_positional_notation():
+    assert round_double(0.0, 6) == "0.000000"
+    assert round_double(0.0, 7) == "0.0000000"
+    assert round_double(-1e-12, 7) == "0.0000000"
+    assert round_double(-0.0, 7) == "0.0000000"
+    assert round_double(1e-7, 7) == "0.0000001"
+    assert round_double(-1e-7, 7) == "-0.0000001"
+    assert round_double(0.25, 7) == "0.2500000"
+
+
 def test_timeout():
     # A timeout fails the script, even if the expected output is the
     # error.
@@ -360,7 +372,7 @@ def test_execute_expand_database_error_fails():
         "    metrics:\n"
         "      - name: sum_sal\n"
         "        expression:\n"
-        "          {nonportable_dialects: [{dialect: OSSIE_SQL_2026, expression: SUM(sal)}]}\n"
+        "          {sql: SUM(sal)}\n"
         "|_});\n"
         "executeExpand(select agg(sum_sal) from m.staff where nope = 1);\n"
     )
@@ -394,6 +406,37 @@ def test_model_file(tmp_path, monkeypatch):
     assert "not under the -d directory" in load("out.yaml")
 
 
+def test_model_file_parses_json_by_suffix(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    document = {
+        "version": "0.3.0.dev0",
+        "name": "m",
+        "datasets": [{"name": "d", "source": "source_table"}],
+    }
+    (root / "model.JSON").write_text(json.dumps(document), encoding="utf-8")
+    (root / "trailing-comma.json").write_text(json.dumps(document)[:-1] + ",}", encoding="utf-8")
+    duplicate = json.dumps(document).replace('"name": "m"', '"name": "m", "name": "other"')
+    (root / "duplicate.json").write_text(duplicate, encoding="utf-8")
+    exponent = json.dumps({**document, "description": "1e3"}).replace('"1e3"', "1e3")
+    (root / "numeric-description.json").write_text(exponent, encoding="utf-8")
+
+    def run_file(path: str) -> str:
+        return run(f'modelFile("m", "{path}");\n', root=root, script_dir=root).output
+
+    assert run_file("model.JSON") == 'modelFile("m", "model.JSON");\n'
+    assert "> error:" in run_file("trailing-comma.json")
+    assert "duplicate key" in run_file("duplicate.json")
+    assert "description" in run_file("numeric-description.json")
+
+    after_failure = run(
+        'modelFile("m", "model.JSON");\nmodelFile("m", "trailing-comma.json");\nexpand(select * from m.d);\n',
+        root=root,
+        script_dir=root,
+    ).output
+    assert "source_table AS d" in after_failure
+
+
 def test_custom_function():
     functions = {"twice": Function((Kind.STRING,), lambda session, s: s + s)}
     result = run('twice("ab");\n', functions=functions)
@@ -412,11 +455,11 @@ def test_byte_order_mark():
     assert str(e.value) == "x.ost:1:1: byte-order mark"
 
 
-@pytest.mark.parametrize("name", ["retail", "stores"])
+@pytest.mark.parametrize("name", ["history", "retail", "stores"])
 def test_fixture_matches_compliance(name):
-    # The fixtures of connect("retail") and connect("stores") have the
-    # statements of the wide table compliance data, without its comments
-    # and its DROP SCHEMA.
+    # The fixtures of connect("history"), connect("retail") and
+    # connect("stores") have the statements of the wide table compliance
+    # data, without its comments and its DROP SCHEMA.
     def statements(text: str) -> list[str]:
         lines = [line for line in text.splitlines() if line.strip() and not line.startswith("--")]
         return [line for line in lines if not line.startswith("DROP SCHEMA")]

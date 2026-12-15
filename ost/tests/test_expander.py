@@ -15,9 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import duckdb
 import pytest
 
-from ossie_ost.expander import Catalog, expand
+from ossie.models import OssieDialectExpression, OssieExpression
+from ossie_ost.expander import Catalog, expand, expression_dialect, expression_text
 
 
 @pytest.mark.parametrize(
@@ -97,6 +99,146 @@ datasets:
     return catalog
 
 
+@pytest.fixture
+def staff_connection():
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute("CREATE TABLE scott.emp AS SELECT * FROM (VALUES (10, 10), (10, 20), (20, 40)) t(deptno, sal)")
+        yield db
+
+
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal", "0 AS sal, *", "*, 0 AS sal", "0 AS sal, sum_sal"])
+@pytest.mark.parametrize("cte", [False, True])
+def test_star_keeps_a_hidden_measure_input_separate(items, cte, staff_connection):
+    source = "SELECT sum_sal FROM m.staff"
+    prefix = f"WITH t AS ({source}) " if cte else ""
+    relation = "t" if cte else f"({source}) t"
+    query = f"{prefix}SELECT SUM(sal), AGG(sum_sal) FROM (SELECT {items} FROM {relation}) u"
+
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(0, 70)]
+
+
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal", "0 AS sal, *", "0 AS sal, deptno, s"])
+@pytest.mark.parametrize(
+    ("prefix", "relation"),
+    [
+        ("", "(SELECT * FROM (SELECT deptno, sum_sal AS s FROM m.staff) v) t"),
+        ("WITH v AS (SELECT deptno, sum_sal AS s FROM m.staff), t AS (SELECT v.* FROM v) ", "t"),
+        ("WITH v AS (SELECT deptno, sum_sal AS s FROM m.staff), w AS (SELECT * FROM v) ", "(SELECT w.* FROM w) t"),
+    ],
+)
+def test_plain_star_forwards_logical_names_through_subqueries(prefix, relation, items, staff_connection):
+    query = f"{prefix}SELECT deptno, SUM(sal), AGG(s) FROM (SELECT {items} FROM {relation}) u GROUP BY deptno ORDER BY deptno"
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 0, 30), (20, 0, 40)]
+
+
+@pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal"])
+@pytest.mark.parametrize("forward", ["1 AS label, v.*", "v.*, 1 AS label", "*, 1 AS label", "deptno AS d2, *"])
+@pytest.mark.parametrize("cte", [False, True])
+def test_star_with_other_items_forwards_logical_names(cte, forward, items, staff_connection):
+    # The forwarding SELECT outputs its own items and the logical names of
+    # v, but not sal, which backs the measure s.
+    source = "SELECT deptno, sum_sal AS s FROM m.staff"
+    prefix = f"WITH v AS ({source}), t AS (SELECT {forward} FROM v) " if cte else ""
+    relation = "t" if cte else f"(SELECT {forward} FROM ({source}) v) t"
+    query = f"{prefix}SELECT deptno, SUM(sal), AGG(s) FROM (SELECT {items} FROM {relation}) u GROUP BY deptno ORDER BY deptno"
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 0, 30), (20, 0, 40)]
+
+
+def test_expanded_star_forwards_logical_names(staff_connection):
+    # The inner SELECT expands t.* and projects s through "s$sal". The outer
+    # star must not see that backing column either.
+    inner = "SELECT 0 AS sal, t.* FROM (SELECT deptno, sum_sal AS s FROM m.staff) t"
+    query = f'SELECT deptno, SUM("s$sal"), AGG(s) FROM (SELECT 1 AS "s$sal", u.* FROM ({inner}) u) w GROUP BY 1 ORDER BY 1'
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 2, 30), (20, 1, 40)]
+
+
+@pytest.mark.parametrize(
+    ("items", "outer", "expected"),
+    [
+        ('0 AS "SAL", t.*', "deptno, SUM(sal), AGG(s)", [(10, 0, 30), (20, 0, 40)]),
+        ('0 AS sal, 1 AS "S$SAL", t.*', 'deptno, SUM("S$SAL"), AGG(s)', [(10, 2, 30), (20, 1, 40)]),
+        ("1 AS label, t.*", "deptno, SUM(label), AGG(s)", [(10, 2, 30), (20, 1, 40)]),
+        ("t.*", "deptno, AGG(s)", [(10, 30), (20, 40)]),
+        ("0 AS sal, deptno, s", "deptno, SUM(sal), AGG(s)", [(10, 0, 30), (20, 0, 40)]),
+    ],
+)
+def test_star_retains_fields_and_renamed_measures(items, outer, expected, staff_connection):
+    query = f"SELECT {outer} FROM (SELECT {items} FROM (SELECT deptno, sum_sal AS s FROM m.staff) t) u GROUP BY deptno ORDER BY 1"
+
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == expected
+
+
+def _positions_catalog():
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+      - name: staff_count
+        expression:
+          sql: COUNT(*)
+      - name: sum_both
+        expression:
+          sql: SUM(sal + deptno)
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    ("items", "relation", "order"),
+    [
+        # The measure's input column moves to the end of the list.
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "3"),
+        ("sum_sal, -deptno AS d", "m.staff", "2"),
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "(3)"),
+        ("deptno, sum_sal, -deptno AS d", "m.staff", "3, 1"),
+        # A measure with no input column, one whose input column the list
+        # already has, and one with two input columns.
+        ("staff_count, sum_sal, -deptno AS d", "m.staff", "3"),
+        ("sum_sal, sal, -deptno AS d", "m.staff", "3"),
+        ("sum_both, sum_sal, -deptno AS d", "m.staff", "3"),
+        # A star that an alias of a hidden measure input expands.
+        ("t.*, -deptno AS sal", "(SELECT deptno, sum_sal FROM m.staff) t", "3"),
+    ],
+)
+def test_order_by_position_names_the_item_as_written(items, relation, order, staff_connection):
+    # Only the row of department 20 sorts first by -deptno.
+    query = f"SELECT AGG(sum_sal) FROM (SELECT {items} FROM {relation} ORDER BY {order} LIMIT 1) u"
+
+    assert staff_connection.execute(expand(query, _positions_catalog())).fetchall() == [(40,)]
+
+
+def test_order_by_position_keeps_its_direction_and_null_order():
+    query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY 3 DESC NULLS FIRST, 1"
+
+    assert "ORDER BY 2 DESC NULLS FIRST, 1" in " ".join(expand(query, _positions_catalog()).split())
+
+
+def test_order_by_unary_plus_is_not_a_position():
+    query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY +3"
+
+    assert "ORDER BY +3" in " ".join(expand(query, _positions_catalog()).split())
+
+
+@pytest.mark.parametrize("order", ["2", "0", "-1", "(-1)"])
+def test_order_by_position_outside_the_select_list_is_rejected(order):
+    # After projection, the list is sal, deptno, so position 2 would sort by deptno.
+    query = f"SELECT sum_both FROM m.staff ORDER BY {order}"
+
+    with pytest.raises(ValueError, match=rf"ORDER BY position {order.strip('()')} is outside the SELECT list"):
+        expand(query, _positions_catalog())
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -113,6 +255,54 @@ def test_distinct_rejects_measure_pass_through(sql):
 def test_distinct_allows_fields_and_evaluated_measures():
     assert "DISTINCT" in expand("select distinct deptno from m.staff", staff_catalog())
     assert "SUM(sal)" in expand("select distinct agg(sum_sal) from m.staff", staff_catalog())
+
+
+@pytest.mark.parametrize(
+    "sql, message",
+    [
+        (
+            "(SELECT sum_sal FROM m.staff) UNION ALL (SELECT sum_sal FROM m.staff)",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT sum_sal FROM m.staff UNION SELECT sum_sal FROM m.staff",
+            "UNION over unevaluated measure sum_sal",
+        ),
+        (
+            "(SELECT sum_sal FROM m.staff) INTERSECT (SELECT sum_sal FROM m.staff)",
+            "INTERSECT over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT sum_sal FROM m.staff EXCEPT SELECT sum_sal FROM m.staff",
+            "EXCEPT over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT * FROM m.staff UNION ALL SELECT * FROM m.staff",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "WITH t AS (SELECT sum_sal FROM m.staff) SELECT * FROM t UNION ALL SELECT * FROM t",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+    ],
+)
+def test_set_operator_rejects_measure_pass_through(sql, message):
+    with pytest.raises(ValueError, match=message):
+        expand(sql, staff_catalog())
+
+
+def test_set_operator_allows_fields_and_evaluated_measures():
+    catalog = staff_catalog()
+    assert "UNION ALL" in expand(
+        "(SELECT deptno FROM m.staff) UNION ALL (SELECT deptno FROM m.staff)",
+        catalog,
+    )
+    result = expand(
+        "(SELECT AGG(sum_sal) AS s FROM m.staff) UNION ALL (SELECT AGG(sum_sal) AS s FROM m.staff)",
+        catalog,
+    )
+    assert "UNION ALL" in result
+    assert "SUM(sal)" in result
 
 
 def _query_source_catalog(source: str) -> Catalog:
@@ -330,3 +520,376 @@ datasets:
     )
     result = expand("SELECT AGG(weekend_sal) AS weekend_sal FROM m.staff", catalog)
     assert "EXTRACT(ISODOW FROM hiredate) IN (6, 7)" in result
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute("CREATE TABLE scott.emp(hiredate DATE, sal INTEGER)")
+        db.execute("INSERT INTO scott.emp VALUES ('2026-12-05', 40), ('2026-12-06', 100), ('2026-12-07', 1)")
+        assert db.execute(result).fetchone() == (140,)
+
+
+def test_extract_dayofweek_preserves_other_duckdb_weekday_spellings() -> None:
+    day = "DATE '2026-12-06'"
+    result = expand(
+        f"SELECT EXTRACT(DAYOFWEEK FROM {day}), DATE_PART('dayofweek', {day}), EXTRACT(DOW FROM {day}), DAYOFWEEK({day})",
+        Catalog(),
+    )
+    with duckdb.connect() as db:
+        assert db.execute(result).fetchone() == (7, 7, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "expression, sunday",
+    [
+        ("EXTRACT(DAYOFWEEK FROM {})", 7),
+        ("DATE_PART('dayofweek', {})", 7),
+        ("EXTRACT(DOW FROM {})", 0),
+        ("EXTRACT(DW FROM {})", 0),
+        ("EXTRACT(WEEKDAY FROM {})", 0),
+        ("DATEPART('dayofweek', {})", 0),
+        ("DAYOFWEEK({})", 0),
+    ],
+)
+def test_weekday_numbers_survive_a_second_expansion(expression: str, sunday: int) -> None:
+    # executeLower expands the SQL that the lowering wrote in the same
+    # dialect, so the expander must read back what it writes.
+    once = expand("SELECT " + expression.format("DATE '2026-12-06'"), Catalog())
+    twice = expand(once, Catalog())
+    with duckdb.connect() as db:
+        assert db.execute(once).fetchone() == (sunday,)
+        assert db.execute(twice).fetchone() == (sunday,)
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        (
+            "GREATEST(sal, comm)",
+            "CASE WHEN sal IS NULL OR comm IS NULL THEN NULL ELSE GREATEST(sal, comm) END",
+        ),
+        (
+            "least(sal, comm, 1000)",
+            "CASE WHEN sal IS NULL OR comm IS NULL OR 1000 IS NULL THEN NULL ELSE LEAST(sal, comm, 1000) END",
+        ),
+        (
+            "GREATEST(sal + comm, sal)",
+            "CASE WHEN (sal + comm) IS NULL OR sal IS NULL THEN NULL ELSE GREATEST(sal + comm, sal) END",
+        ),
+    ],
+)
+def test_greatest_and_least_are_null_if_any_argument_is_null(expression: str, expected: str) -> None:
+    # OSSIE_SQL_2026: GREATEST and LEAST are the functions of SQL:2023
+    # feature T054, NULL if any argument is NULL. DuckDB's skip NULLs.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expected} AS x\n" in result
+
+
+def test_greatest_and_least_are_wrapped_once_on_a_second_expansion() -> None:
+    # executeLower expands the SQL that the lowering wrote in the same
+    # dialect, so a call the expander already wrapped stays as it is.
+    once = expand("SELECT GREATEST(sal, comm) AS g, LEAST(comm, sal, 1000) AS l FROM m.staff", staff_catalog())
+    twice = expand(once, staff_catalog())
+    # The second expansion may lay the CASE out on several lines.
+    for sql in (once, twice):
+        assert sql.count("CASE") == 2
+        assert "ELSE CASE" not in " ".join(sql.split())
+
+
+def metric_catalog():
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+      - name: wrapped_sal
+        expression:
+          sql: METRIC(SUM(sal))
+      - name: vendor_sal
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: SUM(metric(sal))
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select deptno, METRIC(SUM(sal)) as m from scott.emp",
+        # Function names are case insensitive, and the reservation covers
+        # every capitalization.
+        "select deptno, metric(sum(sal)) as m from scott.emp",
+        "select agg(METRIC(SUM(sal))) from scott.emp",
+        "select deptno, METRIC(SUM(sal)) as m from m.staff",
+        "with t as (select METRIC(SUM(sal)) as m from scott.emp) select agg(m) from t",
+        # Anywhere in the query, not only in its own select list.
+        "select 1 from (select METRIC(SUM(sal)) as m from scott.emp) t",
+        "select 1 from scott.emp union all select METRIC(SUM(sal)) from scott.emp",
+        "select deptno from scott.emp where METRIC(SUM(sal)) > 0",
+    ],
+)
+def test_metric_in_a_query_is_rejected(sql):
+    # METRIC defines a measure (relational_semantics.md 5.1), which the
+    # expander does not support yet. It used to reach the expansion as
+    # written, and the database answered that it has no such function.
+    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
+        expand(sql, staff_catalog())
+
+
+@pytest.mark.parametrize("relation", ["v", "nested", "(select deptno from v) t", "v as renamed"])
+def test_metric_in_a_view_is_rejected_when_the_view_is_read(relation):
+    catalog = staff_catalog()
+    catalog.add_view("v", "select deptno, METRIC(SUM(sal)) as m from scott.emp")
+    catalog.add_view("nested", "select deptno from v")
+    # The measure is unusable: AGG(m) reported that it could not be
+    # evaluated. Worse, a query that never names it expanded with METRIC
+    # inside the view's subquery, so one METRIC broke every query over it,
+    # and a view that reads that view carried it on.
+    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
+        expand(f"select deptno from {relation}", catalog)
+
+
+def test_a_quoted_call_is_a_call_to_the_reserved_name():
+    # Quoting the name does not make it another function, and the
+    # diagnostic names the call as the query wrote it.
+    with pytest.raises(ValueError, match=r'does not support METRIC yet: "METRIC"\(SUM\(sal\)\)'):
+        expand('select "METRIC"(SUM(sal)) as m from scott.emp', staff_catalog())
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        # The construct is an unqualified call, so a qualified one is a
+        # function of the database with that name, and reaches it.
+        ("select main.metric(sal) from scott.emp", "main.metric(sal)"),
+        ('select "main"."METRIC"(sal) from scott.emp', '"main"."METRIC"(sal)'),
+        ("select s.metric(sum(sal)) from scott.emp", "s.metric(SUM(sal))"),
+        # sqlglot keeps the qualifier of a table function on the Table.
+        ("select x from main.metric(5)", "FROM main.METRIC(5)"),
+        ("select x from db.main.metric(5)", "FROM db.main.METRIC(5)"),
+    ],
+)
+def test_a_qualified_call_is_the_databases_function(sql, expected):
+    assert expected in expand(sql, staff_catalog())
+
+
+def test_an_unqualified_table_function_of_that_name_is_still_rejected():
+    # The name is reserved wherever a query writes it unqualified.
+    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
+        expand("select x from metric(5)", staff_catalog())
+
+
+@pytest.mark.parametrize("expression", ["SUM(main.metric(sal))", 'SUM("main"."metric"(sal))'])
+def test_a_portable_metric_may_not_call_the_name_qualified_either(expression):
+    # validation/validate.py reads the name of every call, qualified or
+    # not, and reports the same reservation, so a document it rejects is
+    # not one the expander accepts.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: qualified
+        expression:
+          sql: {expression}
+""",
+    )
+    with pytest.raises(ValueError, match="metric qualified calls METRIC"):
+        expand("select agg(qualified) from m.staff", catalog)
+
+
+def test_a_vendor_metric_may_call_the_name_qualified():
+    # A vendor dialect is opaque, so the reservation does not reach it.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: vendor
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: SUM(main.metric(sal))
+""",
+    )
+    assert "SUM(main.metric(sal))" in expand("select agg(vendor) from m.staff", catalog)
+
+
+def test_the_last_entry_of_a_dialect_wins():
+    # A document with two entries of one dialect keeps the expression it
+    # had before expression_dialect shared this lookup.
+    expression = OssieExpression(
+        nonportable_dialects=[
+            OssieDialectExpression(dialect="ANSI_SQL", expression="SUM(sal)"),
+            OssieDialectExpression(dialect="ANSI_SQL", expression="SUM(sal) * 2"),
+        ]
+    )
+    assert expression_text(expression) == "SUM(sal) * 2"
+    assert expression_dialect(expression) == "ANSI_SQL"
+
+
+@pytest.mark.parametrize("relation", ["v", "nested"])
+def test_a_view_is_checked_even_in_generated_sql(relation):
+    # The lowering may read a view, through a subquery of a model-scoped
+    # metric. A view holds a query that a person wrote, so METRIC is
+    # reserved in it whatever wrote the query that reads it.
+    catalog = staff_catalog()
+    catalog.add_view("v", "select METRIC(SUM(sal)) as m from scott.emp")
+    catalog.add_view("nested", "select m from v")
+    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
+        expand(f"select 1 from {relation}", catalog, generated=True)
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        # The generated SQL's own call is the model's, as written.
+        ("select METRIC(SUM(sal)) from scott.emp", "METRIC(SUM(sal))"),
+        ("select main.metric(sal) from scott.emp", "main.metric(sal)"),
+        # A view that calls nothing reserved is inlined as ever.
+        ("select deptno from clean", "FROM scott.emp"),
+    ],
+)
+def test_generated_sql_keeps_its_own_calls(sql, expected):
+    catalog = staff_catalog()
+    catalog.add_view("clean", "select deptno from scott.emp")
+    assert expected in expand(sql, catalog, generated=True)
+
+
+def test_a_view_that_calls_metric_is_defined_without_error():
+    # As for a view that reads itself, the definition is kept and the error
+    # belongs to the query that reads it.
+    catalog = staff_catalog()
+    catalog.add_view("v", "select deptno, METRIC(SUM(sal)) as m from scott.emp")
+    assert "SELECT\n  deptno\n" in expand("select deptno from m.staff", catalog)
+
+
+def test_a_metric_expression_that_calls_metric_is_rejected():
+    # expression_language.md, Metric Definition: a metrics entry already
+    # marks its expression as a measure, so the expression is METRIC's
+    # operand, not a call to it, and METRIC(SUM(amount)) is invalid.
+    with pytest.raises(ValueError, match="metric wrapped_sal calls METRIC"):
+        expand("select agg(wrapped_sal) from m.staff", metric_catalog())
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        # A query that does not evaluate the metric is unaffected by it.
+        ("select deptno from m.staff", "FROM scott.emp AS staff"),
+        ("select deptno, agg(sum_sal) from m.staff group by deptno", "SUM(sal)"),
+    ],
+)
+def test_a_metric_that_calls_metric_leaves_other_queries_alone(sql, expected):
+    assert expected in expand(sql, metric_catalog())
+
+
+def test_a_vendor_dialect_may_call_a_function_named_metric(staff_connection):
+    # The name is reserved in OSSIE_SQL_2026 only, so an expression read
+    # from a vendor dialect may call a function of that name, and the
+    # expansion passes the call through to the database, which has one here.
+    staff_connection.execute("CREATE MACRO metric(x) AS x * 2")
+    expanded = expand("select agg(vendor_sal) from m.staff", metric_catalog())
+    assert "SUM(METRIC(sal))" in expanded
+    # scott.emp here is (10, 10), (10, 20), (20, 40).
+    assert staff_connection.execute(expanded).fetchall() == [(140,)]
+
+
+def test_the_reservation_covers_a_call_and_not_a_name():
+    # expression_language.md, Metric Definition: "The reservation covers
+    # only the function name: a field, metric, or column can still be named
+    # metric."
+    # A field name and a dataset-scoped metric name share one namespace
+    # (core-spec/spec.md, Datasets), so the two datasets below declare one
+    # name each, over a column of that name.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: fielded
+    source: SELECT sal AS metric FROM scott.emp
+    fields:
+      - name: metric
+        expression:
+          sql: metric
+  - name: metered
+    source: scott.emp
+    fields:
+      - name: sal
+        expression:
+          sql: sal
+    metrics:
+      - name: metric
+        expression:
+          sql: SUM(sal)
+""",
+    )
+    assert "SELECT\n  metric\n" in expand("select metric from m.fielded", catalog)
+    assert "SUM(sal)" in expand("select agg(metric) from m.metered", catalog)
+    assert "AS metric" in expand("select sal as metric from scott.emp", staff_catalog())
+    assert "FROM metric" in expand("with metric as (select 1 as x) select x from metric", staff_catalog())
+    views = staff_catalog()
+    views.add_view("metric", "select deptno from scott.emp")
+    assert "AS metric" in expand("select deptno from metric", views)
+
+
+def source_catalog(source):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: {source}
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        ("select agg(sum_sal) from m.staff", [(140,)]),
+        ("select deptno, agg(sum_sal) from m.staff group by deptno", [(10, 60), (20, 80)]),
+        ("select deptno from m.staff", [(10,), (10,), (20,)]),
+    ],
+)
+def test_metric_in_a_dataset_source_passes_through(sql, expected, staff_connection):
+    # core-spec/spec.md, Source: a source query's interpretation is
+    # consumer-specific, so it is not a Layer 2 query and does not reserve
+    # METRIC. The database reads the source as the document wrote it, and
+    # has a function of that name here.
+    staff_connection.execute("CREATE MACRO metric(x) AS x * 2")
+    catalog = source_catalog("SELECT deptno, metric(sal) AS sal FROM scott.emp")
+    expanded = expand(sql, catalog)
+    assert "METRIC(sal) AS sal" in expanded
+    # scott.emp here is (10, 10), (10, 20), (20, 40), doubled by the macro.
+    assert sorted(staff_connection.execute(expanded).fetchall()) == expected
