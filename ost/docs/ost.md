@@ -710,7 +710,9 @@ that are deterministic:
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
   as `scott_model.emp`. A query may also qualify the model schema with
-  the current DuckDB catalog, such as `memory.scott_model.emp`.
+  the current DuckDB catalog, such as `memory.scott_model.emp`. This
+  qualification applies to the table reference; fully qualified column
+  references such as `memory.scott_model.emp.empno` are not supported.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered
