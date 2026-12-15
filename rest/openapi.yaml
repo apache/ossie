@@ -39,14 +39,13 @@ info:
     `application/vnd.ossie+json`. YAML remains the authoring format; clients
     convert locally before calling the API.
 
-    The media type takes a `version` parameter naming a spec line, for example
-    `application/vnd.ossie+json; version="0.3"` meaning any `0.3.x` document.
-    Servers MUST include it in the `Content-Type` of every response that carries
-    a model document. Clients MAY send it in `Accept` and `Content-Type` as a
-    hint; the required `version` field of the document body is authoritative.
+    The media type defines no parameters. A document's Ossie specification
+    version is its required `version` field, and `ServerConfig.spec_versions`
+    lists the versions a server can read and write. Servers MUST ignore media
+    type parameters they do not recognize in `Accept` and `Content-Type`, so that
+    an optional parameter can be added later without breaking clients.
 
-    A server that cannot serve the line requested in `Accept` answers `406`. A
-    request document whose `version` is a string not in `ServerConfig.spec_versions`
+    A request document whose `version` is a string not in `ServerConfig.spec_versions`
     is answered with `415`, so a client can tell a document the server cannot
     read from one that does not conform (`422` on `/v1/models`, `valid: false`
     on `/v1/validate`).
@@ -68,6 +67,21 @@ info:
     the client last received. A missing header is answered with `428`; a value
     that is not the model's current entity version is answered with `409`.
     Gateways and reverse proxies MUST forward `Ossie-Entity-Version` unchanged.
+
+    On `PUT`, clients MUST send the entity version returned with the document
+    they edited, not a newer one read later from `HEAD` or `GET /v1/models`:
+    that would overwrite changes made in between without a `409`.
+
+    Servers that accept cross-origin requests from browsers MUST list
+    `Ossie-Entity-Version` in `Access-Control-Expose-Headers` and
+    `Access-Control-Allow-Headers`; otherwise browser clients can neither read
+    nor send it.
+
+    > **Under discussion**: whether the entity version travels in the
+    > `Ossie-Entity-Version` header, as specified here, or in the request and
+    > response body next to the document is still open on dev@ossie.apache.org
+    > (https://lists.apache.org/thread/w26hkdwm2pf5k1l6fwcsvsjbgphffyrj).
+    > Implementations should expect this to change before the API is stable.
 
     ## Caching
 
@@ -522,7 +536,7 @@ components:
     Unauthorized: { description: "Missing or invalid credentials.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Forbidden: { description: "Authenticated principal is not authorized to perform this operation.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     NotFound: { description: "Resource not found.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
-    NotAcceptable: { description: "No representation matches Accept, for example when its version parameter names a spec line the server cannot serve.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    NotAcceptable: { description: "No representation matches Accept.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     ModelExists: { description: "A model with the document's name already exists.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     StaleEntityVersion: { description: "Ossie-Entity-Version is not the model's current entity version.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
     ContentTooLarge: { description: "Request body exceeds the server's size limit.", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Error" } } } }
