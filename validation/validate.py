@@ -1879,8 +1879,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     OSSIE_SQL_2026. sqlglot still accepts INTERVAL (Postgres / BigQuery date
     arithmetic; portable date add is DATEADD), an empty IN list, juxtaposition
     parsed as an alias (`a b`, `a IS`), DISTINCT with no argument, and an
-    AT TIME ZONE whose zone is not a string literal. SELECT
-    stays deferred. Vendor dialects are not checked here, so a Postgres
+    AT TIME ZONE whose zone is not a string literal. SELECT stays deferred.
+    Vendor dialects are not checked here, so a Postgres
     INTERVAL or BigQuery DATE_ADD(..., INTERVAL ...) dialect entry still
     passes. getattr skips names a given sqlglot version does not ship.
 
