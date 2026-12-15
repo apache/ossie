@@ -1905,7 +1905,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     ``FALSE = NULL IS NULL AND (NULL IS NULL)`` is still chained: later
     parentheses do not cover the first comparison. ``ANY`` / ``EXISTS`` stay
     with the query checks: they are predicates in sqlglot, not chained
-    comparisons.
+    comparisons. An IN list holds value expressions too, so a comparison in it
+    needs its own parentheses, as in ``x IN ((a = b), c)``.
     """
     if not SQLGLOT_AVAILABLE or not hasattr(tree, "find_all"):
         return None
@@ -1986,14 +1987,20 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
 
-    if _chained_comparison(tree, text):
+    if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
+    if _comparison_in_in_list(tree):
+        return (
+            f"[SQL] {context}: an IN list holds values, not comparisons; "
+            f"parenthesize each comparison in the list, as in x IN ((a = b), c)"
+        )
     return None
 
 
 # Grammar predicates whose operands are value expressions, so nesting one
-# inside another needs parentheses (core-spec/grammar/README.md). sqlglot's
-# Predicate also covers ANY / ALL / EXISTS, which are query-shaped.
+# inside another, or using one as an IN list value, needs parentheses
+# (core-spec/grammar/README.md). sqlglot's Predicate also covers ANY / ALL /
+# EXISTS, which are query-shaped.
 _CHAINABLE_PREDICATE_NAMES = (
     "EQ",
     "NEQ",
@@ -2030,16 +2037,6 @@ def _chainable_predicate_types() -> tuple[type, ...]:
 
 def _token_types(names: tuple[str, ...]) -> frozenset:
     return frozenset(tt for name in names if (tt := getattr(TokenType, name, None)) is not None)
-
-
-def _predicate_operands(node: object) -> list[object]:
-    """Return the value-expression operands of a comparison or predicate."""
-    if isinstance(node, exp.Between):
-        return [node.this, node.args.get("low"), node.args.get("high")]
-    if isinstance(node, exp.In):
-        return [node.this, *node.expressions]
-    operands = [node.this, getattr(node, "expression", None)]
-    return [part for part in operands if part is not None]
 
 
 def _unwrap_not(node: object) -> object:
@@ -2138,27 +2135,31 @@ def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
     return any(_top_level_predicate_ops(tokens, seg_start, seg_end) >= 2 for seg_start, seg_end in segments)
 
 
-def _chained_comparison_in_tree(tree: object) -> bool:
-    """Nested comparison/IS/LIKE/IN/BETWEEN with no Paren in the tree, including through NOT."""
-    chainable = _chainable_predicate_types()
-    if not chainable or not hasattr(tree, "find_all"):
-        return False
-    for node in tree.find_all(*chainable):
-        for operand in _predicate_operands(node):
-            if isinstance(_unwrap_not(operand), chainable):
-                return True
-    return False
-
-
-def _chained_comparison(tree: object, text: str | None) -> bool:
+def _chained_comparison(text: str | None) -> bool:
     """Whether a comparison or IS/LIKE/IN/BETWEEN has a predicate operand that is not parenthesised in *text*."""
-    if text is not None:
-        try:
-            tokens = sqlglot.tokenize(text)
-        except (TokenError, RecursionError):
-            return False
-        return _tokens_chain_predicates(tokens, 0, len(tokens))
-    return _chained_comparison_in_tree(tree)
+    if text is None:
+        return False
+    try:
+        tokens = sqlglot.tokenize(text)
+    except (TokenError, RecursionError):
+        return False
+    return _tokens_chain_predicates(tokens, 0, len(tokens))
+
+
+def _comparison_in_in_list(tree: object) -> bool:
+    """Whether an IN list holds a comparison or predicate without its own parentheses.
+
+    The grammar's IN list holds value expressions, so ``x IN (a = b)`` is
+    written ``x IN ((a = b))``. The token scan cannot tell the list's
+    parentheses from a value's, so this reads the tree: sqlglot keeps a value's
+    own parentheses as a Paren, and ``POSITION(a IN b)`` is not an In. NOT is
+    looked through, as ``NOT a = b`` is not a value either.
+    """
+    in_cls = getattr(exp, "In", None)
+    chainable = _chainable_predicate_types()
+    if in_cls is None or not chainable:
+        return False
+    return any(isinstance(_unwrap_not(value), chainable) for node in tree.find_all(in_cls) for value in node.expressions)
 
 
 def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None:
@@ -2176,8 +2177,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     checked against the portable language (see `_portable_sql_construct_error`):
     INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
     window function without an OVER clause, a call to the reserved METRIC
-    function, an unparenthesised chained comparison, and vendor syntax the
-    grammar has no rule for are errors.
+    function, an unparenthesised chained comparison or comparison in an IN
+    list, and vendor syntax the grammar has no rule for are errors.
     """
     tree, error = _parse_sql_expression(expr, dialect, context)
     if error is None and tree is not None and dialect == PORTABLE_DIALECT:

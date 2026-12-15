@@ -47,6 +47,9 @@ x NOT IN (1, 2) = TRUE
 x NOT BETWEEN 1 AND 2 = TRUE
 x IS NOT NULL = TRUE
 x = y NOT IN (1, 2)
+x IN (a = b)
+x IN (c, a = b)
+x NOT IN (a IS NULL)
 
 # Constructs the grammar has no token or rule for
 x::int
