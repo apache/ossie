@@ -203,16 +203,22 @@ class Catalog:
 
     models: dict[str, OssieSemanticModel] = field(default_factory=dict)
     views: dict[str, str] = field(default_factory=dict)
+    current_catalog: str | None = None
 
     def __bool__(self) -> bool:
         """Return whether the catalog has a model or a view."""
         return bool(self.models or self.views)
 
-    def add_model(self, name: str, yaml: str) -> None:
-        model = OssieSemanticModel.from_ossie_yaml(yaml)
+    def _add_model(self, name: str, model: OssieSemanticModel) -> None:
         if model.name != name:
             raise ValueError(f"model is named {model.name!r}, not {name!r}")
         self.models[name.lower()] = model
+
+    def add_model(self, name: str, yaml: str) -> None:
+        self._add_model(name, OssieSemanticModel.from_ossie_yaml(yaml))
+
+    def add_json_model(self, name: str, text: str) -> None:
+        self._add_model(name, OssieSemanticModel.from_ossie_json(text))
 
     def add_view(self, name: str, sql: str) -> None:
         self.views[name.lower()] = sql
@@ -229,7 +235,7 @@ class Catalog:
 
     def dataset(self, table: exp.Table) -> OssieDataset | None:
         """Return the dataset that a table reference is to, or None."""
-        if not table.db or table.catalog:
+        if not table.db or (table.catalog and table.catalog.lower() != (self.current_catalog or "").lower()):
             return None
         model = self.models.get(table.db.lower())
         if model is None:
@@ -782,7 +788,11 @@ def _expand_join(
         names.append(name)
         taken.add(name.lower())
 
-    joined_name = find_new_name(ctes, "joined")
+    # Generated CTEs are visible to scalar subqueries too. Reserve
+    # unqualified physical-table references in addition to user CTE names.
+    relation_names = set(ctes)
+    relation_names.update(table.name.lower() for table in select.find_all(exp.Table) if not table.db)
+    joined_name = find_new_name(relation_names, "joined")
 
     # Project, in "joined", the key and the columns of each relation
     # whose measures the query evaluates.
@@ -848,11 +858,23 @@ def _expand_join(
             child = child.parent
         return False
 
+    def comparison_key(expression: exp.Expression) -> exp.Expression:
+        # Remove parentheses only on a copy. The tree keeps operator precedence,
+        # but the SQL generator still needs the original parentheses.
+        if expression.find(exp.Paren) is None:
+            return expression
+        return exp.replace_tree(expression.copy(), lambda part: part.unnest())
+
+    comparison_keys = {id(key): comparison_key(key) for key in keys}
+
     def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
         for key, name in zip(keys, names, strict=True):
             if node == key and not any(may_bind_locally(column) for column in node.find_all(exp.Column)):
+                return exp.column(name, "g")
+            normalized = comparison_keys[id(key)]
+            if type(node) is type(normalized) and node.find_ancestor(exp.Select) is select and comparison_key(node) == normalized:
                 return exp.column(name, "g")
         return node
 
@@ -882,7 +904,7 @@ def _expand_join(
     with_ = select.args.get("with_") or exp.With()
     with_.append("expressions", exp.CTE(this=joined, alias=exp.TableAlias(this=exp.to_identifier(joined_name))))
     if keys:
-        spine_name = find_new_name(ctes, "spine")
+        spine_name = find_new_name(relation_names, "spine")
         spine = exp.select(*[exp.column(n) for n in names]).distinct().from_(joined_name)
         with_.append("expressions", exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier(spine_name))))
         select.set("from_", exp.From(this=exp.alias_(exp.to_table(spine_name), "g", table=True)))

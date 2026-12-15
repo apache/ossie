@@ -501,6 +501,8 @@ that are deterministic:
   * `"stores"` - tables `store_sales`, `store_returns`, `item`,
     `date_dim`, `store` and `customers` in schema `stores`, as in
     `compliance/wide_table/stores/stores.sql`.
+  * `"history"` - tables `customers` and `orders` in schema `history`,
+    as in `compliance/wide_table/history/history.sql`.
 
   Each script starts as if it began with `connect("empty")`.
   `connect` also forgets the models and views that the script has
@@ -699,14 +701,16 @@ that are deterministic:
 
 `modelFile(name, path)`
 : Defines a model *name*, as `modelInline` does, from the file
-  *path*, which is subject to the rules of *FILE ACCESS*.
+  *path*, which is subject to the rules of *FILE ACCESS*. A path with
+  a `.json` suffix is parsed as JSON. Other files are parsed as YAML.
 
 `modelInline(name, yaml)`
 : Defines a model *name* from *yaml*, an Ossie semantic model in
   YAML, typically written as a raw string. The model's `name` must
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
-  as `scott_model.emp`.
+  as `scott_model.emp`. A query may also qualify the model schema with
+  the current DuckDB catalog, such as `memory.scott_model.emp`.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered
