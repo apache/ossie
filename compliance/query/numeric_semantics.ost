@@ -179,4 +179,27 @@ ORDER BY
 |     40 |            2.0 |     -2.0 |
 +--------+----------------+----------+
 
+# ----------------------------------------------------------------------------
+# TRUNC discards decimal places toward zero.
+# Question: What is -12.349 truncated to two decimal places?
+# Removing the third decimal digit gives -12.34. Rounding to the nearest
+# hundredth or rounding down would give -12.35.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT TRUNC(-12.349, 2) AS truncated
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  TRUNC(-12.349, 2) AS truncated
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++-----------+
+| truncated |
++-----------+
+|    -12.34 |
++-----------+
+
 # End numeric_semantics.ost
