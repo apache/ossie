@@ -857,11 +857,23 @@ def _expand_join(
             child = child.parent
         return False
 
+    def comparison_key(expression: exp.Expression) -> exp.Expression:
+        # Remove parentheses only on a copy. The tree keeps operator precedence,
+        # but the SQL generator still needs the original parentheses.
+        if expression.find(exp.Paren) is None:
+            return expression
+        return exp.replace_tree(expression.copy(), lambda part: part.unnest())
+
+    comparison_keys = {id(key): comparison_key(key) for key in keys}
+
     def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
         for key, name in zip(keys, names, strict=True):
             if node == key and not any(may_bind_locally(column) for column in node.find_all(exp.Column)):
+                return exp.column(name, "g")
+            normalized = comparison_keys[id(key)]
+            if type(node) is type(normalized) and node.find_ancestor(exp.Select) is select and comparison_key(node) == normalized:
                 return exp.column(name, "g")
         return node
 
