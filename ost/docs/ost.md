@@ -501,6 +501,8 @@ that are deterministic:
   * `"stores"` - tables `store_sales`, `store_returns`, `item`,
     `date_dim`, `store` and `customers` in schema `stores`, as in
     `compliance/wide_table/stores/stores.sql`.
+  * `"history"` - tables `customers` and `orders` in schema `history`,
+    as in `compliance/wide_table/history/history.sql`.
 
   Each script starts as if it began with `connect("empty")`.
   `connect` also forgets the models and views that the script has
@@ -517,9 +519,8 @@ that are deterministic:
   `list_sort(l, 'DESC')`.
 
 `createView(name, sql)`
-: Defines a view *name* whose query is *sql*. The query may define
-  measures, using `METRIC()`. A query that reads the view is
-  expanded before it is executed (see `expand`).
+: Defines a view *name* whose query is *sql*. A query that reads the
+  view is expanded before it is executed (see `expand`).
 
 `expand(sql)`
 : Returns the expansion of the query *sql*: an equivalent query
@@ -532,7 +533,22 @@ that are deterministic:
   source (a table, or a query as a derived table), and each
   `AGG(m)`, or its synonym `MEASURE(m)`, with the
   expression of *m*'s metric: its `sql`, or else its expression in
-  dialect `ANSI_SQL`. A subquery or CTE that
+  dialect `ANSI_SQL`. A `metrics` entry already marks its expression
+  as a measure, so that expression is `METRIC`'s operand and must not
+  call `METRIC` itself; one that does is an error when a query
+  evaluates that metric, and no error for a query that does not. The
+  name is reserved in `OSSIE_SQL_2026` alone, so an expression read
+  from a vendor dialect may call a function of that name, and a
+  dataset's `source` may too, since a source is read by the consumer:
+  the expansion passes such a call through to the database, which
+  answers it or reports that it has no such function. Only a call is
+  reserved: a field, metric, column or view may be named `metric`. The
+  construct is an unqualified call, so a query may call a qualified
+  one, such as `main.metric(x)` or the table function
+  `main.metric(5)`, which is a function of the database; an
+  `OSSIE_SQL_2026` expression must not call the name however it is
+  written, which is what the document validator reports for one too. A
+  subquery or CTE that
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
@@ -551,11 +567,18 @@ that are deterministic:
   per row-identity key of *m*'s relation (its dataset's
   `primary_key`), then applies *m*'s aggregate.
 
-  The expander does not support, yet: fields whose expression is
+  The expander does not support, yet: `METRIC()`, the construct that
+  defines a measure in a query; fields whose expression is
   other than their name; in a join, measures of a subquery, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
-  evaluating them.
+  evaluating them. A query that reads a view whose query calls
+  `METRIC()` is rejected with it, however deeply the views nest.
+  `expand` and `executeExpand` expand the query they are given,
+  whatever it reads, so they report this error for a query over
+  tables alone; a SQL command is expanded only if it reads a model
+  or a view, so one that calls `METRIC()` over tables alone is
+  executed as written, and the database answers it.
 
 `executeExpand(sql)`
 : Expands the query *sql*, as `expand` does, and executes the
@@ -597,7 +620,18 @@ that are deterministic:
   lowering evaluates it with `AGG()`. A comment at the start of the
   lowering defines each such measure, as in
   `-- orders.c1 is SUM(amount)`. `executeLower` expands the lowering
-  over the model with these measures.
+  over the model with these measures. A measure taken from a metric of
+  a vendor dialect keeps that dialect, since the expression is opaque
+  to the specification, and `METRIC` is not reserved in the lowering:
+  such a metric may call a function of that name, and the call reaches
+  the lowering, or the measure it adds, as written. A metric whose
+  `sql` calls `METRIC` is rejected in either scope, as an
+  `OSSIE_SQL_2026` expression that must not, and so is a filter that
+  calls it, with `E_INVALID_QUERY`: a filter is a Layer 1 expression
+  written by the caller, not by the lowering. A view whose query calls
+  `METRIC()` is rejected as ever, including a view that the lowering
+  reads through a subquery of a metric: a view holds a query that a
+  person wrote.
 
   If *query* raises an error of Section 8, the result is an error
   whose message starts with its code, such as
@@ -667,7 +701,8 @@ that are deterministic:
 
 `modelFile(name, path)`
 : Defines a model *name*, as `modelInline` does, from the file
-  *path*, which is subject to the rules of *FILE ACCESS*.
+  *path*, which is subject to the rules of *FILE ACCESS*. A path with
+  a `.json` suffix is parsed as JSON. Other files are parsed as YAML.
 
 `modelInline(name, yaml)`
 : Defines a model *name* from *yaml*, an Ossie semantic model in

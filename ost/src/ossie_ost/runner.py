@@ -573,7 +573,11 @@ def _model_inline(session: Session, name: str, yaml: str) -> None:
 
 
 def _model_file(session: Session, name: str, path: str) -> None:
-    session.catalog.add_model(name, session.read_file(path))
+    text = session.read_file(path)
+    if Path(path).suffix.lower() == ".json":
+        session.catalog.add_json_model(name, text)
+    else:
+        session.catalog.add_model(name, text)
 
 
 def _create_view(session: Session, name: str, sql: str) -> None:
@@ -609,7 +613,7 @@ def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table
     # Expand over the model with the measures that the lowering added.
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
     try:
-        expanded = expand(lowering.sql, catalog)
+        expanded = expand(lowering.sql, catalog, generated=True)
         table = session.query(expanded, False)
     except Exception as e:  # noqa: BLE001 - every failure is output
         table = _to_error(e)
@@ -621,7 +625,7 @@ def _execute_json(session: Session, model: str, query: str) -> str:
     # A binding's errors come after those of Section 8.
     cols = json_binding.columns(parse_query(query), Model(session.catalog.models[model.lower()]))
     catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
-    table = session.query(expand(lowering.sql, catalog), False)
+    table = session.query(expand(lowering.sql, catalog, generated=True), False)
     return json_binding.render(cols, table.families, table.rows)
 
 
@@ -651,7 +655,7 @@ def _ost(session: Session, script: str) -> str:
 
 
 # The fixtures that ``connect`` can load, other than "empty".
-FIXTURES = ("retail", "scott", "stores")
+FIXTURES = ("history", "retail", "scott", "stores")
 
 # The properties that ``set`` can change, and their default values.
 PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1}

@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a23
+# Wide table compliance case a29
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -28,47 +28,46 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a23_duplicate_output_names.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a29_cardinality_violated_by_group.ost
 # ============================================================================
 
-# The "retail" fixture has the tables and values of retail/retail.sql.
-connect("retail");
+# The "history" fixture has the tables and values of history/history.sql.
+connect("history");
 set("doubleDigits", 2);
 
-# The model is retail/retail_model.ossie.yaml.
-modelFile("retail_model", "retail/retail_model.ossie.yaml");
+# The model is history/history_model.ossie.yaml.
+modelFile("history_model", "history/history_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a23. Columns of one branch can have the same name.
-# Question: What is the order amount by customer, for the customer of the
-# customers dataset and the customer of the orders dataset?
-# Both dimensions have the name customer_id by default, and the metric has
-# the alias customer_id. The result has the three columns, in query order.
-# Every order matches a customer, so the two dimension columns are equal.
-# Spec: 3.6, 3.8.1
+# a29. Data that violates the declared cardinality, with a dimension.
+# Question: What is the order amount by customer region?
+# orders_to_customers declares ManyToOne, but customers has two rows for C1
+# and for C2. An order counts once in each group it matches. Both rows of C1
+# are in EAST, so O1 and O2 count once there. The rows of C2 are in EAST and
+# WEST, so O3 counts in both. EAST is 100 + 100 + 50 and WEST is 50 + 300. A
+# join without de-duplication gives EAST 450. A join to one row of each
+# customer leaves O3 out of a region. Section 6, S2.
+# Spec: 4, 5.4, 6
 # ----------------------------------------------------------------------------
-executeLower("retail_model", {
-  "dimensions": ["customers.customer_id", "orders.customer_id"],
-  "metrics": [{"metric": "orders.total_revenue", "alias": "customer_id"}]
+executeLower("history_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_revenue"]
 });
 > {_|
 SELECT
-  customers.customer_id,
-  orders.customer_id,
-  AGG(orders.total_revenue) AS customer_id
-FROM retail_model.orders
-LEFT JOIN retail_model.customers
+  customers.region,
+  AGG(orders.total_revenue) AS total_revenue
+FROM history_model.orders
+LEFT JOIN history_model.customers
   ON orders.customer_id = customers.customer_id
 GROUP BY
-  customers.customer_id,
-  orders.customer_id
+  customers.region
 |_} : string
-+-------------+-------------+-------------+
-| customer_id | customer_id | customer_id |
-+-------------+-------------+-------------+
-| C1          | C1          |         300 |
-| C2          | C2          |          50 |
-| C3          | C3          |         300 |
-+-------------+-------------+-------------+
++--------+---------------+
+| region | total_revenue |
++--------+---------------+
+| EAST   |           250 |
+| WEST   |           350 |
++--------+---------------+
 
-# End a23_duplicate_output_names.ost
+# End a29_cardinality_violated_by_group.ost
