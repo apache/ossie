@@ -1896,6 +1896,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     `CAST(x AS type)`, `ARRAY[1]` to the same Array as `ARRAY(1)` and `{...}` to
     the same Struct as `STRUCT(...)`, and the grammar accepts the function-call
     forms as `name(args)`, so `::`, `[` and `{` are found in *text*'s tokens.
+
+    Comparisons do not chain (core-spec/grammar/README.md): ``a = b = c`` needs
+    parentheses. sqlglot parses that as a comparison of a comparison, and it
+    inserts parentheses around ``NULL IS NULL`` in ``FALSE = NULL IS NULL``,
+    which DuckDB reads the other way. The check walks the source tokens so
+    ``(a != b) = TRUE`` stays valid when sqlglot renders ``<>``, and so
+    ``FALSE = NULL IS NULL AND (NULL IS NULL)`` is still chained: later
+    parentheses do not cover the first comparison. ``ANY`` / ``EXISTS`` stay
+    with the query checks: they are predicates in sqlglot, not chained
+    comparisons.
     """
     if not SQLGLOT_AVAILABLE or not hasattr(tree, "find_all"):
         return None
@@ -1975,7 +1985,180 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
+
+    if _chained_comparison(tree, text):
+        return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
     return None
+
+
+# Grammar predicates whose operands are value expressions, so nesting one
+# inside another needs parentheses (core-spec/grammar/README.md). sqlglot's
+# Predicate also covers ANY / ALL / EXISTS, which are query-shaped.
+_CHAINABLE_PREDICATE_NAMES = (
+    "EQ",
+    "NEQ",
+    "LT",
+    "LTE",
+    "GT",
+    "GTE",
+    "NullSafeEQ",
+    "NullSafeNEQ",
+    "Between",
+    "In",
+    "Like",
+    "ILike",
+    "Is",
+)
+_PREDICATE_TOKEN_NAMES = (
+    "EQ",
+    "NEQ",
+    "LT",
+    "LTE",
+    "GT",
+    "GTE",
+    "LIKE",
+    "ILIKE",
+    "IN",
+    "BETWEEN",
+    "IS",
+)
+
+
+def _chainable_predicate_types() -> tuple[type, ...]:
+    return tuple(cls for name in _CHAINABLE_PREDICATE_NAMES if (cls := getattr(exp, name, None)) is not None)
+
+
+def _token_types(names: tuple[str, ...]) -> frozenset:
+    return frozenset(tt for name in names if (tt := getattr(TokenType, name, None)) is not None)
+
+
+def _predicate_operands(node: object) -> list[object]:
+    """Return the value-expression operands of a comparison or predicate."""
+    if isinstance(node, exp.Between):
+        return [node.this, node.args.get("low"), node.args.get("high")]
+    if isinstance(node, exp.In):
+        return [node.this, *node.expressions]
+    operands = [node.this, getattr(node, "expression", None)]
+    return [part for part in operands if part is not None]
+
+
+def _unwrap_not(node: object) -> object:
+    not_cls = getattr(exp, "Not", None)
+    while not_cls is not None and isinstance(node, not_cls):
+        node = node.this
+    return node
+
+
+def _matching_group(tokens: list, start: int, end: int, open_type: object, close_type: object) -> int | None:
+    """Index of the closer that matches tokens[start], or None if the group is unclosed."""
+    depth = 0
+    for index in range(start, end):
+        token_type = tokens[index].token_type
+        if token_type == open_type:
+            depth += 1
+        elif token_type == close_type:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _top_level_predicate_ops(tokens: list, start: int, end: int) -> int:
+    """Predicate operators in *tokens[start:end]* that are not inside () or CASE."""
+    predicate_types = _token_types(_PREDICATE_TOKEN_NAMES)
+    lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
+    case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
+    count = 0
+    index = start
+    while index < end:
+        token_type = tokens[index].token_type
+        if token_type == lparen and rparen is not None:
+            close = _matching_group(tokens, index, end, lparen, rparen)
+            index = close + 1 if close is not None else end
+            continue
+        if token_type == case_tt and end_tt is not None:
+            close = _matching_group(tokens, index, end, case_tt, end_tt)
+            index = close + 1 if close is not None else end
+            continue
+        if token_type in predicate_types:
+            count += 1
+        index += 1
+    return count
+
+
+def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
+    """Whether *tokens[start:end]* has two predicates in one clause without parentheses.
+
+    A comma ends a clause too: each function argument and each PARTITION BY or
+    ORDER BY item is its own expression in the grammar, so
+    ``COALESCE(x > 0, y > 0)`` holds two comparisons, not a chain.
+    """
+    lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
+    case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
+    and_tt, or_tt = getattr(TokenType, "AND", None), getattr(TokenType, "OR", None)
+    between_tt = getattr(TokenType, "BETWEEN", None)
+    clause_breaks = _token_types(("WHEN", "THEN", "ELSE", "COMMA"))
+    index = start
+    segment_start = start
+    pending_between = False
+    segments: list[tuple[int, int]] = []
+    while index < end:
+        token_type = tokens[index].token_type
+        if token_type == lparen and rparen is not None:
+            close = _matching_group(tokens, index, end, lparen, rparen)
+            if close is None:
+                return False
+            if _tokens_chain_predicates(tokens, index + 1, close):
+                return True
+            index = close + 1
+            continue
+        if token_type == case_tt and end_tt is not None:
+            close = _matching_group(tokens, index, end, case_tt, end_tt)
+            if close is None:
+                return False
+            if _tokens_chain_predicates(tokens, index + 1, close):
+                return True
+            index = close + 1
+            continue
+        if token_type == between_tt:
+            pending_between = True
+        elif token_type in ({and_tt, or_tt} - {None}):
+            if token_type == and_tt and pending_between:
+                pending_between = False
+            else:
+                segments.append((segment_start, index))
+                segment_start = index + 1
+                pending_between = False
+        elif token_type in clause_breaks:
+            segments.append((segment_start, index))
+            segment_start = index + 1
+            pending_between = False
+        index += 1
+    segments.append((segment_start, end))
+    return any(_top_level_predicate_ops(tokens, seg_start, seg_end) >= 2 for seg_start, seg_end in segments)
+
+
+def _chained_comparison_in_tree(tree: object) -> bool:
+    """Nested comparison/IS/LIKE/IN/BETWEEN with no Paren in the tree, including through NOT."""
+    chainable = _chainable_predicate_types()
+    if not chainable or not hasattr(tree, "find_all"):
+        return False
+    for node in tree.find_all(*chainable):
+        for operand in _predicate_operands(node):
+            if isinstance(_unwrap_not(operand), chainable):
+                return True
+    return False
+
+
+def _chained_comparison(tree: object, text: str | None) -> bool:
+    """Whether a comparison or IS/LIKE/IN/BETWEEN has a predicate operand that is not parenthesised in *text*."""
+    if text is not None:
+        try:
+            tokens = sqlglot.tokenize(text)
+        except (TokenError, RecursionError):
+            return False
+        return _tokens_chain_predicates(tokens, 0, len(tokens))
+    return _chained_comparison_in_tree(tree)
 
 
 def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None:
@@ -1993,7 +2176,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     checked against the portable language (see `_portable_sql_construct_error`):
     INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
     window function without an OVER clause, a call to the reserved METRIC
-    function, and vendor syntax the grammar has no rule for are errors.
+    function, an unparenthesised chained comparison, and vendor syntax the
+    grammar has no rule for are errors.
     """
     tree, error = _parse_sql_expression(expr, dialect, context)
     if error is None and tree is not None and dialect == PORTABLE_DIALECT:

@@ -76,6 +76,18 @@ a IS DISTINCT FROM b
 a IS NOT DISTINCT FROM b
 NOT expr
 NOT a = b
+(a = b) = c
+a = (b = c)
+FALSE = (NULL IS NULL)
+(FALSE = NULL) IS NULL
+(a != b) = TRUE
+FALSE = (NULL IS NULL) AND (NULL IS NULL)
+(x NOT IN (1, 2)) = TRUE
+(x IS NOT NULL) = TRUE
+(NOT a = b) = c
+COALESCE(x > 0, y > 0)
+IF(x IS NULL, y IS NULL, FALSE)
+SUM(x) OVER (PARTITION BY a > 0, b > 0)
 a AND b OR NOT c
 TRUE AND NOT FALSE
 
