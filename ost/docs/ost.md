@@ -93,7 +93,8 @@ scripts and generate the same output.
   a summary such as `ost: 3 scripts, 2 passed, 1 failed`. The
   summary mentions malformed scripts only if there are any. For
   `-`, whose standard output is the regenerated script, these lines
-  go to standard error.
+  go to standard error. If `-` is one of several inputs, verbose lines
+  for every script and the summary go to standard error.
 
 `--timeout` *seconds*
 : Interrupt any command that runs for longer than *seconds* (default
@@ -184,12 +185,18 @@ spaces, and that is outside all of the following:
 | `(` ... `)`          | Nested to any depth.                          |
 | `'` ... `'`          | Within, `''` is a quote.                      |
 | `"` ... `"`          | Within, `""` is a quote.                      |
-| `E'...'` or `e'...'` | DuckDB escape string; a backslash-escaped quote does not end it. |
-| `$$...$$`            | DuckDB dollar-quoted string; may span lines.   |
-| `$tag$...$tag$`      | Tag starts with a letter or `_`, then letters, digits or `_`; the closing tag must match exactly. |
+| `E'...'` or `e'...'` | DuckDB escape string. Within, `\` escapes the next character and `''` is a quote. |
+| `$$...$$`            | DuckDB dollar-quoted string.                  |
+| `$tag$...$tag$`      | Tag starts with a letter, `_` or non-ASCII character, then any of those or digits; the closing tag must match exactly. |
 | `/*` ... `*/`        | Not nested.                                   |
 | `--` ... end of line |                                               |
 | `{\|` ... `\|}`      | A raw string; also `{id\|` ... `\|id}`.      |
+
+The `E` or `e` of an escape string, and the `$` that opens a
+dollar-quoted string, count only when they do not follow a *name
+character*: an ASCII letter or digit, `_`, `$`, or any non-ASCII
+character. So `foo$bar$` and `x€$y$` are names, and in
+`escape'\'`, the `'\'` is an ordinary string.
 
 So neither a `;` in the middle of a line nor one followed by a
 comment, as in `select 1; -- one`, ends a command. A `)` that has no
@@ -494,15 +501,26 @@ that are deterministic:
   * `"stores"` - tables `store_sales`, `store_returns`, `item`,
     `date_dim`, `store` and `customers` in schema `stores`, as in
     `compliance/wide_table/stores/stores.sql`.
+  * `"history"` - tables `customers` and `orders` in schema `history`,
+    as in `compliance/wide_table/history/history.sql`.
 
   Each script starts as if it began with `connect("empty")`.
   `connect` also forgets the models and views that the script has
   defined.
 
+  In the database that `connect` opens, an `ORDER BY` item that says
+  neither `NULLS FIRST` nor `NULLS LAST` sorts NULL as the largest
+  value: last for `ASC` and first for `DESC`, as *Window ORDER BY NULL
+  Placement* in `core-spec/expression_language.md` requires. DuckDB
+  puts NULL last in both directions by default, so `connect` sets
+  `default_null_order` to `nulls_last_on_asc_first_on_desc`. The
+  setting also applies to the `ORDER BY` of an aggregate function, and
+  to DuckDB functions that sort in descending order, such as
+  `list_sort(l, 'DESC')`.
+
 `createView(name, sql)`
-: Defines a view *name* whose query is *sql*. The query may define
-  measures, using `METRIC()`. A query that reads the view is
-  expanded before it is executed (see `expand`).
+: Defines a view *name* whose query is *sql*. A query that reads the
+  view is expanded before it is executed (see `expand`).
 
 `expand(sql)`
 : Returns the expansion of the query *sql*: an equivalent query
@@ -515,12 +533,29 @@ that are deterministic:
   source (a table, or a query as a derived table), and each
   `AGG(m)`, or its synonym `MEASURE(m)`, with the
   expression of *m*'s metric: its `sql`, or else its expression in
-  dialect `OSSIE_SQL_2026` or `ANSI_SQL`. A subquery or CTE that
+  dialect `ANSI_SQL`. A `metrics` entry already marks its expression
+  as a measure, so that expression is `METRIC`'s operand and must not
+  call `METRIC` itself; one that does is an error when a query
+  evaluates that metric, and no error for a query that does not. The
+  name is reserved in `OSSIE_SQL_2026` alone, so an expression read
+  from a vendor dialect may call a function of that name, and a
+  dataset's `source` may too, since a source is read by the consumer:
+  the expansion passes such a call through to the database, which
+  answers it or reports that it has no such function. Only a call is
+  reserved: a field, metric, column or view may be named `metric`. The
+  construct is an unqualified call, so a query may call a qualified
+  one, such as `main.metric(x)` or the table function
+  `main.metric(5)`, which is a function of the database; an
+  `OSSIE_SQL_2026` expression must not call the name however it is
+  written, which is what the document validator reports for one too. A
+  subquery or CTE that
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
   A `SELECT DISTINCT` that passes a measure through is an error, as
-  the specification requires.
+  the specification requires. A set operator (`UNION`, `UNION ALL`,
+  `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
+  carries an unevaluated measure is likewise an error.
 
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
@@ -532,11 +567,18 @@ that are deterministic:
   per row-identity key of *m*'s relation (its dataset's
   `primary_key`), then applies *m*'s aggregate.
 
-  The expander does not support, yet: fields whose expression is
+  The expander does not support, yet: `METRIC()`, the construct that
+  defines a measure in a query; fields whose expression is
   other than their name; in a join, measures of a subquery, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
-  evaluating them.
+  evaluating them. A query that reads a view whose query calls
+  `METRIC()` is rejected with it, however deeply the views nest.
+  `expand` and `executeExpand` expand the query they are given,
+  whatever it reads, so they report this error for a query over
+  tables alone; a SQL command is expanded only if it reads a model
+  or a view, so one that calls `METRIC()` over tables alone is
+  executed as written, and the database answers it.
 
 `executeExpand(sql)`
 : Expands the query *sql*, as `expand` does, and executes the
@@ -563,8 +605,8 @@ that are deterministic:
 
 `lower(model, query)`
 : Returns the lowering of *query*, a query of the Wide Table Query
-  Interface (Layer 3) over the model *model*, in the JSON binding of
-  Section 3.7 of `core-spec/wide_table_semantics.md`. The lowering is
+  Interface (Layer 3) over the model *model*, in the JSON query
+  representation of Section 3.7 of `core-spec/wide_table_semantics.md`. The lowering is
   the Layer 2 query of Section 5 of that specification: a `SELECT`
   over the relations of *model*, with a `LEFT JOIN` for each step of
   each path, that evaluates each metric with `AGG()`. A query whose
@@ -578,7 +620,18 @@ that are deterministic:
   lowering evaluates it with `AGG()`. A comment at the start of the
   lowering defines each such measure, as in
   `-- orders.c1 is SUM(amount)`. `executeLower` expands the lowering
-  over the model with these measures.
+  over the model with these measures. A measure taken from a metric of
+  a vendor dialect keeps that dialect, since the expression is opaque
+  to the specification, and `METRIC` is not reserved in the lowering:
+  such a metric may call a function of that name, and the call reaches
+  the lowering, or the measure it adds, as written. A metric whose
+  `sql` calls `METRIC` is rejected in either scope, as an
+  `OSSIE_SQL_2026` expression that must not, and so is a filter that
+  calls it, with `E_INVALID_QUERY`: a filter is a Layer 1 expression
+  written by the caller, not by the lowering. A view whose query calls
+  `METRIC()` is rejected as ever, including a view that the lowering
+  reads through a subquery of a metric: a view holds a query that a
+  person wrote.
 
   If *query* raises an error of Section 8, the result is an error
   whose message starts with its code, such as
@@ -614,16 +667,50 @@ that are deterministic:
   +--------+---------------+
   ```
 
+`executeJson(model, query)`
+: Lowers and executes *query*, as `executeLower` does, and returns
+  the result in the JSON result binding of Section 3.8.2 of
+  `core-spec/wide_table_semantics.md`, as a string: one line for each
+  column and each row, with the rows sorted. A column without an alias
+  is named by its expression: in this version, its reference. Its
+  `sql_name`, which the binding makes optional and `executeJson` always
+  writes, is the name of its field or metric. Both take the spelling of
+  *model*. If two columns have the
+  same name, the result is an error that starts with
+  `E_NAME_COLLISION`; it is raised only if the lowering raises no
+  error. For example:
+
+  ```
+  executeJson("retail_model", {
+    "dimensions": ["customers.region"],
+    "metrics": ["orders.total_amount"]
+  });
+  > {_|
+  {
+    "columns": [
+      {"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+      {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"}
+    ],
+    "rows": [
+      {"customers.region": "EAST", "orders.total_amount": 350},
+      {"customers.region": "WEST", "orders.total_amount": 300}
+    ]
+  }
+  |_} : string
+  ```
+
 `modelFile(name, path)`
 : Defines a model *name*, as `modelInline` does, from the file
-  *path*, which is subject to the rules of *FILE ACCESS*.
+  *path*, which is subject to the rules of *FILE ACCESS*. A path with
+  a `.json` suffix is parsed as JSON. Other files are parsed as YAML.
 
 `modelInline(name, yaml)`
 : Defines a model *name* from *yaml*, an Ossie semantic model in
   YAML, typically written as a raw string. The model's `name` must
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
-  as `scott_model.emp`.
+  as `scott_model.emp`. A query may also qualify the model schema with
+  the current DuckDB catalog, such as `memory.scott_model.emp`.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered

@@ -31,32 +31,22 @@ datasets:
     fields:
       - name: amount
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: order_id
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: order_id
+          sql: order_id
         datatype: Integer
 metrics:
   - name: total_amount
     expression:
-      nonportable_dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(sales.amount)
+      sql: SUM(sales.amount)
     datatype: Decimal
   - name: order_count
     expression:
-      nonportable_dialects:
-        - dialect: ANSI_SQL
-          expression: COUNT(sales.order_id)
+      sql: COUNT(sales.order_id)
     datatype: Integer
   - name: avg_order_value
     expression:
-      nonportable_dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(sales.amount) / NULLIF(COUNT(sales.order_id), 0)
+      sql: SUM(sales.amount) / NULLIF(COUNT(sales.order_id), 0)
     datatype: Decimal

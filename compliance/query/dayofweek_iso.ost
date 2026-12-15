@@ -1,0 +1,155 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: DAYOFWEEK is the ISO 8601 day number
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, the DAYOFWEEK part of EXTRACT and DATE_PART is the ISO
+# 8601 day number: Monday is 1 and Sunday is 7, independent of any session
+# setting. Engines number the day in three ways (Monday 1 to Sunday 7,
+# Sunday 0 to Saturday 6, Sunday 1 to Saturday 7), so an engine whose
+# numbering differs evaluates an equivalent expression. DuckDB's DAYOFWEEK
+# is Sunday 0 to Saturday 6, and the expansion uses its ISODOW.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/dayofweek_iso.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Alternative Extraction
+#     Syntax"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Monday is 1 and Sunday is 7.
+# Question: On which day of the week was each employee of department 30
+#   hired?
+# BLAKE and MARTIN were hired on a Monday, and WARD on a Sunday. The three
+# numberings give 1, 1 or 2 for a Monday and 7, 0 or 1 for a Sunday, so the
+# two rows tell them apart. EXTRACT and DATE_PART return the same number.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         EXTRACT(DAYOFWEEK FROM hiredate) AS extracted,
+         DATE_PART('dayofweek', hiredate) AS part
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  EXTRACT(ISODOW FROM hiredate) AS extracted,
+  DATE_PART('isodow', hiredate) AS part
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+-----------+------+
+| ename  | hiredate   | extracted | part |
++--------+------------+-----------+------+
+| BLAKE  | 1981-01-05 |         1 |    1 |
+| ALLEN  | 1981-02-20 |         5 |    5 |
+| WARD   | 1981-02-22 |         7 |    7 |
+| TURNER | 1981-09-08 |         2 |    2 |
+| MARTIN | 1981-09-28 |         1 |    1 |
+| JAMES  | 1981-12-03 |         4 |    4 |
++--------+------------+-----------+------+
+
+# ----------------------------------------------------------------------------
+# Days 6 and 7 are the weekend.
+# Question: Which employees were hired on a Saturday or a Sunday?
+# Under Sunday 0 to Saturday 6 the filter selects Saturday alone, and under
+# Sunday 1 to Saturday 7 it selects Friday and Saturday, which adds ALLEN
+# (1981-02-20, a Friday) and loses WARD and SCOTT.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate
+  FROM scott_model.emp
+  WHERE EXTRACT(DAYOFWEEK FROM hiredate) IN (6, 7)
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate
+FROM scott.emp
+WHERE
+  EXTRACT(ISODOW FROM hiredate) IN (6, 7)
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+
+| ename  | hiredate   |
++--------+------------+
+| WARD   | 1981-02-22 |
+| MILLER | 1982-01-23 |
+| SCOTT  | 1987-04-19 |
+| ADAMS  | 1987-05-23 |
++--------+------------+
+
+# ----------------------------------------------------------------------------
+# Day 1 is the day that DATE_TRUNC('week', ...) returns.
+# Question: Which employees were hired on the first day of a week?
+# DATE_TRUNC('week', hiredate) is the Monday of the week, so it equals
+# hiredate for the employees whose day number is 1, and for no others.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         EXTRACT(DAYOFWEEK FROM hiredate) AS day_number
+  FROM scott_model.emp
+  WHERE DATE_TRUNC('week', hiredate) = hiredate
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  EXTRACT(ISODOW FROM hiredate) AS day_number
+FROM scott.emp
+WHERE
+  DATE_TRUNC('WEEK', hiredate) = hiredate
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+------------+
+| ename  | hiredate   | day_number |
++--------+------------+------------+
+| BLAKE  | 1981-01-05 |          1 |
+| MARTIN | 1981-09-28 |          1 |
++--------+------------+------------+
+
+# End dayofweek_iso.ost

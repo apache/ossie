@@ -23,9 +23,10 @@
 -- values: the expected results depend on them.
 --
 -- Appendix B.3 names the datasets and relationships but gives no rows, so
--- the rows here are chosen for the cases. SS4 has no customer, and C3 has a
--- NULL region (Section 6, S1). The year column is d_year because YEAR is a
--- reserved word in standard SQL; the model names the field year.
+-- the rows here are chosen for the cases. SS4 has no customer, C3 has a
+-- NULL region, and return SR3 has item I9, which is not in item (Section 6,
+-- S1). The year column is d_year because YEAR is a reserved word in
+-- standard SQL; the model names the field year.
 -- stores_ambiguous_model adds store → date_dim via closing_date_id.
 -- ============================================================================
 
@@ -96,4 +97,5 @@ CREATE TABLE stores.store_returns (
 
 INSERT INTO stores.store_returns VALUES
   ('SR1', 'I1', 'D2023',  10),
-  ('SR2', 'I2', 'D2024a',  5);
+  ('SR2', 'I2', 'D2024a',  5),
+  ('SR3', 'I9', 'D2024a', 20);

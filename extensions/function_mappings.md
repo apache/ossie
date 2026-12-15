@@ -92,6 +92,41 @@ for the current filter context, and it requires a marked date table with a conti
 date range. For a row-level shift, add a number of days to the date directly, or use
 `EDATE` to shift by whole months.
 
+### Date Difference Equivalents
+
+`OSSIE_SQL_2026` defines `DATEDIFF(part, start_date, end_date)` as the number of `part`
+boundaries crossed (see [Date Difference](../core-spec/expression_language.md#date-difference)).
+
+Engines read an unspecified `DATEDIFF` in two ways: some count boundaries crossed, others count
+whole units elapsed, so `month`, `quarter`, `year` and `week` differ whenever the end is earlier
+in its period than the start, and `day`, `hour`, `minute` and `second` differ on timestamps. An
+engine whose `DATEDIFF` counts whole units elapsed evaluates an equivalent expression instead:
+
+- the same function over the truncated values, where both arguments sit on a boundary, so
+  elapsed and crossed units agree. For `month`:
+  `DATEDIFF(month, DATE_TRUNC('month', start_date), DATE_TRUNC('month', end_date))`; or
+- for `month`, `(YEAR(end_date) - YEAR(start_date)) * 12 + MONTH(end_date) - MONTH(start_date)`,
+  and for `year`, `YEAR(end_date) - YEAR(start_date)`.
+
+`DATEDIFF(day, ...)` over `DATE` values has the same result under both readings.
+
+### GREATEST and LEAST Equivalents
+
+`OSSIE_SQL_2026` supports `GREATEST` and `LEAST` as defined by SQL:2023 optional feature T054:
+the result is NULL if any argument is NULL (see
+[Comparison Functions](../core-spec/expression_language.md#comparison-functions-required)).
+
+Engines differ. Some return NULL if any argument is NULL, as T054 does. Others skip NULL
+arguments and return NULL only if every argument is NULL, so `GREATEST(1, NULL, 3)` is 3. DuckDB
+and PostgreSQL skip NULL arguments; SQLite's scalar `max` and `min` return NULL. An engine that
+skips NULL arguments evaluates an equivalent expression instead, with one `IS NULL` test for each
+argument: `CASE WHEN x IS NULL OR y IS NULL THEN NULL ELSE GREATEST(x, y) END`, and the same for
+`LEAST`.
+
+This form evaluates each argument twice, once in the test and once in the call. That is the same
+value for a column or a deterministic expression; a non-deterministic argument, such as `RANDOM()`,
+can give two different values.
+
 ### String Function Mapping
 
 | Ossie Standard | Tableau | Looker Studio | DAX | Sigma |

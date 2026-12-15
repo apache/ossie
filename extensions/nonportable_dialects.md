@@ -19,9 +19,10 @@
 
 # Dialect Extensions Catalog
 
-A registry of `dialect` tokens the community uses (see
-[`README.md`](README.md) for how these lists are used). `OSSIE_SQL_2026` is the
-only dialect the specification defines; all others are opaque to Ossie.
+A registry of `dialect` tokens the community uses in `nonportable_dialects`
+(see [`README.md`](README.md) for how these lists are used). Every token is
+opaque to Ossie. Ossie's portable expression language, `OSSIE_SQL_2026`, is
+written in an expression's top-level `sql`, not as a dialect, so it is not listed.
 
 ## Known dialects
 
@@ -34,11 +35,11 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | `CLICKHOUSE` | ClickHouse SQL |
 | `DATABRICKS` | Databricks SQL |
 | `DAX` | Data Analysis Expressions (Power BI / Analysis Services) |
+| `DUCKDB` | DuckDB SQL, also used for MotherDuck |
 | `HOLISTICS_AQL` | Holistics AQL (Analytical Query Language) |
 | `MAQL` | GoodData MAQL (Multi-Dimensional Analytical Query Language) |
 | `MDX` | Multi-Dimensional Expressions |
 | `OMNI` | Omni SQL |
-| `OSSIE_SQL_2026` | Ossie's portable SQL expression language, defined in [`expression_language.md`](../core-spec/expression_language.md) |
 | `POSTGRES` | PostgreSQL |
 | `PYICEBERG` | PyIceberg predicate strings for boolean fields; see [`dialects/pyiceberg.md`](dialects/pyiceberg.md) |
 | `REDSHIFT` | Amazon Redshift SQL |
