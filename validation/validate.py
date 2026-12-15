@@ -275,10 +275,11 @@ def _quiet_sqlglot():
 # Named sqlglot statement classes, not module paths: Drop is not a subclass of
 # DDL, Grant/Revoke/Analyze live under expressions.query, and CI installs
 # sqlglot unpinned. getattr skips names a given sqlglot version does not ship.
-# Select / Union / Subquery are not rejected here yet, although
-# core-spec/expression_language.md lists them as unsupported in expressions;
-# wrapping a failed parse as SELECT {expr} depends on parse_one accepting a
-# SELECT. Command is sqlglot's fallback for SHOW / EXPLAIN / CALL.
+# Select / Union / Subquery are not listed: wrapping a failed parse as
+# SELECT {expr} depends on parse_one accepting a SELECT. A query is rejected in
+# OSSIE_SQL_2026 by query_shape_error instead (core-spec/expression_language.md,
+# Not Supported in Expressions). Command is sqlglot's fallback for SHOW /
+# EXPLAIN / CALL.
 _SQL_STATEMENT_CLASS_NAMES = (
     "Drop",
     "Delete",
@@ -342,7 +343,8 @@ def sql_statement_kind(node: object) -> str | None:
     Field and metric values are SQL expressions (spec.md Fields / Metrics).
     parse_one accepts DROP TABLE t as one statement, so a statement-count
     check is not enough. Returns None for value expressions and for Query
-    roots (SELECT / subquery), which are not rejected here.
+    roots (SELECT / subquery); query_shape_error reports those in
+    OSSIE_SQL_2026.
     """
     if not _SQL_STATEMENT_TYPES:
         return None
@@ -1736,6 +1738,12 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
 
     def accept(node: object) -> tuple[object | None, str | None]:
         if dialect == PORTABLE_DIALECT:
+            # A query is named before the constructs inside it, so a subquery
+            # holding a `*` or an alias is reported as a subquery, and the
+            # checks that read the tree see None rather than its columns.
+            shape_error = query_shape_error(node, context)
+            if shape_error:
+                return None, shape_error
             portable_error = _portable_sql_construct_error(node, context, expr)
             if portable_error:
                 return None, portable_error
@@ -1878,10 +1886,12 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     compliance/expressions/invalid.txt is the must-reject list for a parser of
     OSSIE_SQL_2026. sqlglot still accepts INTERVAL (Postgres / BigQuery date
     arithmetic; portable date add is DATEADD), an empty IN list, juxtaposition
-    parsed as an alias (`a b`, `a IS`), and DISTINCT with no argument. SELECT
-    stays deferred. Vendor dialects are not checked here, so a Postgres
-    INTERVAL or BigQuery DATE_ADD(..., INTERVAL ...) dialect entry still
-    passes. getattr skips names a given sqlglot version does not ship.
+    parsed as an alias (`a b`, `a IS`), and DISTINCT with no argument. A query
+    (a subquery, a set operation, a clause on the root SELECT) is reported by
+    `query_shape_error`, which runs first. Vendor dialects are not checked
+    here, so a Postgres INTERVAL or BigQuery DATE_ADD(..., INTERVAL ...)
+    dialect entry still passes. getattr skips names a given sqlglot version
+    does not ship.
 
     A ranking or offset function without an OVER clause is rejected too, and so
     is a call to METRIC, which expression_language.md reserves for metric
@@ -1944,7 +1954,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     if in_cls is not None:
         for node in tree.find_all(in_cls):
             # A subquery IN stores the query and has no value list; empty IN ()
-            # is the list with no expressions. Subqueries stay deferred.
+            # is the list with no expressions. query_shape_error reports the
+            # subquery before this check runs.
             if node.args.get("query") is not None:
                 continue
             if not node.args.get("expressions"):
@@ -1959,7 +1970,7 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         select_cls = getattr(exp, "Select", None)
         for node in tree.find_all(distinct_cls):
             # SELECT DISTINCT stores an empty Distinct on Select.args["distinct"];
-            # top-level SELECT queries stay deferred.
+            # query_shape_error reports that as a DISTINCT clause first.
             if select_cls is not None and isinstance(node.parent, select_cls):
                 continue
             if node.args.get("this") is None and not node.args.get("expressions"):
@@ -2179,9 +2190,7 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     function, an unparenthesised chained comparison, and vendor syntax the
     grammar has no rule for are errors.
     """
-    tree, error = _parse_sql_expression(expr, dialect, context)
-    if error is None and tree is not None and dialect == PORTABLE_DIALECT:
-        return query_shape_error(tree, context)
+    _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
 
 
