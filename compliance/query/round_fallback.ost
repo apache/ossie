@@ -17,44 +17,67 @@
 # ============================================================================
 # Compliance query: the fallback for ROUND on exact decimals
 #
-# Run from the repository root with:
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# ROUND breaks ties away from zero. The equivalent expression in Numeric
+# Semantics scales the absolute value, rounds it and restores the sign.
+# The ties at 0.125 distinguish this rule from rounding to even. At 0.285
+# and 1.005, scaling in binary floating point can fall just below the tie.
+#
+# Run, from the root of the repository:
 #   uv run --project ost ost -d compliance compliance/query/round_fallback.ost
 #
-# Spec: core-spec/expression_language.md, "Numeric Semantics"
+# References:
+#   * Spec: core-spec/expression_language.md, "Numeric Semantics"
 # ============================================================================
 
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
 connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
 modelFile("scott_model", "scott/scott_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
 # Compare the fallback formula with ROUND at two decimal places.
 # Question: How do the two expressions round exact ties and their neighbors?
-# Scaling the absolute values by 100 gives 12.5 twice, then 12.4 and 12.6.
-# At 12.5 the fallback adds one before restoring the sign, so the ties
-# give -0.13 and 0.13. Rounding to even would give -0.12 and 0.12.
+# The first SELECT checks both signs of a tie and its neighbors.
+# The second checks both signs of ties that are not exact in DOUBLE.
 # ----------------------------------------------------------------------------
 executeExpand(
   WITH inputs AS (
-    SELECT deptno,
-           CASE deptno
+    SELECT CASE deptno
              WHEN 10 THEN -0.125
              WHEN 20 THEN  0.125
              WHEN 30 THEN  0.124
              WHEN 40 THEN  0.126
            END AS x
     FROM scott_model.dept
+    UNION ALL
+    SELECT CASE deptno
+             WHEN 10 THEN -0.285
+             WHEN 20 THEN  0.285
+             WHEN 30 THEN -1.005
+             WHEN 40 THEN  1.005
+           END AS x
+    FROM scott_model.dept
   ), scaled AS (
-    SELECT deptno, x, ABS(x) * 100 AS y
+    SELECT x, ABS(x) * 100 AS y
     FROM inputs
   )
-  SELECT deptno, ROUND(x, 2) AS rounded,
+  SELECT x, ROUND(x, 2) AS rounded,
          SIGN(x) * (FLOOR(y) + CASE WHEN y - FLOOR(y) >= 0.5 THEN 1 ELSE 0 END) / 100 AS fallback
   FROM scaled
-  ORDER BY deptno);
+  ORDER BY x);
 > {_|
 WITH inputs AS (
   SELECT
-    deptno,
     CASE deptno
       WHEN 10
       THEN -0.125
@@ -66,28 +89,46 @@ WITH inputs AS (
       THEN 0.126
     END AS x
   FROM scott.dept
+  UNION ALL
+  SELECT
+    CASE deptno
+      WHEN 10
+      THEN -0.285
+      WHEN 20
+      THEN 0.285
+      WHEN 30
+      THEN -1.005
+      WHEN 40
+      THEN 1.005
+    END AS x
+  FROM scott.dept
 ), scaled AS (
   SELECT
-    deptno,
     x,
     ABS(x) * 100 AS y
   FROM inputs
 )
 SELECT
-  deptno,
+  x,
   ROUND(x, 2) AS rounded,
   SIGN(x) * (
     FLOOR(y) + CASE WHEN y - FLOOR(y) >= 0.5 THEN 1 ELSE 0 END
   ) / 100 AS fallback
 FROM scaled
 ORDER BY
-  deptno
+  x
 |_} : string
 +--------+---------+----------+
-| deptno | rounded | fallback |
+| x      | rounded | fallback |
 +--------+---------+----------+
-|     10 |   -0.13 |    -0.13 |
-|     20 |    0.13 |     0.13 |
-|     30 |    0.12 |     0.12 |
-|     40 |    0.13 |     0.13 |
+| -1.005 |   -1.01 |    -1.01 |
+| -0.285 |   -0.29 |    -0.29 |
+| -0.125 |   -0.13 |    -0.13 |
+|  0.124 |    0.12 |     0.12 |
+|  0.125 |    0.13 |     0.13 |
+|  0.126 |    0.13 |     0.13 |
+|  0.285 |    0.29 |     0.29 |
+|  1.005 |    1.01 |     1.01 |
 +--------+---------+----------+
+
+# End round_fallback.ost
