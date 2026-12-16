@@ -44,10 +44,14 @@ candidate number. RC numbers exist only on git tags.
 | Release tag | `apache-ossie-0.3.0-incubating` |
 | Distribution directory | `https://downloads.apache.org/incubator/ossie/0.3.0-incubating/` |
 
-The release is named `0.3.0-incubating`, as other podlings name theirs in ATR. The sources
-declare plain `0.3.0`, for two reasons. Python package versions cannot contain
-`-incubating`. The specification version is also written into every Ossie document, and
-should not change when the project leaves the Incubator.
+The release is named `0.3.0-incubating` in ATR, the same as the archive and the distribution
+directory. ATR accepts this form, but it does not require it: it requires `incubating` only in
+artifact file names, and podlings that started releasing through ATR mostly name the release
+with the plain version (`0.3.0`). The PPMC can choose either form. The publish location in the
+[project settings](#project-once-by-a-ppmc-member) must then match it. The sources declare
+plain `0.3.0`, for two reasons. Python package versions cannot contain `-incubating`. The
+specification version is also written into every Ossie document, and should not change when
+the project leaves the Incubator.
 
 The tooling in this directory:
 
@@ -89,18 +93,27 @@ On Ossie's committee page in ATR:
   read-only in ATR and key uploads are refused. Switch to *Automatically update the
   committee's KEYS file*. ATR then creates and maintains
   `https://downloads.apache.org/incubator/ossie/KEYS` from the keys release managers upload.
+  The third mode, *Manually upload KEYS files in ATR*, keeps the keys in ATR but leaves
+  publishing the `KEYS` file to the PPMC.
 
 On Ossie's project settings (release policy) in ATR:
 
-- **Metadata → Repositories:** `https://github.com/apache/ossie` only. ATR then compares
-  each source archive against the commit it was built from. If more than one repository is
-  listed, ATR cannot record a single commit for the release. Each source archive must then be
-  declared with its repository and commit under *Tools*, or ATR raises a concern.
-- **Compose → Source artifact paths:** `*-src.tar.gz`. Leave the RAT exclusion fields empty,
-  because the archive carries its own `.rat-excludes` at its root. ATR reads RAT exclusions
-  only from there and scans only the folder that contains it.
+- **Metadata → Repositories:** `https://github.com/apache/ossie` only. Remove any other
+  repository listed there, such as `apache/ossie-converters`. ATR then compares each source
+  archive against the commit it was built from. If more than one repository is listed, ATR
+  cannot record a single commit for the release. Each source archive must then be declared
+  with its repository and commit under *Tools*, or ATR raises a concern.
+- **Compose → RAT source excludes** and **RAT excludes URL:** leave them empty. The archive
+  carries its own `.rat-excludes` at its root, which takes precedence over both fields, and
+  ATR scans only the folder that contains it. ATR recognises `*-src.tar.gz` as a source
+  archive by its name, so no path needs configuring.
 - **Vote → Default vote recipient:** `dev@ossie.apache.org`, with a minimum voting period
   of 72 hours.
+- **Finish → Default publish location:** `{{VERSION}}`, so that release `0.3.0-incubating` is
+  published to `incubator/ossie/0.3.0-incubating/`. If the release is named with the plain
+  version, use `{{VERSION}}-incubating`. Left empty, ATR publishes every release straight into
+  `incubator/ossie/` with no version directory. Set this before the first release: ATR cannot
+  move files once it has published them.
 - **Finish → Default announce recipient:** `announce@apache.org`, with
   `dev@ossie.apache.org` in CC.
 - **Finish → Announce release template:** the default describes the release as "a stable
@@ -179,10 +192,16 @@ Pass `-k` while Ossie's `KEYS` file is not yet published. After that the default
      repository, declare the archive's repository and commit under *Tools* instead.
    - **rsync:** the upload page shows the exact command, which has this shape:
      `rsync -av -e 'ssh -p 2222' dist/0.3.0-incubating/ <asf-uid>@releases.apache.org:/<project-key>/0.3.0-incubating/`.
-     rsync does not carry a source commit. Record the commit afterwards, or the source
-     comparison check raises a concern that must be noted before the vote.
+     rsync does not carry a source commit.
    - **ATR client:** `atr upload` or `atr rsync`. See the
-     [client guide](https://releases.apache.org/docs/client-guide).
+     [client guide](https://releases.apache.org/docs/client-guide). The client has no option
+     for the source commit either.
+
+   After an rsync or client upload, record the commit through ATR's API:
+   `POST /api/release/commit` with the project, the version and the full 40-character
+   commit, for example with `atr api post`. There is no web form for it. Without a commit,
+   the source comparison check raises a concern that must be acknowledged before the vote.
+   See [Source commit](https://releases.apache.org/docs/uploading-files#source-commit).
 3. Review the check results. *Blockers* must be fixed. *Concerns* must be acknowledged before
    a vote can start. The source comparison reports the archive as a valid subset of the
    GitHub checkout, because `.github/` and `.asf.yaml` are left out of it on purpose (see
@@ -203,7 +222,10 @@ Start the vote from the compose page:
 
 Make sure the vote email names the RC tag, its commit and the fingerprint of your signing
 key, and links to [Verifying a release candidate](#verifying-a-release-candidate). If the default template
-does not, customise the *Start vote template* in the project's Vote settings.
+does not, customise the *Start vote template* in the project's Vote settings. In templates,
+`{{TAG}}` is the tag of ATR's revision, not the git tag, so write the RC tag out. ATR refuses
+to start round 1 if the template uses `{{COMMIT}}` or `{{TAG}}` and the release has no value
+for it, because nobody sees the round 2 email before ATR sends it.
 
 The vote passes with at least three binding +1 votes from the PPMC and more +1 than -1
 votes. Check ATR's tally against the thread, then resolve the vote as *passed*. ATR starts
@@ -283,18 +305,23 @@ Central to download it) apart from files without a license header.
 
 Running the script is not a substitute for reviewing the candidate. Read `LICENSE` and
 `NOTICE`, look for bundled third-party material, and try the specification and tooling. Then
-vote on the list, or in ATR if the vote uses Trusted mode.
+vote on the list, or on the candidate's vote page in ATR. Podlings cannot use ATR's
+streamlined voting, so both rounds are held on the mailing lists.
 
-## Trusted Publishing
+## Uploads from GitHub Actions
 
 ATR can also accept uploads straight from a GitHub Actions workflow, through
 `apache/tooling-actions/upload-to-atr`, with no long-lived credential. This needs:
 
 - approval from the ASF Security team;
-- reproducible builds, rebuilt on trusted hardware before the vote completes;
-- an Infra-issued *Automated Release Signing* key, held as a repository secret;
-- the workflow paths registered in the project's Trusted Publishing settings in ATR.
+- reproducible builds, rebuilt independently on hardware under the release manager's control
+  before the vote completes;
+- an Infra-issued *Automated Release Signing* key, held as a repository secret and added to
+  Ossie's `KEYS` file;
+- *Allow uploads from GitHub Actions* ticked by a PPMC member on the committee page in ATR;
+- `apache/ossie` listed in the project's *Repositories*. Workflow paths, branches and tags can
+  optionally be restricted under the project's *Advanced settings*.
 
 The source archive is built with `git archive` from a commit, so repeated builds of the same
 commit on the same machine produce identical bytes. This is a starting point for that
-process. See [Trusted Publishing](https://releases.apache.org/docs/trusted-publishing).
+process. See [Uploads from GitHub Actions](https://releases.apache.org/docs/github-actions-uploads).

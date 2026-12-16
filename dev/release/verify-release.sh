@@ -278,6 +278,7 @@ if [ "$RUN_TESTS" = true ]; then
     run uv run validation/validate.py examples/flights.semantic_model.yaml
     run uv run validation/validate.py examples/flights.mapping.yaml --schema ontology/mapping.json
     run uv run validation/validate.py examples/renamed_fields.yaml
+    run uv run validation/validate.py examples/dataset_sources.yaml
     run uv run validation/validate.py examples/minimal.yaml
     run uv run validation/validate.py examples/minimal.json
     run uv run validation/validate.py examples/foaf_owl_import.yaml --schema ontology/ontology.json
