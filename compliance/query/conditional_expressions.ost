@@ -1,0 +1,77 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: NOT IN lists and simple CASE expressions
+#
+# Run from the repository root:
+#   uv run --project ost ost -d compliance compliance/query/conditional_expressions.ost
+#
+# Reference: core-spec/expression_language.md, "Supported SQL Constructs" and
+# "CASE Expression"
+# ============================================================================
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# Question: Which departments are neither 10 nor 30?
+# The fixture contains departments 10, 20, 30, and 40. Both values in the
+# exclusion list are present, so the query must return precisely 20 and 40.
+executeExpand(
+  SELECT deptno
+  FROM scott_model.dept
+  WHERE deptno NOT IN (10, 30)
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno
+FROM scott.dept
+WHERE
+  NOT deptno IN (10, 30)
+ORDER BY
+  deptno
+|_} : string
++--------+
+| deptno |
++--------+
+|     20 |
+|     40 |
++--------+
+
+# Question: Which labels does a simple CASE assign to each department?
+# Departments 10 and 30 match different WHEN values. Departments 20 and 40
+# match neither, so both use the ELSE value.
+executeExpand(
+  SELECT deptno,
+         CASE deptno WHEN 10 THEN 'first' WHEN 30 THEN 'third' ELSE 'other' END AS department_label
+  FROM scott_model.dept
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  CASE deptno WHEN 10 THEN 'first' WHEN 30 THEN 'third' ELSE 'other' END AS department_label
+FROM scott.dept
+ORDER BY
+  deptno
+|_} : string
++--------+------------------+
+| deptno | department_label |
++--------+------------------+
+|     10 | first            |
+|     20 | other            |
+|     30 | third            |
+|     40 | other            |
++--------+------------------+

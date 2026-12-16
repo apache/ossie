@@ -114,6 +114,7 @@ Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
 query, rather than a rule of the Relational Query Interface:
 [`commission_percentiles.ost`](commission_percentiles.ost),
+[`conditional_expressions.ost`](conditional_expressions.ost),
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
 [`decimal_division.ost`](decimal_division.ost),
 [`distinct_join.ost`](distinct_join.ost),
