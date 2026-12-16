@@ -621,7 +621,7 @@ because the rules are fixed a converter can emit it:
 | `DEGREES` | `DEGREES(radians)` | Convert radians to degrees |
 | `PI` | `PI()` | Value of π |
 
-Ossie supports `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `SINH`, `COSH`, and `TANH` as defined by SQL:2016 (ISO/IEC 9075-2:2016) optional feature T622, Trigonometric functions. `SINH(x)`, `COSH(x)`, and `TANH(x)` are the hyperbolic sine, cosine, and tangent of `x`, where `x` is a number, not an angle. A NULL argument gives a NULL result. `ATAN2` and the inverse hyperbolic functions are not part of T622.
+Where an implementation supports `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `SINH`, `COSH`, and `TANH`, they follow SQL:2016 (ISO/IEC 9075-2:2016) optional feature T622, Trigonometric functions. `SINH(x)`, `COSH(x)`, and `TANH(x)` are the hyperbolic sine, cosine, and tangent of `x`, where `x` is a number, not an angle. A NULL argument gives a NULL result. `ATAN2` and the inverse hyperbolic functions are not part of T622. The result of an overflow (such as `COSH(1000)`) or of an argument outside a function's domain (such as `ASIN(2)`) is not specified yet; the T622 reference does not imply a particular error or value for these cases.
 
 ### Comparison Functions (REQUIRED)
 
