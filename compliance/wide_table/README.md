@@ -26,7 +26,7 @@ Compliance tests for the
 expected results come from the examples of the specification: Section 1.3,
 Section 5.2, Section 6.1, and Appendix B. Appendix B.3 gives no rows, so the
 `stores` data is chosen for its cases, and their expected results follow from
-it.
+it. The `history` data is also chosen for its cases.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are to be
 interpreted as described in BCP 14
@@ -44,6 +44,8 @@ Layout
 | [`stores/stores.sql`](stores/stores.sql) | Schema and data: store_sales, store_returns, item, date_dim, store, and customers (Appendix B.3; unmatched home rows) |
 | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | Ossie model over `stores.sql` with one path from `store_sales` to `date_dim` |
 | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | Same as `stores_model`, plus `store` to `date_dim` through `closing_date_id` |
+| [`history/history.sql`](history/history.sql) | Schema and data: customers, with a row for each version, and orders (data that violates the declared cardinality) |
+| [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | Ossie model over `history.sql` |
 | `<case>.ost` | A case, as a script for the [`ost`](../../ost/docs/ost.md) test runner |
 
 Cases `a*` return rows. Cases `e*` raise an error. `e01` to `e19` follow the
@@ -55,7 +57,12 @@ and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 17). `a22` and `e26` use the
 `a24` tests that an empty list of filters is the same as no filter
 (Section 3.4). `a09`, `a25`, and `a26` test the column names of the SQL result
 binding (Section 3.8.1): default names and aliases, and equal names within a
-branch and across branches.
+branch and across branches. `a27`, `a28`, and `e29` to `e31` test the JSON
+result binding (Section 3.8.2): metrics of the same name, aliases and the
+model's spelling, equal names from aliases and from an entry listed twice,
+and an error of Section 8 before an error of the binding. `a29` to `a31` use
+the `history` data and test data that violates the declared cardinality
+(Section 4; Section 6, S2): with a dimension, with a filter, and with both.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -76,9 +83,10 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a26`, `e01` to `e09`, `e11` to `e21`, `e26` to `e28` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
+| [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
 and visit matches a customer, so no NULL groups arise from unmatched home rows.
@@ -101,6 +109,13 @@ so `store_sales` has two paths to `date_dim`. Cases `e24` and `e25` use this
 model; `a19` and `a20` are the same queries on `stores_model` and succeed.
 `a21` also uses this model and succeeds: `E_AMBIGUOUS_PATH` applies only to
 paths between datasets that the lowering joins.
+
+In the other fixtures, every dataset that a step ends at has a primary key, so
+the data satisfies the declared cardinality. In the `history` data it does not:
+`customers` has a row for each version of a customer, and
+`orders_to_customers` declares `ManyToOne`. Both rows of customer C1 are in
+the same region and segment, so a join without de-duplication counts its orders
+twice in one group. The rows of C2 differ, so its order counts in two regions.
 
 Scripts
 -------
@@ -140,6 +155,12 @@ executes the expansion. Its expected output is one of:
   the engine MUST raise, and the message of the `ost` lowering. The case
   requires only the code.
 
+Cases `a27`, `a28`, and `e29` to `e31` call `executeJson` instead. It runs
+the query as `executeLower` does, and writes the result in the JSON result
+binding (Section 3.8.2), with the rows sorted, or raises an error. `e29` and
+`e30` expect `E_NAME_COLLISION`, an error of the binding rather than of
+Section 8; `e31` expects the error of Section 8 that comes before it.
+
 A case that `ost` cannot run yet is preceded by `skip`, with the URL of the
 issue that tracks the gap. `ost` does not run it, and keeps its expected
 output as written. A pull request that fixes the issue removes the `skip`, and
@@ -164,6 +185,11 @@ is stricter: it compares the text of each cell, so a script that expects
 - The header asserts the SQL result binding (Section 3.8.1). The number and
   order of the columns, and the rows, assert Section 3.6. An implementation
   with another result binding compares the columns by position only.
+- In `a27` and `a28`, `columns` and the keys of each row assert the JSON
+  result binding (Section 3.8.2). Rows are compared as above, in any order.
+  `sql_name` is optional, so an implementation that omits it is compared on
+  the other members, and one that returns the rows in another encoding is
+  compared on `columns` and on the rows, as for the SQL result binding.
 - A number is an exact numeric, unless its column is a metric that returns an
   approximate numeric. Among these cases only `revenue_per_customer` is one
   (`162.50` in `a08_model_metric_components`, and in `a09_aliases`), because its expression casts the

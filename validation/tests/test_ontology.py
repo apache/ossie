@@ -635,46 +635,50 @@ def test_mapping_document_rejects_a_mapping_that_maps_nothing(offline, mapping_s
     assert _VALIDATE.validate_schema(document, mapping_schema)
 
 
-def test_mapping_document_accepts_either_side_of_each_pair(offline, mapping_schema):
+def test_mapping_document_accepts_either_side_of_each_pair(offline, mapping_schema, tmp_path):
     """The alternative to the one the base document uses is equally valid."""
-    document = _mapping_document()
+    document = _write_mapping_set(tmp_path)
     document["concept_mappings"][0]["object_mappings"].append(
-        {"referent_mappings": [{"relationship": "placed_by", "expression": "orders.cust"}]}
+        {"referent_mappings": [{"relationship": "customer", "expression": "orders.customer_id"}]}
     )
     document["concept_mappings"].append(
         {
             "concept": "Customer",
-            "link_mappings": [{"object_mapping": {"expression": "customers.id"}}],
+            "link_mappings": [{"object_mapping": {"expression": "orders.customer_id"}}],
         }
     )
 
     assert not _VALIDATE.validate_schema(document, mapping_schema)
+    # The document also resolves against the sales ontology and model, so it stays a valid example.
+    assert _cross_check(tmp_path, mapping_schema, document) == []
 
 
-def test_mapping_document_accepts_both_sides_of_each_pair(offline, mapping_schema):
+def test_mapping_document_accepts_both_sides_of_each_pair(offline, mapping_schema, tmp_path):
     """The rule is at least one, not exactly one, which is why it is `anyOf`.
 
     `ontology.md` makes each property required only when the other is absent, so a
     mapping carrying both is not forbidden. `oneOf` would reject this document.
     """
-    document = _mapping_document()
+    document = _write_mapping_set(tmp_path)
     document["concept_mappings"][0].update(
         object_mappings=[
             {
                 "expression": "orders.order_id",
                 "referent_mappings": [
                     {
-                        "relationship": "placed_by",
-                        "expression": "orders.cust",
-                        "referent_mappings": [{"relationship": "code", "expression": "customers.id"}],
+                        "relationship": "customer",
+                        "expression": "orders.customer_id",
+                        "referent_mappings": [{"relationship": "nr", "expression": "orders.customer_id"}],
                     }
                 ],
             }
         ],
-        link_mappings=[{"object_mapping": {"expression": "customers.id"}}],
+        link_mappings=[{"object_mapping": {"expression": "orders.order_id"}}],
     )
 
     assert not _VALIDATE.validate_schema(document, mapping_schema)
+    # The document also resolves against the sales ontology and model, so it stays a valid example.
+    assert _cross_check(tmp_path, mapping_schema, document) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1579,24 +1583,45 @@ def test_mapping_relationship_prefix_names_the_mapped_concept(offline, mapping_s
     ]
 
 
-def test_mapping_nested_referents_need_a_role_to_resolve_on(offline, mapping_schema, tmp_path):
-    mapping = _write_mapping_set(tmp_path)
-    mapping["concept_mappings"][0]["object_mappings"] = [
-        {
-            "referent_mappings": [
-                {
-                    "relationship": "active",
-                    "referent_mappings": [{"relationship": "nr", "expression": "orders.order_id"}],
-                }
-            ]
-        }
+@pytest.mark.parametrize(("name", "arity"), [("active", 1), ("Order.shipped", 3)])
+@pytest.mark.parametrize("nested", [False, True], ids=["expression", "nested"])
+def test_referent_mapping_requires_a_binary_relationship(offline, mapping_schema, tmp_path, name, arity, nested):
+    ontology = _sales_ontology()
+    order = next(c for c in ontology["concepts"] if c["name"] == "Order")
+    _set_relationship(order, "shipped", "Customer", "Integer")
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    referent = {"relationship": name}
+    if nested:
+        # Do not try to resolve a child on the last role of a non-binary relationship.
+        referent["referent_mappings"] = [{"relationship": "nr", "expression": "orders.order_id"}]
+    else:
+        referent["expression"] = "orders.order_id"
+    mapping["concept_mappings"][0]["object_mappings"] = [{"referent_mappings": [referent]}]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
+        f"relationship '{name}' has arity {arity} but a referent mapping requires a binary relationship",
     ]
 
-    errors = _cross_check(tmp_path, mapping_schema, mapping)
 
-    assert errors == [
-        "[Reference] concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
-        "relationship 'active' has no role for its referent_mappings to resolve on",
+def test_nested_referent_checks_the_inherited_relationship(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    party = next(c for c in ontology["concepts"] if c["name"] == "Party")
+    _set_relationship(party, "registered", "String", "Integer")
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    customer = {
+        "relationship": "customer",
+        "referent_mappings": [
+            {"relationship": "Party.nr", "expression": "orders.customer_id"},
+            {"relationship": "registered", "expression": "orders.customer_id"},
+        ],
+    }
+    mapping["concept_mappings"][0]["object_mappings"] = [{"referent_mappings": [customer]}]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0 "
+        "-> referent_mappings -> 1: relationship 'registered' has arity 3 but a referent mapping "
+        "requires a binary relationship",
     ]
 
 
@@ -1617,6 +1642,273 @@ def test_mapping_link_level_matches_relationship_arity(offline, mapping_schema, 
         "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0: relationship "
         "'active' has arity 1 but is named at level 2",
     ]
+
+
+def test_mapping_link_arity_error_is_not_followed_by_a_role_error(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
+    _set_relationship(order, "sold_to_for", "Customer", "Decimal")
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    # Customer plays the middle role, which a level-2 child does not fill: only the level is wrong.
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {
+            "object_mapping": {"expression": "orders.order_id"},
+            "relationship": "active",
+            "children": [
+                {
+                    "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+                    "relationship": "sold_to_for",
+                }
+            ],
+        }
+    ]
+
+    errors = _cross_check(tmp_path, mapping_schema, mapping)
+
+    assert errors == [
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0: relationship "
+        "'sold_to_for' has arity 3 but is named at level 2",
+    ]
+
+
+def test_mapping_link_object_plays_the_relationships_last_role(offline, mapping_schema, tmp_path):
+    mapping = _write_mapping_set(tmp_path)
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {
+            "object_mapping": {"expression": "orders.order_id"},
+            "relationship": "active",
+            "children": [
+                {
+                    "object_mapping": {"concept": "Integer", "expression": "orders.order_id"},
+                    "relationship": "total",
+                }
+            ],
+        }
+    ]
+
+    errors = _cross_check(tmp_path, mapping_schema, mapping)
+
+    assert errors == [
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0 -> object_mapping: "
+        "concept 'Integer' does not play role 'Decimal'",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("named", "expected"),
+    [
+        ("Customer", []),
+        (
+            "Integer",
+            [
+                "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0 -> object_mapping: "
+                "concept 'Integer' does not play role 'Any'",
+            ],
+        ),
+    ],
+    ids=["entity", "value-type"],
+)
+def test_mapping_link_any_role_takes_every_entity_type(offline, mapping_schema, tmp_path, named, expected):
+    """Every entity type implicitly extends Any (ontology.md, Extends); a value type does not."""
+    ontology = _sales_ontology()
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
+    _set_relationship(order, "related_to", "Any")
+    _set_relationship(order, "customer_for", "Customer", "Decimal")
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {
+            "object_mapping": {"expression": "orders.order_id"},
+            "relationship": "active",
+            "children": [
+                {
+                    "object_mapping": {"concept": named, "expression": "orders.customer_id"},
+                    "relationship": "related_to",
+                    # (Order, Customer, Decimal) extends (Order, Any).
+                    "children": [
+                        {
+                            "object_mapping": {"concept": "Decimal", "expression": "orders.order_id"},
+                            "relationship": "customer_for",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == expected
+
+
+def test_mapping_link_child_extends_the_parent_tuple(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
+    order["relationships"].extend(
+        [
+            {
+                "name": "sold_to_for",
+                "roles": [{"concept": "Customer"}, {"concept": "Decimal"}],
+                "verbalizes": ["{Order} sold to {Customer} for {Decimal}"],
+            },
+            {
+                "name": "returned_in_for",
+                "roles": [{"concept": "Integer"}, {"concept": "Decimal"}],
+                "verbalizes": ["{Order} returned in {Integer} for {Decimal}"],
+            },
+        ]
+    )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {
+            "object_mapping": {"expression": "orders.order_id"},
+            "relationship": "active",
+            "children": [
+                {
+                    "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+                    "relationship": "customer",
+                    "children": [
+                        {
+                            "object_mapping": {"concept": "Decimal", "expression": "orders.order_id"},
+                            "relationship": "returned_in_for",
+                        },
+                        {
+                            "object_mapping": {"concept": "Decimal", "expression": "orders.order_id"},
+                            "relationship": "sold_to_for",
+                        },
+                    ],
+                }
+            ],
+        }
+    ]
+
+    errors = _cross_check(tmp_path, mapping_schema, mapping)
+
+    assert errors == [
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0 -> children -> 0: "
+        "relationship 'returned_in_for' does not extend the parent tuple (Order, Customer)",
+    ]
+
+
+def test_mapping_link_object_accepts_a_subtype_of_the_role(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
+    order["relationships"].append(
+        {
+            "name": "buyer",
+            "roles": [{"concept": "Party"}],
+            "verbalizes": ["{Order} is bought by {Party}"],
+        }
+    )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {
+            "object_mapping": {"expression": "orders.order_id"},
+            "relationship": "active",
+            "children": [
+                {
+                    "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+                    "relationship": "buyer",
+                }
+            ],
+        }
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
+def test_mapping_link_object_accepts_a_supertype_at_the_root(offline, mapping_schema, tmp_path):
+    """Contractor-style: the subtype has no identify_by, so the root names the supertype."""
+    ontology = _sales_ontology()
+    concepts = {component["name"]: component for component in ontology["concepts"]}
+    concepts["Party"]["identify_by"] = ["nr"]
+    del concepts["Customer"]["identify_by"]
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append(
+        {
+            "concept": "Customer",
+            "link_mappings": [
+                {
+                    "object_mapping": {
+                        "concept": "Party",
+                        "referent_mappings": [{"relationship": "nr", "expression": "orders.customer_id"}],
+                    }
+                }
+            ],
+        }
+    )
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
+def test_mapping_link_child_extends_the_parent_tuple_through_a_subtype(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
+    order["relationships"].append(
+        {
+            "name": "party_for",
+            "roles": [{"concept": "Party"}, {"concept": "Decimal"}],
+            "verbalizes": ["{Order} billed to {Party} for {Decimal}"],
+        }
+    )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {
+            "object_mapping": {"expression": "orders.order_id"},
+            "relationship": "active",
+            "children": [
+                {
+                    "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+                    "relationship": "customer",
+                    "children": [
+                        {
+                            "object_mapping": {"concept": "Decimal", "expression": "orders.order_id"},
+                            "relationship": "party_for",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
+def test_mapping_link_child_extends_the_parent_tuple_through_a_supertype(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(component for component in ontology["concepts"] if component["name"] == "Order")
+    order["relationships"].extend(
+        [
+            {
+                "name": "buyer",
+                "roles": [{"concept": "Party"}],
+                "verbalizes": ["{Order} is bought by {Party}"],
+            },
+            {
+                "name": "bought_by_for",
+                "roles": [{"concept": "Customer"}, {"concept": "Decimal"}],
+                "verbalizes": ["{Order} bought by {Customer} for {Decimal}"],
+            },
+        ]
+    )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {
+            "object_mapping": {"expression": "orders.order_id"},
+            "relationship": "active",
+            "children": [
+                {
+                    "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+                    "relationship": "buyer",
+                    "children": [
+                        {
+                            "object_mapping": {"concept": "Decimal", "expression": "orders.order_id"},
+                            "relationship": "bought_by_for",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
 
 
 @pytest.mark.parametrize(

@@ -43,6 +43,7 @@ from ossie import (
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
+    OssieTableSource,
     OssieTimeGranularity,
     OssieVendor,
 )
@@ -488,6 +489,7 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
         "Field": OssieField,
         "FieldExtendedMetadata": OssieFieldExtendedMetadata,
         "Dataset": OssieDataset,
+        "TableSource": OssieTableSource,
         "Relationship": OssieRelationship,
         "Metric": OssieMetric,
         "MetricExtendedMetadata": OssieMetricExtendedMetadata,
@@ -576,6 +578,7 @@ def test_is_time_may_be_omitted() -> None:
 _CONSTRAINED_NODES = {
     "SemanticModel": OssieSemanticModel,
     "Dataset": OssieDataset,
+    "TableSource": OssieTableSource,
     "Field": OssieField,
     "Metric": OssieMetric,
     "Relationship": OssieRelationship,
@@ -812,6 +815,54 @@ def test_relationship_columns_equal_length() -> None:
 def test_semantic_model_datasets_min_length() -> None:
     with pytest.raises(ValidationError):
         OssieSemanticModel(name="model", datasets=[])
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("db.s.orders", str),
+        ("SELECT * FROM orders", str),
+        ({"kind": "table", "identifier": ["db", "s", "orders"]}, OssieTableSource),
+    ],
+)
+def test_dataset_source_forms_parse_by_kind(source: object, expected: type) -> None:
+    dataset = OssieDataset.model_validate({"name": "orders", "source": source})
+
+    assert isinstance(dataset.source, expected)
+
+
+@pytest.mark.parametrize("kind", ["view", "query", "file"])
+def test_dataset_source_rejects_unknown_kind(kind: str) -> None:
+    with pytest.raises(ValidationError, match="'table'"):
+        OssieDataset.model_validate({"name": "o", "source": {"kind": kind, "identifier": ["x"]}})
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [["orders"], ["prod", "sales", "eu.orders"], ["Sales", "my table", '"quoted"'], ["a", "a"]],
+)
+def test_table_identifier_parts_round_trip_unchanged(identifier: list[str]) -> None:
+    source = {"kind": "table", "identifier": identifier}
+
+    dataset = OssieDataset.model_validate({"name": "orders", "source": source})
+
+    assert dataset.source.identifier == identifier
+    assert dataset.model_dump(exclude_none=True)["source"] == source
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    ["db.s.orders", [], ["db", ""], ["db", 2024], ["db", None], [{"name": "orders", "level": "table"}]],
+)
+def test_table_identifier_must_be_a_list_of_non_empty_strings(identifier: object) -> None:
+    with pytest.raises(ValidationError):
+        OssieDataset.model_validate({"name": "o", "source": {"kind": "table", "identifier": identifier}})
+
+
+@pytest.mark.parametrize("extra", [{"connection": "prod"}, {"qualification": "relative"}])
+def test_table_source_rejects_extra_keys(extra: dict) -> None:
+    with pytest.raises(ValidationError):
+        OssieTableSource.model_validate({"kind": "table", "identifier": ["db", "orders"], **extra})
 
 
 # ---------------------------------------------------------------------------
