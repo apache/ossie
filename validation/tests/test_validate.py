@@ -1201,6 +1201,14 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
         (
+            "ROW_NUMBER() OVER (PARTITION BY a > 0 = TRUE ORDER BY b > 0)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0 = TRUE)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
             "COALESCE(x > 0, a = b = c)",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
@@ -1227,6 +1235,8 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "not-between-then-eq",
         "is-not-null-then-eq",
         "eq-then-not-in",
+        "chained-comparison-in-partition-by",
+        "chained-comparison-in-order-by",
         "chained-eq-in-argument",
     ],
 )
@@ -1256,6 +1266,7 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
         "COALESCE(x > 0, y > 0)",
         "IF(x IS NULL, y IS NULL, FALSE)",
         "NULLIF(x = 1, y = 2)",
+        "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0)",
         "SUM(x) OVER (PARTITION BY a > 0, b > 0)",
         "ROW_NUMBER() OVER (ORDER BY a > 0, b > 0)",
     ],
