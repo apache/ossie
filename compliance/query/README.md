@@ -173,8 +173,10 @@ return a scale of 2, which differs from the true value. To use `AVG`, cast its
 argument to an approximate type of the Ossie expression language, for example
 `AVG(CAST(sal AS DOUBLE))`. A quotient whose exact value has at most two
 decimal places, such as `30 / 20`, is allowed: true division keeps its
-fractional part, so it is `1.5` on every implementation. A case MUST NOT
-return NaN or an infinity.
+fractional part, so it is `1.5` on every implementation. For examples with a
+`DECIMAL` dividend and a `DECIMAL` divisor, see
+[`decimal_division.ost`](decimal_division.ost). A case MUST NOT return NaN
+or an infinity.
 
 Comparing results
 -----------------
