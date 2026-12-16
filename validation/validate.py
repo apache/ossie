@@ -2101,14 +2101,16 @@ def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
     """Whether *tokens[start:end]* has two predicates in one clause without parentheses.
 
     Commas separate function arguments and window items. ORDER BY also
-    starts a new expression after the last PARTITION BY item. Comparisons
-    on opposite sides of either boundary belong to separate expressions.
+    starts a new expression after the last PARTITION BY item. The BETWEEN
+    of a window frame belongs to neither the partition nor the sort key.
     """
     lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
     case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
     and_tt, or_tt = getattr(TokenType, "AND", None), getattr(TokenType, "OR", None)
     between_tt = getattr(TokenType, "BETWEEN", None)
     clause_breaks = _token_types(("WHEN", "THEN", "ELSE", "COMMA", "ORDER_BY"))
+    in_window = start >= 2 and tokens[start - 2].token_type == TokenType.OVER and tokens[start - 1].token_type == lparen
+    frame_units = _token_types(("ROWS", "RANGE")) if in_window else frozenset()
     index = start
     segment_start = start
     pending_between = False
@@ -2130,6 +2132,13 @@ def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
             if _tokens_chain_predicates(tokens, index + 1, close):
                 return True
             index = close + 1
+            continue
+        if token_type in frame_units and index + 1 < end and tokens[index + 1].token_type == between_tt:
+            # End the last window item before ROWS/RANGE. The frame's AND separates its bounds.
+            segments.append((segment_start, index))
+            index += 2
+            segment_start = index
+            pending_between = False
             continue
         if token_type == between_tt:
             pending_between = True
