@@ -26,8 +26,8 @@
 #
 # ROUND breaks ties away from zero. The equivalent expression in Numeric
 # Semantics scales the absolute value, rounds it and restores the sign.
-# The ties at 0.125 distinguish this rule from rounding to even. At 0.285
-# and 1.005, scaling in binary floating point can fall just below the tie.
+# The ties at 0.125 distinguish this rule from rounding to even. Both
+# sets of inputs use exact decimal literals.
 #
 # Run, from the root of the repository:
 #   uv run --project ost ost -d compliance compliance/query/round_fallback.ost
@@ -48,7 +48,7 @@ modelFile("scott_model", "scott/scott_model.ossie.yaml");
 # Compare the fallback formula with ROUND at two decimal places.
 # Question: How do the two expressions round exact ties and their neighbors?
 # The first SELECT checks both signs of a tie and its neighbors.
-# The second checks both signs of ties that are not exact in DOUBLE.
+# The second checks both signs of the decimal ties at 0.285 and 1.005.
 # ----------------------------------------------------------------------------
 executeExpand(
   WITH inputs AS (
