@@ -1213,6 +1213,18 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
         (
+            "SUM(x) OVER (ORDER BY a = rows BETWEEN 1 AND 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (PARTITION BY a = range BETWEEN 1 AND 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (ORDER BY a = t.range BETWEEN 1 AND 2 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
             "a = rows BETWEEN 1 AND 2",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
@@ -1266,6 +1278,9 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "chained-comparison-in-partition-by",
         "chained-comparison-in-order-by",
         "chained-comparison-before-frame",
+        "rows-operand-in-order-by",
+        "range-operand-in-partition-by",
+        "range-operand-before-frame",
         "rows-as-identifier-in-chain",
         "chained-eq-in-argument",
         "eq-in-in-list",
@@ -1302,6 +1317,9 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
         "IF(x IS NULL, y IS NULL, FALSE)",
         "NULLIF(x = 1, y = 2)",
         "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0)",
+        "SUM(x) OVER (ORDER BY rows BETWEEN 1 AND 2)",
+        "SUM(x) OVER (ORDER BY a = (range BETWEEN 1 AND 2))",
+        "SUM(x) OVER (ORDER BY a > 0 ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)",
         "SUM(x) OVER (ORDER BY a > 0 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
         "SUM(x) OVER (ORDER BY a BETWEEN 1 AND 2 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
         "SUM(x) OVER (PARTITION BY a > 0 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
