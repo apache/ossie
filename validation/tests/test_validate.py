@@ -1220,6 +1220,26 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "COALESCE(x > 0, a = b = c)",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
+        (
+            "x IN (a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (c, a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x NOT IN (a IS NULL)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (NOT a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a BETWEEN 1 AND 2)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
     ],
     ids=[
         "interval-add",
@@ -1248,6 +1268,11 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "chained-comparison-before-frame",
         "rows-as-identifier-in-chain",
         "chained-eq-in-argument",
+        "eq-in-in-list",
+        "eq-later-in-in-list",
+        "is-null-in-not-in-list",
+        "not-eq-in-in-list",
+        "between-in-in-list",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -1282,6 +1307,10 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
         "SUM(x) OVER (PARTITION BY a > 0 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
         "SUM(x) OVER (PARTITION BY a > 0, b > 0)",
         "ROW_NUMBER() OVER (ORDER BY a > 0, b > 0)",
+        "x IN ((a = b), c)",
+        "x NOT IN ((a IS NULL))",
+        "x IN (CASE WHEN a = b THEN 1 ELSE 0 END)",
+        "POSITION('a' IN (s)) > 0",
     ],
 )
 def test_parenthesized_comparisons_stay_portable(expression: str) -> None:

@@ -88,6 +88,8 @@ FALSE = (NULL IS NULL) AND (NULL IS NULL)
 COALESCE(x > 0, y > 0)
 IF(x IS NULL, y IS NULL, FALSE)
 SUM(x) OVER (PARTITION BY a > 0, b > 0)
+x IN ((a = b), c)
+x NOT IN ((a IS NULL))
 a AND b OR NOT c
 TRUE AND NOT FALSE
 
