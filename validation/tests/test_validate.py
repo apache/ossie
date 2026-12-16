@@ -1087,9 +1087,6 @@ def test_flags_an_invalid_ossie_sql_2026_expression() -> None:
 
 
 _COMPLIANCE_EXPRESSIONS = Path(__file__).parents[2] / "compliance" / "expressions"
-# Query-shaped fixture line. expression_language.md lists SELECT as unsupported
-# in expressions; rejecting it is a separate change from these construct checks.
-_INVALID_QUERY_EXPRESSION = "SELECT a FROM t"
 
 
 def _compliance_expressions(name: str) -> list[str]:
@@ -1105,10 +1102,7 @@ def test_valid_compliance_expressions_are_accepted(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize(
-    "expression",
-    [line for line in _compliance_expressions("invalid.txt") if line != _INVALID_QUERY_EXPRESSION],
-)
+@pytest.mark.parametrize("expression", _compliance_expressions("invalid.txt"))
 def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
@@ -1166,6 +1160,86 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         ("SUM(DISTINCT)", "DISTINCT requires an argument"),
         ("COUNT(DISTINCT)", "DISTINCT requires an argument"),
         ("AVG(DISTINCT)", "DISTINCT requires an argument"),
+        (
+            "a = b = c",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "FALSE = NULL IS NULL",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "a < b < c",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IS NULL = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x LIKE y = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "FALSE = NULL IS NULL AND (NULL IS NULL)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x NOT IN (1, 2) = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x NOT BETWEEN 1 AND 2 = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IS NOT NULL = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x = y NOT IN (1, 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "ROW_NUMBER() OVER (PARTITION BY a > 0 = TRUE ORDER BY b > 0)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0 = TRUE)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (ORDER BY a > 0 = TRUE ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "a = rows BETWEEN 1 AND 2",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "COALESCE(x > 0, a = b = c)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IN (a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (c, a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x NOT IN (a IS NULL)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (NOT a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a BETWEEN 1 AND 2)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
     ],
     ids=[
         "interval-add",
@@ -1179,12 +1253,68 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "sum-distinct",
         "count-distinct",
         "avg-distinct",
+        "chained-eq",
+        "eq-then-is-null",
+        "chained-lt",
+        "is-null-then-eq",
+        "like-then-eq",
+        "eq-is-null-then-and",
+        "not-in-then-eq",
+        "not-between-then-eq",
+        "is-not-null-then-eq",
+        "eq-then-not-in",
+        "chained-comparison-in-partition-by",
+        "chained-comparison-in-order-by",
+        "chained-comparison-before-frame",
+        "rows-as-identifier-in-chain",
+        "chained-eq-in-argument",
+        "eq-in-in-list",
+        "eq-later-in-in-list",
+        "is-null-in-not-in-list",
+        "not-eq-in-in-list",
+        "between-in-in-list",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
     assert error == f"[SQL] ctx: {detail}"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "(a = b) = c",
+        "a = (b = c)",
+        "FALSE = (NULL IS NULL)",
+        "(FALSE = NULL) IS NULL",
+        "a = b AND c = d",
+        "(a != b) = TRUE",
+        "(a <> b) = TRUE",
+        "FALSE = (NULL IS NULL) AND (NULL IS NULL)",
+        "(x NOT IN (1, 2)) = TRUE",
+        "(x IS NOT NULL) = TRUE",
+        "(NOT a = b) = c",
+        "(x NOT BETWEEN 1 AND 2) = TRUE",
+        "(x BETWEEN 1 AND 2) = TRUE",
+        "COALESCE(x > 0, y > 0)",
+        "IF(x IS NULL, y IS NULL, FALSE)",
+        "NULLIF(x = 1, y = 2)",
+        "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0)",
+        "SUM(x) OVER (ORDER BY a > 0 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY a BETWEEN 1 AND 2 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (PARTITION BY a > 0 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
+        "SUM(x) OVER (PARTITION BY a > 0, b > 0)",
+        "ROW_NUMBER() OVER (ORDER BY a > 0, b > 0)",
+        "x IN ((a = b), c)",
+        "x NOT IN ((a IS NULL))",
+        "x IN (CASE WHEN a = b THEN 1 ELSE 0 END)",
+        "POSITION('a' IN (s)) > 0",
+    ],
+)
+def test_parenthesized_comparisons_stay_portable(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1396,8 +1526,10 @@ def test_select_distinct_is_a_query_not_a_bare_distinct() -> None:
         "x IN ()",
         "a b",
         "SUM(DISTINCT)",
+        "(SELECT SUM(o.amount) FROM orders o)",
+        "SUM(x) UNION SELECT 1",
     ],
-    ids=["interval", "empty-in", "alias", "bare-distinct"],
+    ids=["interval", "empty-in", "alias", "bare-distinct", "subquery", "set-operation"],
 )
 def test_parse_tree_returns_none_for_rejected_portable_constructs(expression: str) -> None:
     assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
@@ -1423,6 +1555,8 @@ def test_rejected_portable_constructs_do_not_emit_secondary_scope_or_drift_diagn
                     "nonportable_dialects": [{"dialect": "POSTGRES", "expression": "SUM(DISTINCT customer_id)"}],
                 },
             },
+            # The columns inside a subquery are not the metric's references.
+            {"name": "subquery_metric", "expression": {"sql": "(SELECT SUM(o.amount) FROM orders o)"}},
         ],
     }
     document = _document([dataset], [])
@@ -7314,6 +7448,24 @@ def _metric_document(expression: str, dialect: str = "OSSIE_SQL_2026") -> dict:
 def test_a_portable_expression_that_is_a_query_is_an_error(expression: str, reported: str) -> None:
     result = _VALIDATE.validate_sql(_metric_document(expression))
     assert _is_error_not_warning(result)
+    assert len(result) == 1
+    assert reported in result[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression, reported",
+    [
+        ("EXISTS (SELECT * FROM orders WHERE orders.customer_id = 1)", "contains a subquery"),
+        ("(SELECT SUM(orders.customer_id) AS total FROM orders)", "contains a subquery"),
+        ("orders.product_id IN (SELECT ROW_NUMBER() FROM orders)", "contains a subquery"),
+        ("SELECT * FROM a UNION SELECT * FROM b", "is a set operation (UNION)"),
+    ],
+)
+def test_a_portable_query_is_named_before_the_constructs_inside_it(expression: str, reported: str) -> None:
+    # The `*`, the alias and the unwindowed ROW_NUMBER are inside the query, so
+    # removing the query is the fix and the error names it (follow-up to #698).
+    result = _VALIDATE.validate_sql(_metric_document(expression))
     assert len(result) == 1
     assert reported in result[0]
 
