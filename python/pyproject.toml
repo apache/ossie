@@ -32,6 +32,8 @@ authors = [{ name = "Apache Software Foundation", email = "dev@ossie.apache.org"
 requires-python = ">=3.11"
 readme = "README.md"
 license = "Apache-2.0"
+# Copies of the repository root files: a build from this directory cannot reach
+# them. dev/release/verify-release.sh checks that the copies match.
 license-files = ["LICENSE", "NOTICE", "DISCLAIMER"]
 keywords = [
     "Apache Ossie",
@@ -45,13 +47,6 @@ dependencies = [
 [project.urls]
 homepage = "https://ossie.apache.org/"
 repository = "https://github.com/apache/ossie/"
-
-[tool.hatch.build.targets.sdist.force-include]
-# The legal files live at the repository root. Copy them into the sdist, so that
-# the wheel built from it carries them in .dist-info/licenses (see license-files).
-"../LICENSE" = "LICENSE"
-"../NOTICE" = "NOTICE"
-"../DISCLAIMER" = "DISCLAIMER"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ossie"]

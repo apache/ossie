@@ -139,7 +139,8 @@ unsigned dry run (`-s`) accepts one.
 Update the other references in the same pull request. `git grep -n 0.3.0.dev0` lists them:
 the default of `version` in `python/src/ossie/models.py`, the Python tests, the draft banner
 and version history in `core-spec/spec.md`, `docs/index.md`, and the examples and
-compliance fixtures. Check that the copyright year in `NOTICE` is the current year.
+compliance fixtures. Check that the copyright year in `NOTICE` is the current year, and keep
+the copies of `NOTICE` in `python/` and `ost/` identical to it.
 
 ### 3. Tag the release candidate
 
@@ -241,10 +242,7 @@ problem, tag `rc2`, rebuild, replace the files in ATR and start again from round
    download servers. Include the incubation disclaimer from [`DISCLAIMER`](../../DISCLAIMER)
    in the announcement.
 5. **Python package (optional).** If the PPMC publishes `apache-ossie` to PyPI, build it from
-   the release tag after the vote has passed, then record the distribution in ATR. Build with
-   plain `uv build` (or `make python-build`), not `uv build --wheel`: the sdist copies
-   `LICENSE`, `NOTICE` and `DISCLAIMER` from the repository root, and only a wheel built from
-   that sdist carries them in its `.dist-info/licenses/`.
+   the release tag after the vote has passed, then record the distribution in ATR.
 
 ### 9. After the release
 
@@ -272,7 +270,8 @@ The script:
   prints the fingerprint of the signing key. Any key in `KEYS` verifies, so check that the
   fingerprint is the release manager's, as named in the vote email;
 - checks that the archive has a single `apache-ossie-<version>-incubating-src/` directory
-  with `LICENSE`, `NOTICE` and `DISCLAIMER`, and no symbolic links;
+  with `LICENSE`, `NOTICE` and `DISCLAIMER` and no symbolic links, and that the copies of
+  those three files in `python/` and `ost/`, which the Python packages ship, match them;
 - reports binary files other than images, since a source release must not contain compiled
   code;
 - runs Apache RAT from your clone, with the archive's own `.rat-excludes`, as ATR does;
