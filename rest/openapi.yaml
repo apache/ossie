@@ -64,8 +64,9 @@ info:
     Servers return the entity version in the `Ossie-Entity-Version` header of
     every model response and in `ModelSummary.entity_version`. `PUT` and `DELETE`
     on `/v1/models/{name}` MUST send `Ossie-Entity-Version` with the entity version
-    the client last received. A missing header is answered with `428`; a value
-    that is not the model's current entity version is answered with `409`.
+    of the model revision the client replaces or deletes (for `PUT`, see below).
+    A missing header is answered with `428`; a value that is not the model's
+    current entity version is answered with `409`.
     Gateways and reverse proxies MUST forward `Ossie-Entity-Version` unchanged.
 
     On `PUT`, clients MUST send the entity version returned with the document
@@ -338,6 +339,7 @@ components:
       description: |
         Current entity version of the model: opaque, the same for every
         representation, and changed on every successful replace.
+      required: true
       schema: { type: string }
 
   parameters:
@@ -356,7 +358,9 @@ components:
       name: Ossie-Entity-Version
       in: header
       description: |
-        Entity version of the model the client last received. Clients MUST send
+        Entity version of the model revision the client replaces or deletes. On
+        `PUT`, the one returned with the document the client edited, not a newer
+        one read later from `HEAD` or `GET /v1/models`. Clients MUST send
         it: a missing header is answered with `428`, and a value that is not the
         model's current entity version with `409`. It is not marked `required`
         so that a server validating requests against this document still
