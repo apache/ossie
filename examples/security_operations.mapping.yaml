@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../ontology/mapping.json
 # Licensed to the Apache Software Foundation (ASF) under one
 # or more contributor license agreements.  See the NOTICE file
 # distributed with this work for additional information
@@ -14,15 +15,12 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-#
-# Maps the security-operations ontology onto the security-operations semantic
-# model.
 
 version: "0.3.0.dev0"
-name: security_operations_reference_map
+name: security_operations_mapping
 description: >
-  Binds the technique reference datasets of the security_operations semantic
-  model to the offense/defense concepts of security_operations_ontology.
+  Populates the security_operations ontology from the detection_finding and
+  attack_technique datasets of the security_operations semantic model.
 ontology_ref:
   name: security_operations_ontology
   iri: ./security_operations.ontology.yaml
@@ -35,13 +33,21 @@ concept_mappings:
       - referent_mappings:
           - relationship: id
             expression: ATTACK_TECHNIQUE.TECHNIQUE_ID
-  - concept: DefensiveTechnique
+
+  - concept: DetectionFinding
     object_mappings:
       - referent_mappings:
-          - relationship: id
-            expression: D3FEND_TECHNIQUE.D3FEND_ID
-  - concept: AIOffensiveTechnique
-    object_mappings:
-      - referent_mappings:
-          - relationship: atlas_id
-            expression: ATLAS_TECHNIQUE.ATLAS_ID
+          - relationship: uid
+            expression: DETECTION_FINDING.FINDING_UID
+    link_mappings:
+      - object_mapping:
+          referent_mappings:
+            - relationship: uid
+              expression: DETECTION_FINDING.FINDING_UID
+        children:
+          - object_mapping:
+              concept: OffensiveTechnique
+              referent_mappings:
+                - relationship: id
+                  expression: DETECTION_FINDING.TECHNIQUE_ID
+            relationship: indicates
