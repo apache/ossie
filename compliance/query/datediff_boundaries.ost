@@ -41,6 +41,10 @@
 # schema scott, with the same values as scott/scott.sql.
 connect("scott");
 
+# Approximate numerics (the elapsed-days quotient) are compared to 2 decimal
+# places, as compliance/query/README.md describes.
+set("doubleDigits", 2);
+
 # The model is scott/scott_model.ossie.yaml; its comments describe it. Each
 # dataset is a relation in schema scott_model, such as scott_model.emp.
 modelFile("scott_model", "scott/scott_model.ossie.yaml");
@@ -217,5 +221,85 @@ WHERE
 +-------+-------+
 | BLAKE |     1 |
 +-------+-------+
+
+# ----------------------------------------------------------------------------
+# Days on timestamps: the time of day does not count.
+# Question: How many day boundaries lie between one second before midnight
+#   and one second after it, in both directions, and how many seconds?
+# Two seconds pass and the day changes once: 1 and -1, where no whole day
+# elapsed.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT DATEDIFF(day, TIMESTAMP '1981-01-04 23:59:59', TIMESTAMP '1981-01-05 00:00:01') AS days_forward,
+         DATEDIFF(day, TIMESTAMP '1981-01-05 00:00:01', TIMESTAMP '1981-01-04 23:59:59') AS days_back,
+         DATEDIFF(second, TIMESTAMP '1981-01-04 23:59:59', TIMESTAMP '1981-01-05 00:00:01') AS seconds_forward
+  FROM scott_model.emp
+  WHERE ename = 'BLAKE');
+> {_|
+SELECT
+  DATE_DIFF(
+    'DAY',
+    CAST('1981-01-04 23:59:59' AS TIMESTAMP),
+    CAST('1981-01-05 00:00:01' AS TIMESTAMP)
+  ) AS days_forward,
+  DATE_DIFF(
+    'DAY',
+    CAST('1981-01-05 00:00:01' AS TIMESTAMP),
+    CAST('1981-01-04 23:59:59' AS TIMESTAMP)
+  ) AS days_back,
+  DATE_DIFF(
+    'SECOND',
+    CAST('1981-01-04 23:59:59' AS TIMESTAMP),
+    CAST('1981-01-05 00:00:01' AS TIMESTAMP)
+  ) AS seconds_forward
+FROM scott.emp
+WHERE
+  ename = 'BLAKE'
+|_} : string
++--------------+-----------+-----------------+
+| days_forward | days_back | seconds_forward |
++--------------+-----------+-----------------+
+|            1 |        -1 |               2 |
++--------------+-----------+-----------------+
+
+# ----------------------------------------------------------------------------
+# Elapsed days are a different measure: divide the seconds.
+# Question: From noon to the next midnight, how many day boundaries are
+#   crossed, and how many days elapse?
+# The day changes once (1), while half a day elapses (0.50 forward, -0.50
+# back), so a converter that needs elapsed days writes the division.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT DATEDIFF(day, TIMESTAMP '1981-01-04 12:00:00', TIMESTAMP '1981-01-05 00:00:00') AS days,
+         DATEDIFF(second, TIMESTAMP '1981-01-04 12:00:00', TIMESTAMP '1981-01-05 00:00:00') / 86400.0 AS elapsed_days,
+         DATEDIFF(second, TIMESTAMP '1981-01-05 00:00:00', TIMESTAMP '1981-01-04 12:00:00') / 86400.0 AS elapsed_back
+  FROM scott_model.emp
+  WHERE ename = 'BLAKE');
+> {_|
+SELECT
+  DATE_DIFF(
+    'DAY',
+    CAST('1981-01-04 12:00:00' AS TIMESTAMP),
+    CAST('1981-01-05 00:00:00' AS TIMESTAMP)
+  ) AS days,
+  DATE_DIFF(
+    'SECOND',
+    CAST('1981-01-04 12:00:00' AS TIMESTAMP),
+    CAST('1981-01-05 00:00:00' AS TIMESTAMP)
+  ) / 86400.0 AS elapsed_days,
+  DATE_DIFF(
+    'SECOND',
+    CAST('1981-01-05 00:00:00' AS TIMESTAMP),
+    CAST('1981-01-04 12:00:00' AS TIMESTAMP)
+  ) / 86400.0 AS elapsed_back
+FROM scott.emp
+WHERE
+  ename = 'BLAKE'
+|_} : string
++------+--------------+--------------+
+| days | elapsed_days | elapsed_back |
++------+--------------+--------------+
+|    1 |         0.50 |        -0.50 |
++------+--------------+--------------+
 
 # End datediff_boundaries.ost
