@@ -241,7 +241,10 @@ problem, tag `rc2`, rebuild, replace the files in ATR and start again from round
    download servers. Include the incubation disclaimer from [`DISCLAIMER`](../../DISCLAIMER)
    in the announcement.
 5. **Python package (optional).** If the PPMC publishes `apache-ossie` to PyPI, build it from
-   the release tag after the vote has passed, then record the distribution in ATR.
+   the release tag after the vote has passed, then record the distribution in ATR. Build with
+   plain `uv build` (or `make python-build`), not `uv build --wheel`: the sdist copies
+   `LICENSE`, `NOTICE` and `DISCLAIMER` from the repository root, and only a wheel built from
+   that sdist carries them in its `.dist-info/licenses/`.
 
 ### 9. After the release
 
