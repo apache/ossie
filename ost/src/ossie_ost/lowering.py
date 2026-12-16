@@ -215,7 +215,7 @@ def _is_condition(node: exp.Expression) -> bool:
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
     if isinstance(node, exp.Window):
         return True
-    if isinstance(node, (exp.Predicate, exp.Boolean, exp.Null, exp.Column, exp.StartsWith, exp.Contains)):
+    if isinstance(node, (exp.Predicate, exp.Boolean, exp.Null, exp.Column, exp.StartsWith, exp.Contains, exp.EndsWith)):
         return True
     if isinstance(node, exp.Anonymous) and node.name.upper() in _BOOLEAN_FUNCTIONS:
         return True

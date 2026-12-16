@@ -772,6 +772,14 @@ FROM shop_model.orders
 WHERE
   STARTS_WITH(orders.order_id, 'O')
 |_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["ENDS_WITH(orders.order_id, '1')"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  ENDS_WITH(orders.order_id, '1')
+|_} : string
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["IF(orders.amount > 1, TRUE, FALSE)"]});
 > {_|
 SELECT
