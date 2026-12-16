@@ -68,6 +68,11 @@ x IS NOT DISTINCT FROM NOT a
 # ANSI quoted identifiers are non-empty (expression_language.md)
 ""
 
+# NUMBER is digits, optional fraction, optional exponent with digits (OssieExpression.g4)
+1e
+1..2
+1.2.3
+
 # Constructs the grammar has no token or rule for
 x::int
 ?

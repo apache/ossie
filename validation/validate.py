@@ -1879,6 +1879,29 @@ _NON_PORTABLE_NODES = (
     ("Escape", "LIKE ... ESCAPE"),
 )
 
+# OssieExpression.g4 NUMBER: digits, optional fraction, optional exponent with digits.
+_OSSIE_NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?)")
+
+
+def _malformed_numeric_literal_error(tokens: list, context: str) -> str | None:
+    """Reject a NUMBER token the grammar would not, or NUMBER '.' NUMBER (1..2, 1.2.3)."""
+    number_tt = getattr(TokenType, "NUMBER", None)
+    dot_tt = getattr(TokenType, "DOT", None)
+    if number_tt is None:
+        return None
+    for index, token in enumerate(tokens):
+        if token.token_type == number_tt and not _OSSIE_NUMBER.fullmatch(token.text):
+            return f"[SQL] {context}: malformed numeric literal"
+        if (
+            dot_tt is not None
+            and token.token_type == number_tt
+            and index + 2 < len(tokens)
+            and tokens[index + 1].token_type == dot_tt
+            and tokens[index + 2].token_type == number_tt
+        ):
+            return f"[SQL] {context}: malformed numeric literal"
+    return None
+
 
 def _portable_sql_construct_error(tree: object, context: str, text: str | None = None) -> str | None:
     """Reject OSSIE_SQL_2026 constructs sqlglot parses that the language does not.
@@ -1911,6 +1934,10 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     naming). sqlglot parses ``""`` as an identifier whose name is the empty
     string; OssieExpression.g4 QUOTED_IDENTIFIER requires at least one
     character (or an escaped quote).
+
+    sqlglot's NUMBER token is wider than OssieExpression.g4 NUMBER: ``1e`` has
+    no digits after the exponent, and ``1..2`` / ``1.2.3`` are a number, a
+    dot, and a number. ``1.``, ``.5`` and ``1e10`` stay valid.
 
     Comparisons do not chain (core-spec/grammar/README.md): ``a = b = c`` needs
     parentheses. sqlglot parses that as a comparison of a comparison, and it
@@ -1950,6 +1977,9 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
+        number_error = _malformed_numeric_literal_error(tokens, context)
+        if number_error:
+            return number_error
 
     ident_cls = getattr(exp, "Identifier", None)
     if ident_cls is not None:
@@ -2286,8 +2316,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
     window function without an OVER clause, a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
-    or NOT in a value slot, an empty quoted identifier, and vendor syntax the
-    grammar has no rule for are errors.
+    or NOT in a value slot, an empty quoted identifier, a malformed numeric
+    literal, and vendor syntax the grammar has no rule for are errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
