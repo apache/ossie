@@ -1,0 +1,86 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: LAG and LEAD use the default only for a missing row
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# LAG and LEAD use the default when the offset takes them before the
+# first row or after the last row of department 30.
+# If the row exists and its commission is NULL, the result stays NULL.
+# An offset of two also catches an engine that always takes the adjacent row.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/lag_lead.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Offset Functions"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Commissions two rows before and after each employee.
+# Question: In department 30, ordered by employee number, what are the
+#   commissions two rows before and two rows after each employee?
+# For employee 7900, LAG reaches 7698, whose commission is NULL. There
+# is no employee two rows ahead, so LEAD returns -1.00.
+# From 7521, LEAD reaches the same NULL at 7698. From 7654, it reaches
+# the zero commission at 7844.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT empno, comm,
+         LAG(comm, 2, -1.00) OVER (ORDER BY empno) AS lag_comm,
+         LEAD(comm, 2, -1.00) OVER (ORDER BY empno) AS lead_comm
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY empno);
+> {_|
+SELECT
+  empno,
+  comm,
+  LAG(comm, 2, -1.00) OVER (ORDER BY empno) AS lag_comm,
+  LEAD(comm, 2, -1.00) OVER (ORDER BY empno) AS lead_comm
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  empno
+|_} : string
++-------+---------+----------+-----------+
+| empno | comm    | lag_comm | lead_comm |
++-------+---------+----------+-----------+
+|  7499 |  300.00 |    -1.00 |   1400.00 |
+|  7521 |  500.00 |    -1.00 |           |
+|  7654 | 1400.00 |   300.00 |      0.00 |
+|  7698 |         |   500.00 |           |
+|  7844 |    0.00 |  1400.00 |     -1.00 |
+|  7900 |         |          |     -1.00 |
++-------+---------+----------+-----------+
+
+# End lag_lead.ost
