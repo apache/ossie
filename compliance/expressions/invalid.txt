@@ -49,6 +49,8 @@ x IS NOT NULL = TRUE
 x = y NOT IN (1, 2)
 SUM(x) OVER (ORDER BY a = rows BETWEEN 1 AND 2)
 SUM(x) OVER (PARTITION BY a = range BETWEEN 1 AND 2)
+SUM(x) OVER (ORDER BY a = rows BETWEEN t.preceding AND t.following)
+SUM(x) OVER (PARTITION BY a = range BETWEEN t."preceding" AND t."following")
 x IN (a = b)
 x IN (c, a = b)
 x NOT IN (a IS NULL)
