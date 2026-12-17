@@ -127,7 +127,7 @@ def _normalize(expression):
     parts = _SQL_PROTECTED.split(str(expression))
     for index in range(0, len(parts), 2):
         if index and parts[index - 1].startswith("--"):
-            parts[index] = parts[index].lstrip(" \t")
+            parts[index] = parts[index].lstrip()
         collapsed = re.sub(r"\s+", " ", parts[index])
         parts[index] = re.sub(r"\s*([(),])\s*", r"\1", collapsed)
     return "".join(parts).strip()
