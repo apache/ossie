@@ -65,6 +65,9 @@ x IS NOT DISTINCT FROM NOT a
 - NOT a
 + NOT a
 
+# ANSI quoted identifiers are non-empty (expression_language.md)
+""
+
 # Constructs the grammar has no token or rule for
 x::int
 ?

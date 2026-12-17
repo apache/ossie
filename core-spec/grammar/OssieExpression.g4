@@ -250,7 +250,7 @@ NUMBER : DIGIT+ ('.' DIGIT*)? EXPONENT?
 STRING : '\'' ( ~'\'' | '\'\'' )* '\'' ;
 
 IDENTIFIER        : [A-Z_] [A-Z_0-9$]* ;
-QUOTED_IDENTIFIER : '"' ( ~'"' | '""' )* '"' ;
+QUOTED_IDENTIFIER : '"' ( ~'"' | '""' )+ '"' ;
 
 LINE_COMMENT  : '--' ~[\r\n]* -> channel(HIDDEN) ;
 BLOCK_COMMENT : '/*' .*? '*/' -> channel(HIDDEN) ;

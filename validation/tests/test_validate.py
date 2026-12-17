@@ -1292,6 +1292,9 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "2 % NOT flag",
             "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
         ),
+        ('""', "quoted identifier cannot be empty"),
+        ('x.""', "quoted identifier cannot be empty"),
+        ('sum("")', "quoted identifier cannot be empty"),
     ],
     ids=[
         "interval-add",
@@ -1338,6 +1341,9 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "not-as-is-distinct-from-operand",
         "not-as-is-not-distinct-from-operand",
         "not-as-modulo-operand",
+        "empty-quoted-identifier",
+        "empty-quoted-after-dot",
+        "empty-quoted-function-arg",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -6217,7 +6223,6 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
         ("AGG(DISTINCT source.revenue)", "AGG(DISTINCT source.revenue): AGG in a dataset-scoped"),
         ("AGG(source.*)", "AGG(source.*): AGG in a dataset-scoped metric takes"),
         ("AGG(db.source.revenue)", "AGG(db.source.revenue): AGG in a dataset-scoped metric"),
-        ('AGG(source."")', 'AGG(source.""): AGG in a dataset-scoped metric takes'),
         (
             "AGG(source.revenue) FILTER (WHERE order_id = 1)",
             "AGG(source.revenue) has a FILTER (WHERE ...) clause; AGG does not take one",
