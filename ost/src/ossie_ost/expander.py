@@ -35,7 +35,7 @@ is replaced with its query, as a subquery.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -436,7 +436,9 @@ def _expand_select(
     inputs = [(r, m) for r in relations if (m := _measures(r, catalog, ctes, outputs))]
     if joins:
         _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
-    if not inputs or not _uses_measures(select, inputs, _known_columns(relations, catalog, ctes, outputs)):
+    known = _known_columns(relations, catalog, ctes, outputs)
+    _reject_row_operator(select, _carried_measures(select, inputs, known, outputs))
+    if not inputs or not _uses_measures(select, inputs, known):
         for relation in relations:
             _replace_dataset(relation, catalog)
         return {}
@@ -466,14 +468,62 @@ def _expand_select(
         return {}
     _expand_shadowed_star(select, relation, ctes, outputs)
     output = _project_measures(select, alias, measures)
-    if output and select.args.get("distinct"):
-        raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
-    if output and (set_op := _enclosing_set_operator(select)) is not None:
-        raise ValueError(f"{_set_operator_label(set_op)} over unevaluated measure " + ", ".join(output))
+    _reject_row_operator(select, output)
     return output
 
 
-def _enclosing_set_operator(select: exp.Select) -> exp.Union | exp.Intersect | exp.Except | None:
+def _reject_row_operator(select: exp.Select, measures: Iterable[str]) -> None:
+    """Raise ValueError if ``measures`` reach a DISTINCT or a set operator.
+
+    Both compare or append whole rows, which an unevaluated measure has
+    no value for (relational_semantics.md 7.8).
+    """
+    names = ", ".join(measures)
+    if not names:
+        return
+    if select.args.get("distinct"):
+        raise ValueError(f"DISTINCT over unevaluated measure {names}")
+    if (set_op := _enclosing_set_operator(select)) is not None:
+        raise ValueError(f"{_set_operator_label(set_op)} over unevaluated measure {names}")
+
+
+def _carried_measures(
+    select: exp.Select,
+    inputs: list[tuple[exp.Expression, Measures]],
+    known: set[str] | None,
+    outputs: dict[int, _QueryOutput],
+) -> list[str]:
+    """Return the measures that the select list carries without naming them.
+
+    A scalar subquery carries the measures of its output, which propagate
+    through it (relational_semantics.md 7.7). A whole-row reference, such
+    as ``t`` in ``SELECT t FROM (SELECT sum_sal FROM m.staff) t``, carries
+    the measures of that input, inside a row value. ``_project_measures``
+    sees neither. A bare name is read as a whole row only if every column
+    of the SELECT's relations is known and it is none of them, since a
+    column of that name would take precedence.
+    """
+    rows = {relation.alias_or_name.lower(): measures for relation, measures in inputs}
+    names: dict[str, None] = {}
+    for item in select.expressions:
+        inner = item.unalias()
+        if isinstance(inner, exp.Subquery):
+            while isinstance(inner, exp.Subquery):
+                inner = inner.this
+            if (output := outputs.get(id(inner))) is not None:
+                names.update(dict.fromkeys(output.measures))
+        elif (
+            isinstance(inner, exp.Column)
+            and not inner.table
+            and known is not None
+            and (name := inner.name.lower()) in rows
+            and name not in known
+        ):
+            names.update(dict.fromkeys(rows[name]))
+    return list(names)
+
+
+def _enclosing_set_operator(select: exp.Select) -> exp.SetOperation | None:
     """Return the set operator of which ``select`` is a branch, if any.
 
     Parentheses around a branch are a Subquery wrapper in sqlglot; walk
@@ -483,15 +533,19 @@ def _enclosing_set_operator(select: exp.Select) -> exp.Union | exp.Intersect | e
     node = select.parent
     while isinstance(node, exp.Subquery):
         node = node.parent
-    if isinstance(node, (exp.Union, exp.Intersect, exp.Except)):
+    if isinstance(node, exp.SetOperation):
         return node
     return None
 
 
-def _set_operator_label(node: exp.Union | exp.Intersect | exp.Except) -> str:
+def _set_operator_label(node: exp.SetOperation) -> str:
     """Return the SQL spelling of a set operator for error messages."""
-    name = {exp.Union: "UNION", exp.Intersect: "INTERSECT", exp.Except: "EXCEPT"}[type(node)]
-    return name if node.args.get("distinct") else f"{name} ALL"
+    label = node.key.upper()
+    if not node.args.get("distinct"):
+        label += " ALL"
+    if node.args.get("by_name"):
+        label += " BY NAME"
+    return label
 
 
 def _uses_measures(
@@ -1070,7 +1124,7 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
     needs, and renumbers ORDER BY positions to match.
 
     ``*`` projects every measure, and every column, so the measures'
-    expressions are unchanged.
+    expressions are unchanged. So does ``COLUMNS(*)``.
     """
     output: Measures = {}
     items: list[exp.Expression] = []
@@ -1079,7 +1133,8 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures) -> Mea
     star = False
     for item in select.expressions:
         inner = item.unalias()
-        if isinstance(inner, exp.Star) or (isinstance(inner, exp.Column) and isinstance(inner.this, exp.Star)):
+        columns = inner.this if isinstance(inner, exp.Columns) else inner
+        if isinstance(columns, exp.Star) or (isinstance(columns, exp.Column) and isinstance(columns.this, exp.Star)):
             star = True
             output.update(measures)
             items.append(item)

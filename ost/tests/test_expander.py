@@ -281,6 +281,11 @@ def test_order_by_position_outside_the_select_list_is_rejected(order):
     [
         "select agg(sum_sal) from (select distinct deptno, sum_sal from m.staff) t",
         "select agg(sum_sal) from (select distinct * from m.staff) t",
+        "select distinct columns(*) from m.staff",
+        # A whole-row reference and a scalar subquery carry the measure
+        # without naming it.
+        "select distinct t from (select sum_sal from m.staff) t",
+        "select distinct (select sum_sal from m.staff limit 1)",
     ],
 )
 def test_distinct_rejects_measure_pass_through(sql):
@@ -321,11 +326,60 @@ def test_distinct_allows_fields_and_evaluated_measures():
             "WITH t AS (SELECT sum_sal FROM m.staff) SELECT * FROM t UNION ALL SELECT * FROM t",
             "UNION ALL over unevaluated measure sum_sal",
         ),
+        (
+            "SELECT AGG(sum_sal) FROM (SELECT sum_sal FROM m.staff UNION ALL SELECT sum_sal FROM m.staff) t",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT sum_sal FROM m.staff UNION ALL BY NAME SELECT sum_sal FROM m.staff",
+            "UNION ALL BY NAME over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT COLUMNS(*) FROM m.staff UNION ALL SELECT COLUMNS(*) FROM m.staff",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT t FROM (SELECT sum_sal FROM m.staff) t UNION SELECT t FROM (SELECT sum_sal FROM m.staff) t",
+            "UNION over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT (SELECT sum_sal FROM m.staff LIMIT 1) AS x UNION ALL SELECT 1",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
+        (
+            "SELECT AGG(sum_sal), (SELECT sum_sal FROM m.staff LIMIT 1) FROM m.staff UNION ALL SELECT 1, 2",
+            "UNION ALL over unevaluated measure sum_sal",
+        ),
     ],
 )
 def test_set_operator_rejects_measure_pass_through(sql, message):
     with pytest.raises(ValueError, match=message):
         expand(sql, staff_catalog())
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        (
+            "SELECT t FROM (SELECT deptno FROM m.staff) t UNION SELECT t FROM (SELECT deptno FROM m.staff) t ORDER BY 1",
+            [({"deptno": 10},), ({"deptno": 20},)],
+        ),
+        (
+            "SELECT t FROM (SELECT AGG(sum_sal) AS s FROM m.staff) t UNION ALL SELECT t FROM (SELECT 1 AS s) t ORDER BY 1",
+            [({"s": 1},), ({"s": 70},)],
+        ),
+        ("SELECT (SELECT AGG(sum_sal) FROM m.staff) AS x UNION ALL SELECT 1 ORDER BY 1", [(1,), (70,)]),
+        ("SELECT DISTINCT (SELECT AGG(sum_sal) FROM m.staff)", [(70,)]),
+        ("SELECT deptno FROM (SELECT deptno, sum_sal FROM m.staff) t UNION SELECT 0 ORDER BY 1", [(0,), (10,), (20,)]),
+    ],
+)
+def test_set_operator_allows_rows_and_subqueries_without_measures(sql, expected, staff_connection):
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == expected
+
+
+def test_columns_star_passes_measures_through(staff_connection):
+    query = "SELECT deptno, AGG(sum_sal) FROM (SELECT COLUMNS(*) FROM m.staff) t GROUP BY deptno ORDER BY 1"
+    assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == [(10, 30), (20, 40)]
 
 
 def test_set_operator_allows_fields_and_evaluated_measures():
