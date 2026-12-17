@@ -687,11 +687,11 @@ def test_mapping_document_accepts_both_sides_of_each_pair(offline, mapping_schem
 
 
 def _sales_ontology() -> dict:
-    def relationship(name: str, concept: str) -> dict:
+    def relationship(owner: str, name: str, concept: str) -> dict:
         return {
             "name": name,
             "roles": [{"concept": concept}],
-            "verbalizes": [f"{{_}} has {{{concept}}}"],
+            "verbalizes": [f"{{{owner}}} has {{{concept}}}"],
         }
 
     return {
@@ -701,7 +701,7 @@ def _sales_ontology() -> dict:
             {
                 "name": "Party",
                 "type": "EntityType",
-                "relationships": [relationship("nr", "Integer")],
+                "relationships": [relationship("Party", "nr", "Integer")],
             },
             # Customer inherits nr from Party.
             {
@@ -715,11 +715,11 @@ def _sales_ontology() -> dict:
                 "type": "EntityType",
                 "identify_by": ["nr"],
                 "relationships": [
-                    relationship("nr", "Integer"),
-                    relationship("customer", "Customer"),
+                    relationship("Order", "nr", "Integer"),
+                    relationship("Order", "customer", "Customer"),
                     # Named at a link mapping root in the undeclared-concept test, so unary.
                     {"name": "placed_by", "verbalizes": ["{Order} is placed"]},
-                    relationship("total", "Decimal"),
+                    relationship("Order", "total", "Decimal"),
                     # Unary: a link at level 1, and nothing for a referent to resolve on.
                     {"name": "active", "verbalizes": ["{Order} is active"]},
                 ],
@@ -882,7 +882,7 @@ def test_expression_only_mapping_inherits_the_first_supertype_identifier(offline
             "type": "EntityType",
             "identify_by": ["acct", "seat_nr"],
             "relationships": [
-                {"name": name, "roles": [{"concept": "Integer"}], "verbalizes": ["{_} has {Integer}"]}
+                {"name": name, "roles": [{"concept": "Integer"}], "verbalizes": ["{License} has {Integer}"]}
                 for name in ("acct", "seat_nr")
             ],
         }
@@ -897,7 +897,7 @@ def test_expression_only_mapping_inherits_the_first_supertype_identifier(offline
 def _set_relationship(concept: dict, name: str, *roles: str) -> None:
     """Declare the relationship on the concept, in place of one it already has by that name."""
     others = [r for r in concept.get("relationships", []) if r["name"] != name]
-    verbalizes = " ".join(["{_} has", *(f"{{{role}}}" for role in roles)])
+    verbalizes = " ".join([f"{{{concept['name']}}} has", *(f"{{{role}}}" for role in roles)])
     relationship = {"name": name, "roles": [{"concept": role} for role in roles], "verbalizes": [verbalizes]}
     concept["relationships"] = [*others, relationship]
 
