@@ -279,6 +279,24 @@ def test_window_over_evaluated_measure_in_join(window, total, catalog, connectio
     assert connection.execute(expand(query, catalog)).fetchall() == [(10, total), (20, total), (30, total)]
 
 
+@pytest.mark.parametrize(
+    ("window", "expected"),
+    [
+        ("LAG((AGG(e.sum_sal))) RESPECT NULLS OVER (ORDER BY e.deptno)", [None, 8750, 10875]),
+        # Department 30 has all the commissions. Visit it first so the two modifiers differ.
+        ("LAST_VALUE((AGG(e.sum_comm))) IGNORE NULLS OVER (ORDER BY e.deptno DESC)", [2200, 2200, 2200]),
+        ("LAST_VALUE((AGG(e.sum_comm))) RESPECT NULLS OVER (ORDER BY e.deptno DESC)", [None, None, 2200]),
+    ],
+)
+def test_window_null_treatment_over_measure_in_join(window, expected, catalog, connection):
+    query = (
+        f"SELECT e.deptno, {window} AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno ORDER BY e.deptno"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == list(zip([10, 20, 30], expected, strict=True))
+
+
 @pytest.mark.parametrize("group", ["1", "department"])
 @pytest.mark.parametrize("operand", ["DEPARTMENT", "(e.deptno + 1)"])
 def test_window_accepts_a_resolved_grouping_expression(group, operand, catalog, connection):
@@ -305,6 +323,8 @@ def test_window_rejects_a_column_inside_a_grouping_expression(catalog):
         "SUM(e.sal)",
         "SUM((AGG(e.sum_sal)))",
         "SUM(e.sal + AGG(e.sum_sal)) OVER ()",
+        "LAG(AGG(e.sum_sal) + e.sal) RESPECT NULLS OVER (ORDER BY e.deptno)",
+        "LAST_VALUE(e.comm) IGNORE NULLS OVER (ORDER BY e.deptno)",
         "SUM(d.deptno + AGG(e.sum_sal)) OVER ()",
         "SUM(1) FILTER (WHERE AGG(e.sum_sal) > 0) OVER ()",
         "SUM(e.sal * 0 + COALESCE(AGG(e.sum_sal), 0)) OVER ()",

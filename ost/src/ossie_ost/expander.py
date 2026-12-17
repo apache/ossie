@@ -690,8 +690,11 @@ def _grouping_keys(group: exp.Group | exp.Tuple) -> Iterator[exp.Expression]:
 
 def _is_measure_aggregate(node: exp.AggFunc, keys: list[exp.Expression], key_names: set[str]) -> bool:
     """Check whether an aggregate uses measures at the join's grouping level."""
-    function = node.parent if isinstance(node.parent, exp.Filter) else node
-    if not isinstance(function.parent, exp.Window):
+    function = node
+    wrappers = (exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+    while isinstance(function.parent, wrappers) and function.arg_key == "this":
+        function = function.parent
+    if not isinstance(function.parent, exp.Window) or function.arg_key != "this":
         return any(_measure_ref(operand) is not None for operand in node.iter_expressions())
 
     # The argument itself must use a measure, even if the FILTER uses one too.
