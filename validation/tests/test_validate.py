@@ -1604,23 +1604,65 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         ),
         (
             "x IN (a = b)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x IN (c, a = b)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x NOT IN (a IS NULL)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x IN (NOT a = b)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x IN (a BETWEEN 1 AND 2)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a AND b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a OR b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a = b AND c = d)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (c, a AND b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x NOT IN (NOT a AND b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            'x IN ("AND"(a, b), c AND d)',
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "CASE WHEN x IN (a AND b) THEN 1 ELSE 0 END",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            # Parentheses that belong to an outer list or to a function call do
+            # not stand in for the inner list's own.
+            "x IN ((y IN (a OR b)))",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (COALESCE(y IN (a AND b), FALSE))",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (COALESCE(y IN (a = b), FALSE))",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x = NOT a",
@@ -1705,6 +1747,16 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         "is-null-in-not-in-list",
         "not-eq-in-in-list",
         "between-in-in-list",
+        "and-in-in-list",
+        "or-in-in-list",
+        "eq-and-eq-in-in-list",
+        "and-later-in-in-list",
+        "not-and-in-not-in-list",
+        "and-beside-quoted-and-call-in-in-list",
+        "and-in-in-list-inside-case",
+        "or-in-nested-in-list",
+        "and-in-in-list-in-a-call-in-a-list",
+        "eq-in-in-list-in-a-call-in-a-list",
         "not-as-comparison-operand",
         "not-as-in-list-value",
         "not-as-between-bound",
@@ -1821,6 +1873,29 @@ def test_parenthesis_check_skips_non_sql_dialects() -> None:
         "POSITION('a' IN (s)) > 0",
         "x = (NOT a)",
         "x IN ((NOT a))",
+        "x IN ((a AND b))",
+        "x IN ((a = b OR c), 1)",
+        'x IN ("AND"(a, b))',
+        'x IN ("OR"(a, b))',
+        'x IN ("LIKE"(a, b))',
+        'x IN ("AND"(a, b)) AND c = d',
+        'x IN ("AND"(a, b), COALESCE(p AND q, FALSE))',
+        'x IN ("AND"(a, b), CASE WHEN p AND q THEN 1 END)',
+        'x IN ("AND"(a, b), POSITION(x IN (c AND d)))',
+        'x IN ("and"(a, b))',
+        "CASE WHEN x IN ((a AND b)) THEN 1 ELSE 0 END",
+        # The inner list's own parentheses make it valid, whether the outer
+        # parentheses belong to a list or to a function call.
+        "x IN ((y IN ((a OR b))))",
+        "x IN (COALESCE(y IN ((a AND b)), FALSE))",
+        "x IN (COALESCE(y IN ((a = b)), FALSE))",
+        '"LIKE"(a, NOT b)',
+        '"MOD"(a, NOT b)',
+        "mod(NOT flag, 2)",
+        "x = a AND b",
+        "1 + (a AND b)",
+        "x BETWEEN a AND b OR c AND d",
+        "COALESCE(a AND b, FALSE)",
         "NOT a * 2",
         "COALESCE(NOT a, FALSE)",
         "CAST(NOT a AS BOOLEAN)",
