@@ -436,12 +436,19 @@ def _expand_select(
     inputs = [(r, m) for r in relations if (m := _measures(r, catalog, ctes, outputs))]
     if joins:
         _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
-    if not inputs or not _uses_measures(select, inputs, _known_columns(relations, catalog, ctes, outputs)):
+    known = _known_columns(relations, catalog, ctes, outputs) if inputs else None
+    if not inputs or not _uses_measures(select, inputs, known):
         for relation in relations:
             _replace_dataset(relation, catalog)
         return {}
+    # Read the query as written, before any AGG is replaced: substitution
+    # and projection put the columns that a measure's expression needs into
+    # the query, and one of those may be named after the measure itself.
+    # A joined query is read here too, before _expand_join rewrites it.
+    calls = list(_measure_calls(select))
+    _reject_misused_measure(select, inputs, calls, known)
     if len(relations) > 1:
-        if not any(True for _ in _measure_calls(select)):
+        if not calls:
             raise ValueError("view expander does not support measures through a join yet")
         _expand_join(select, relations, catalog, ctes, outputs)
         return {}
@@ -452,7 +459,7 @@ def _expand_select(
     # Replace each AGG(m) in this SELECT, but not in its subqueries,
     # with the expression of measure m.
     evaluated = False
-    for node, ref in list(_measure_calls(select)):
+    for node, ref in calls:
         expression = None
         if isinstance(ref, exp.Column) and ref.table.lower() in ("", alias):
             expression = measures.get(ref.name.lower())
@@ -466,10 +473,16 @@ def _expand_select(
         return {}
     _expand_shadowed_star(select, relation, ctes, outputs)
     output = _project_measures(select, alias, measures)
-    if output and select.args.get("distinct"):
-        raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
-    if output and (set_op := _enclosing_set_operator(select)) is not None:
-        raise ValueError(f"{_set_operator_label(set_op)} over unevaluated measure " + ", ".join(output))
+    if output:
+        # A star projects every measure of the relation, so the measures
+        # that pass through are known only once they are projected.
+        names = ", ".join(output)
+        if select.args.get("distinct"):
+            raise ValueError("DISTINCT over unevaluated measure " + names)
+        if _is_aggregated(select, calls):
+            raise ValueError(_AGGREGATED_MEASURE + names)
+        if (set_op := _enclosing_set_operator(select)) is not None:
+            raise ValueError(f"{_set_operator_label(set_op)} over unevaluated measure " + names)
     return output
 
 
@@ -492,6 +505,241 @@ def _set_operator_label(node: exp.Union | exp.Intersect | exp.Except) -> str:
     """Return the SQL spelling of a set operator for error messages."""
     name = {exp.Union: "UNION", exp.Intersect: "INTERSECT", exp.Except: "EXCEPT"}[type(node)]
     return name if node.args.get("distinct") else f"{name} ALL"
+
+
+_AGGREGATED_MEASURE = "unevaluated measure in an aggregated query: "
+
+# The clauses that read a value, in the order a diagnostic names them.
+_VALUE_CLAUSES: tuple[tuple[type[exp.Expression], str], ...] = (
+    (exp.Where, "WHERE"),
+    (exp.Group, "GROUP BY"),
+    (exp.Having, "HAVING"),
+    (exp.Qualify, "QUALIFY"),
+    (exp.Order, "ORDER BY"),
+)
+
+
+def _reject_misused_measure(
+    select: exp.Select,
+    inputs: list[tuple[exp.Expression, Measures]],
+    calls: list[tuple[exp.Expression, exp.Expression]],
+    known: set[str] | None,
+) -> None:
+    """Raise for a measure of this SELECT's relations that is read as a value.
+
+    A measure is an unevaluated aggregate calculation, so SQL's operators
+    and clauses are not defined on it: it MUST NOT be the operand of a
+    scalar operator or function, a WHERE, join or HAVING predicate, or a
+    GROUP BY key (relational_semantics.md, R1), a join MAY only be
+    conditioned over fields (7.6), and only AGG converts a measure to a
+    value (R2). The two things a query may do with one are pass it through
+    the select list, which carries it onward unevaluated (7.1), and
+    evaluate it with AGG, which an aggregated query must do (7.2). The
+    specification requires that a query reject anything else at analysis
+    time, rather than emit SQL whose measure is a column the database does
+    not have, or SQL that reads the measure's input column in its place
+    and answers.
+
+    ``calls`` holds the AGG calls of this SELECT and their arguments,
+    which are the references that evaluating allows. ``known`` holds the
+    column names of the relations, where they are known.
+    """
+    aggregated = _is_aggregated(select, calls)
+    for node, _ref in calls:
+        # AGG is an aggregate function, so it may stand where a standard
+        # aggregate may: a select item, HAVING or ORDER BY, and not WHERE
+        # or GROUP BY (6, 7.3). A join is conditioned over fields, so a
+        # join condition may not hold one either (7.6). An AGG in a scalar
+        # subquery of any of them belongs to that subquery, and is
+        # expanded with it.
+        for clause, label, remedy in (
+            (exp.Where, "WHERE", "use HAVING"),
+            (exp.Group, "GROUP BY", "use HAVING"),
+            (exp.Join, "a join condition", "a join may be conditioned over fields"),
+        ):
+            found = node.find_ancestor(clause)
+            if found is not None and found.parent is select:
+                raise ValueError(f"{node.sql(dialect=Sql)} in {label}; {remedy}")
+    if aggregated:
+        for relation, measures in inputs:
+            # A star projects the measures of the relation too, so it passes
+            # them through, and names none of them for the scan below.
+            if _projects_star(select, relation.alias_or_name.lower()):
+                raise ValueError(_AGGREGATED_MEASURE + ", ".join(measures))
+    evaluating = {id(ref) for _, ref in calls}
+    # An output alias of this SELECT shadows a measure of the same name in
+    # the clauses that read output names, as it does for _uses_measures. An
+    # alias over a measure shadows nothing: the measure passes through
+    # under that name, still unevaluated, so reading the name reads it.
+    passing = _pass_through_aliases(select, inputs)
+    shadowing = {item.alias.lower() for item in select.expressions if item.alias} - set(passing)
+    # A column of the relation wins over an output name of the same name,
+    # except in ORDER BY: DuckDB reads the column in WHERE, GROUP BY,
+    # QUALIFY and a select item, and the output name in ORDER BY.
+    fields = (known or set()) - {name for _, measures in inputs for name in measures}
+    projections = {id(item.unalias()) for item in select.expressions}
+    for column in _scope_columns(select):
+        if id(column) in evaluating:
+            continue
+        measure = _measure_reference(column, inputs)
+        if measure is None:
+            if column.table or id(column) in projections:
+                continue
+            measure = passing.get(column.name.lower())
+            if measure is None:
+                continue
+            if column.name.lower() in fields and not _orders_by(column, select):
+                # The relation has a column of that name, which this clause
+                # reads instead of the measure passing through under it.
+                continue
+        elif not column.table and column.name.lower() in shadowing:
+            clause = column.find_ancestor(exp.Order, exp.Having, exp.Qualify)
+            if clause is not None and clause.parent is select:
+                continue
+        written = column.sql(dialect=Sql)
+        subject = written if column.name.lower() == measure else f"{written} ({measure})"
+        if id(column) in projections:
+            # A select item that is the measure itself passes through, which
+            # an aggregated query cannot do: it has nothing to group by.
+            if aggregated:
+                raise ValueError(_AGGREGATED_MEASURE + subject)
+            continue
+        if column.parent_select is not select:
+            # A subquery may project a measure of an enclosing relation: it
+            # passes through, as it does through any nested query structure
+            # (7.7), and reaches the query that evaluates it.
+            inner = column.parent_select.expressions if column.parent_select else []
+            if id(column) in {id(item.unalias()) for item in inner}:
+                continue
+            raise ValueError(f"unevaluated measure {subject} in a subquery")
+        if any(column.find_ancestor(exp.Join) is join for join in select.args.get("joins") or []):
+            raise ValueError(f"unevaluated measure {subject} in a join condition")
+        aggregate = column.find_ancestor(exp.AggFunc)
+        if aggregate is not None and aggregate.find_ancestor(exp.Window) is None:
+            # The likely mistake is a standard aggregate where AGG belongs.
+            raise ValueError(f"unevaluated measure {subject} as the argument of {_function_name(aggregate)}; use AGG")
+        for clause, label in _VALUE_CLAUSES:
+            found = column.find_ancestor(clause)
+            if found is not None and found.parent is select:
+                raise ValueError(f"unevaluated measure {subject} in {label}")
+        raise ValueError(f"unevaluated measure {subject} as the operand of a scalar operator or function")
+    _reject_positional_measure(select, inputs)
+
+
+def _measure_reference(column: exp.Column, inputs: list[tuple[exp.Expression, Measures]]) -> str | None:
+    """Return the name of the measure this column reads, or None.
+
+    A qualified name reads the relation it names; an unqualified one reads
+    whichever relation declares it, as _uses_measures reads them.
+    """
+    for relation, measures in inputs:
+        if column.table and column.table.lower() != relation.alias_or_name.lower():
+            continue
+        if column.name.lower() in measures:
+            return column.name.lower()
+    return None
+
+
+def _orders_by(column: exp.Column, select: exp.Select) -> bool:
+    """Return whether ``column`` is a sort key of ``select``."""
+    order = column.find_ancestor(exp.Order)
+    return order is not None and order.parent is select
+
+
+def _pass_through_aliases(select: exp.Select, inputs: list[tuple[exp.Expression, Measures]]) -> dict[str, str]:
+    """Return the output name of each measure the select list passes through.
+
+    A measure carried through under an alias is still an unevaluated
+    measure, so the alias is another name for it, and reading the alias
+    reads the measure.
+    """
+    passing = {}
+    for item in select.expressions:
+        if not item.alias:
+            continue
+        inner = item.unalias()
+        if isinstance(inner, exp.Column) and (measure := _measure_reference(inner, inputs)) is not None:
+            passing[item.alias.lower()] = measure
+    return passing
+
+
+def _reject_positional_measure(select: exp.Select, inputs: list[tuple[exp.Expression, Measures]]) -> None:
+    """Raise for an ORDER BY position that reads a measure as a value.
+
+    A positional sort key references a select item, so it reads whatever
+    passes through there, and reads a measure no less than naming it
+    would. Ordering by a measure's input column instead would answer.
+
+    Parentheses around the position do not make it an expression: SQL
+    reads `ORDER BY (1)` as the first select item, as it reads `ORDER BY
+    1`, so the position is read through them as _renumber_order_positions
+    reads it. An operator makes a sort key a value, so `ORDER BY (1 + 0)`
+    orders by a constant and reads nothing. A position outside the SELECT
+    list names no item, and _renumber_order_positions reports it.
+    """
+    order = select.args.get("order")
+    if order is None:
+        return
+    items = select.expressions
+    for ordered in order.expressions:
+        position = ordered.this.unnest()
+        if not isinstance(position, exp.Literal) or not position.is_int:
+            continue
+        index = int(position.name)
+        if not 1 <= index <= len(items):
+            continue
+        item = items[index - 1].unalias()
+        if isinstance(item, exp.Column) and (measure := _measure_reference(item, inputs)) is not None:
+            raise ValueError(f"unevaluated measure {measure} in ORDER BY {index}")
+
+
+def _projects_star(select: exp.Select, alias: str) -> bool:
+    """Return whether this SELECT projects every column of its relation."""
+    for item in select.expressions:
+        if isinstance(item, exp.Star):
+            return True
+        if isinstance(item, exp.Column) and isinstance(item.this, exp.Star) and item.table.lower() in ("", alias):
+            return True
+    return False
+
+
+def _function_name(node: exp.Expression) -> str:
+    """Return the canonical name of an aggregate function.
+
+    sqlglot reads a function into the node of its canonical name, and the
+    spelling the query used is not kept: STRING_AGG and BOOL_AND read as
+    GroupConcat and LogicalAnd, which this dialect writes as LISTAGG and
+    BOOL_AND again. The canonical name is the one name of the three that
+    does not depend on which dialect the diagnostic is generated for, and
+    for the aggregates a query is likely to hold instead of AGG -- SUM,
+    AVG, COUNT, MIN, MAX -- all three agree with what was written. A
+    function sqlglot does not know as an aggregate is not one of these:
+    it reads as Anonymous, which is no exp.AggFunc, so the caller reports
+    it as a scalar function instead.
+    """
+    names = type(node).sql_names() if isinstance(node, exp.Func) else []
+    return names[0].upper() if names else type(node).__name__.upper()
+
+
+def _is_aggregated(select: exp.Select, calls: list[tuple[exp.Expression, exp.Expression]]) -> bool:
+    """Return whether ``select`` is aggregated, as standard SQL defines it.
+
+    A GROUP BY or HAVING clause, or an aggregate in the select list; an
+    AGG there counts, since it evaluates a measure to a value
+    (relational_semantics.md 7.2). A window function aggregates over a
+    frame instead, and leaves the query unaggregated.
+    """
+    if select.args.get("group") or select.args.get("having") or calls:
+        return True
+    for item in select.expressions:
+        for node in item.walk():
+            if (
+                isinstance(node, exp.AggFunc)
+                and node.find_ancestor(exp.Select) is select
+                and node.find_ancestor(exp.Window) is None
+            ):
+                return True
+    return False
 
 
 def _uses_measures(
@@ -517,22 +765,7 @@ def _uses_measures(
     ):
         return True
     rows = {relation.alias_or_name.lower() for relation, _ in inputs}
-    # Keep local subquery columns separate, but include correlated references
-    # back to this SELECT. Output aliases are not input measure references.
-    scope = build_scope(select)
-    assert scope is not None
-    columns = list(scope.find_all(exp.Column))
-    scopes = {id(child.expression): child for child in scope.traverse()}
-    for column in scope.columns:
-        if column.find_ancestor(exp.Select) is select:
-            continue
-        child = scopes.get(id(column.find_ancestor(exp.Select)))
-        while child is not None and child is not scope:
-            if _binds_column(child, column):
-                break
-            child = child.parent
-        else:
-            columns.append(column)
+    columns = _scope_columns(select)
     aliases = {item.alias.lower() for item in select.expressions if item.alias}
     for column in columns:
         if not column.table and column.name.lower() in aliases:
@@ -550,12 +783,46 @@ def _uses_measures(
     return False
 
 
+def _scope_columns(select: exp.Select) -> list[exp.Column]:
+    """Return the columns this SELECT reads, wherever it names them.
+
+    Its own columns, and the correlated references back to it from its
+    subqueries: a subquery that names a measure of this SELECT's relation
+    reads it as this SELECT does. Without schema qualification sqlglot
+    lists an unqualified local column of a subquery as external too, so a
+    reference counts as correlated only when no scope between it and this
+    SELECT binds it. Output aliases are left in, for the caller to read.
+    """
+    scope = build_scope(select)
+    assert scope is not None
+    columns = list(scope.find_all(exp.Column))
+    scopes = {id(child.expression): child for child in scope.traverse()}
+    for column in scope.columns:
+        if column.find_ancestor(exp.Select) is select:
+            continue
+        child = scopes.get(id(column.find_ancestor(exp.Select)))
+        while child is not None and child is not scope:
+            if _binds_column(child, column):
+                break
+            child = child.parent
+        else:
+            columns.append(column)
+    return columns
+
+
 def _binds_column(scope: Scope, column: exp.Column) -> bool:
     """Return whether a child scope binds a potentially correlated column locally.
 
     Without schema qualification, sqlglot also lists unqualified local
     columns as external. A known source output, including a column-list
     alias, shadows the outer column with the same name.
+
+    A source whose columns are not known may bind it as well: the model
+    relation of an inner query is replaced with its table before this
+    query is read, and a table has no schema here, and a source that
+    selects a star has whatever columns its own sources have. An
+    unqualified column that such a source could bind counts as bound by
+    it rather than as a reference back to this query.
 
     It reads ``references`` rather than ``selected_sources``, which raises
     when several derived tables have no alias.
@@ -566,8 +833,10 @@ def _binds_column(scope: Scope, column: exp.Column) -> bool:
                 return True
         elif isinstance(source := scope.sources.get(name), Scope):
             names = source.outer_columns + source.expression.named_selects[len(source.outer_columns) :]
-            if column.name.lower() in {name.lower() for name in names}:
+            if "*" in names or column.name.lower() in {name.lower() for name in names}:
                 return True
+        else:
+            return True
     return False
 
 
@@ -852,8 +1121,7 @@ def _expand_join(
     def may_bind_locally(column: exp.Column) -> bool:
         child = scopes.get(id(column.find_ancestor(exp.Select)))
         while child is not None and child is not scope:
-            # A physical table or SELECT * may expose columns unknown to the expander.
-            if (not column.table and child.references) or _binds_column(child, column):
+            if _binds_column(child, column):
                 return True
             child = child.parent
         return False
