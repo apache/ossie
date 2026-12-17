@@ -16,7 +16,8 @@
 # under the License.
 
 # Compliance query: RANK and DENSE_RANK after a tie
-# Spec: core-spec/expression_language.md, Ranking Functions
+# Spec: core-spec/expression_language.md, Ranking Functions and
+#   Window ORDER BY NULL Placement
 
 connect("scott");
 modelFile("scott_model", "scott/scott_model.ossie.yaml");
@@ -55,3 +56,37 @@ ORDER BY
 | ADAMS | 1100.00 |           4 |                 3 |
 | SMITH |  800.00 |           5 |                 4 |
 +-------+---------+-------------+-------------------+
+
+# Question: How do employees in department 30 rank by commission?
+# BLAKE and JAMES have NULL commissions, which sort first by default
+# in descending order. Their tie gives MARTIN rank 3 and dense rank 2.
+executeExpand(
+  SELECT ename, comm,
+         RANK() OVER (ORDER BY comm DESC) AS commission_rank,
+         DENSE_RANK() OVER (ORDER BY comm DESC) AS dense_commission_rank
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY commission_rank, empno);
+> {_|
+SELECT
+  ename,
+  comm,
+  RANK() OVER (ORDER BY comm DESC) AS commission_rank,
+  DENSE_RANK() OVER (ORDER BY comm DESC) AS dense_commission_rank
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  commission_rank,
+  empno
+|_} : string
++--------+---------+-----------------+-----------------------+
+| ename  | comm    | commission_rank | dense_commission_rank |
++--------+---------+-----------------+-----------------------+
+| BLAKE  |         |               1 |                     1 |
+| JAMES  |         |               1 |                     1 |
+| MARTIN | 1400.00 |               3 |                     2 |
+| WARD   |  500.00 |               4 |                     3 |
+| ALLEN  |  300.00 |               5 |                     4 |
+| TURNER |    0.00 |               6 |                     5 |
++--------+---------+-----------------+-----------------------+
