@@ -1,0 +1,54 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Compliance query: Sample and population dispersion for two salaries
+# Spec: core-spec/expression_language.md, Aggregation Functions
+
+connect("scott");
+set("doubleDigits", 2);
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# Question: How much do SMITH's and ALLEN's salaries vary?
+# Their salaries, 800 and 1600, have mean 1200. The two squared deviations
+# sum to 320000. The sample variance divides by one and the population
+# variance by two. Each standard deviation is the square root of its variance.
+executeExpand(
+  SELECT VARIANCE(e.sal) AS variance_sal,
+         VAR_SAMP(e.sal) AS sample_var,
+         VAR_POP(e.sal) AS pop_var,
+         STDDEV(e.sal) AS stddev_sal,
+         STDDEV_SAMP(e.sal) AS sample_sd,
+         STDDEV_POP(e.sal) AS pop_sd
+  FROM scott_model.emp AS e
+  WHERE e.empno IN (7369, 7499));
+> {_|
+SELECT
+  VARIANCE(e.sal) AS variance_sal,
+  VARIANCE(e.sal) AS sample_var,
+  VAR_POP(e.sal) AS pop_var,
+  STDDEV(e.sal) AS stddev_sal,
+  STDDEV_SAMP(e.sal) AS sample_sd,
+  STDDEV_POP(e.sal) AS pop_sd
+FROM scott.emp AS e
+WHERE
+  e.empno IN (7369, 7499)
+|_} : string
++--------------+------------+-----------+------------+-----------+--------+
+| variance_sal | sample_var | pop_var   | stddev_sal | sample_sd | pop_sd |
++--------------+------------+-----------+------------+-----------+--------+
+|    320000.00 |  320000.00 | 160000.00 |     565.69 |    565.69 | 400.00 |
++--------------+------------+-----------+------------+-----------+--------+
