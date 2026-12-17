@@ -570,7 +570,9 @@ that are deterministic:
   (`* EXCLUDE ("$source.column")`), so that a query returns only the
   relation's fields. A `"$source.column"` column that the expanded
   query does not read is removed, so that a metric the query does not
-  evaluate cannot fail it when the source lacks the column.
+  evaluate cannot fail it when the source lacks the column. A query,
+  or a view it reads, that uses a name beginning `$source.` is an
+  error, since the relation's columns are its fields and metrics.
 
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational

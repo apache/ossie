@@ -296,6 +296,15 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     """
     tree = _parse(sql)
     _replace_views(tree, catalog, [])
+    # "$source.column" names a column that the expansion adds to carry a
+    # source column to a metric (see _source_column). The relation's
+    # columns are its fields and metrics (Relational Query Interface,
+    # Section 3), so the query, and each view it reads, may not use one.
+    for identifier in tree.find_all(exp.Identifier):
+        if identifier.name.lower().startswith("$source."):
+            raise ValueError(
+                f"{identifier.sql(dialect=Sql)} is reserved for the expansion: a query reads fields, not source columns"
+            )
     # The query, and each view it reads, are Layer 2 queries, which reserve
     # METRIC. This runs before a dataset's source is read, and before a
     # metric expression is substituted: a source query and a vendor

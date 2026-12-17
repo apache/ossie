@@ -1276,6 +1276,15 @@ select ename from scott.emp where deptno in (select * exclude (dname, loc) from 
 +-------+
 | CLARK |
 +-------+
+# "$source.column" is the expansion's own name, so a query may not use it,
+# whether to read a column, to name one, or in a view.
+expand(select "$source.loc" from fy.dept);
+> error: "$source.loc" is reserved for the expansion: a query reads fields, not source columns
+expand(select deptno, 1 as "$source.loc" from fy.dept);
+> error: "$source.loc" is reserved for the expansion: a query reads fields, not source columns
+createView("v_source", select "$SOURCE.LOC" from fy.dept);
+expand(select * from v_source);
+> error: "$SOURCE.LOC" is reserved for the expansion: a query reads fields, not source columns
 # A dataset whose fields are all their names still reads its source directly.
 expand(select agg(sum_sal) from m.staff);
 > {_|
