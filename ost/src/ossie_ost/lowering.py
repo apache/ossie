@@ -399,10 +399,14 @@ class Metric:
 
 
 def _is_aggregate(node: exp.Expression) -> bool:
-    """Whether a node is an aggregate call, with its FILTER clause if any."""
+    """Whether a node is a complete aggregate, including WITHIN GROUP and FILTER."""
+    if isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
+        return False
     if isinstance(node, exp.Filter):
-        return isinstance(node.this, exp.AggFunc)
-    return isinstance(node, exp.AggFunc) and not isinstance(node.parent, exp.Filter)
+        node = node.this
+    if isinstance(node, exp.WithinGroup):
+        node = node.this
+    return isinstance(node, exp.AggFunc)
 
 
 def _aggregates(tree: exp.Expression) -> Iterator[exp.Expression]:
