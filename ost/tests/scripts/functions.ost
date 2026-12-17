@@ -498,21 +498,170 @@ createView("v_ping", select * from v_pong);
 createView("v_pong", select * from v_ping);
 expand(select * from v_ping);
 > error: view v_ping reads itself
-# METRIC defines a measure, which the expander does not support yet. A view
-# whose query calls it is accepted, and every query that reads the view is
-# rejected, including one that never names the measure.
+# METRIC defines a measure (relational_semantics.md, Section 5.1): a
+# METRIC(e) AS m item of an unaggregated SELECT. The view passes the
+# measure through, as it would pass a measure of a model, so a query
+# evaluates it with AGG, and a query that never names it is unaffected.
+# The salaries of scott.emp are 8750.00, 10875.00 and 9400.00 by
+# department.
 createView("v_metric", select deptno, METRIC(SUM(sal)) as m from scott.emp);
-expand(select agg(m) from v_metric);
-> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+executeExpand(select deptno, agg(m) as m from v_metric group by deptno order by deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(sal) AS m
+FROM (
+  SELECT
+    deptno,
+    sal
+  FROM scott.emp
+) AS v_metric
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+----------+
+| deptno | m        |
++--------+----------+
+|     10 |  8750.00 |
+|     20 | 10875.00 |
+|     30 |  9400.00 |
++--------+----------+
 expand(select deptno from v_metric);
-> error: view expander does not support METRIC yet: METRIC(SUM(sal))
-# executeExpand expands the query it is given, whatever it reads, so a
-# query over tables alone is rejected here. A SQL command is expanded only
-# if it reads a model or a view, so a command that calls METRIC over
-# tables alone is executed as written, and the database answers that it
-# has no such function.
-executeExpand(select METRIC(SUM(sal)) as m from scott.emp);
-> error: view expander does not support METRIC yet: METRIC(SUM(sal))
+> {_|
+SELECT
+  deptno
+FROM (
+  SELECT
+    deptno,
+    sal
+  FROM scott.emp
+) AS v_metric
+|_} : string
+# A SELECT may define a measure and a CTE or a subquery may too; the
+# enclosing query evaluates it.
+executeExpand(
+  with t as (select job, METRIC(COUNT(*)) as n from scott.emp where deptno = 10)
+  select agg(n) as n from t);
+> {_|
+WITH t AS (
+  SELECT
+    job
+  FROM scott.emp
+  WHERE
+    deptno = 10
+)
+SELECT
+  COUNT(*) AS n
+FROM t
+|_} : string
++---+
+| n |
++---+
+| 3 |
++---+
+# A measure that reads a measure of its relation with AGG is a derived
+# measure (Section 5.2): it is evaluated when the query evaluates it.
+createView("v_derived", select deptno, METRIC(AGG(m) / COUNT(*)) as avg_sal from v_metric);
+expand(select deptno, agg(avg_sal) as avg_sal from v_derived group by deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(sal) / COUNT(*) AS avg_sal
+FROM (
+  SELECT
+    deptno,
+    sal
+  FROM (
+    SELECT
+      deptno,
+      sal
+    FROM scott.emp
+  ) AS v_metric
+) AS v_derived
+GROUP BY
+  deptno
+|_} : string
+# A join that repeats a row of the view does not repeat it in the
+# measure. The view declares no key, so the expansion numbers its rows
+# (Section 3.2). JONES of department 20 has three pets.
+createView("v_staff_metric", select empno, deptno, METRIC(SUM(sal)) as m from scott.emp);
+executeExpand(
+  select v.deptno, agg(v.m) as m
+  from v_staff_metric as v join scott.pet as p on p.empno = v.empno
+  group by v.deptno
+  order by v.deptno);
+> {_|
+WITH joined AS (
+  SELECT
+    v.deptno AS deptno,
+    v.row_id AS v_k,
+    v.sal AS v_sal
+  FROM (
+    SELECT
+      empno,
+      deptno,
+      sal,
+      ROW_NUMBER() OVER () AS row_id
+    FROM scott.emp
+  ) AS v
+  JOIN scott.pet AS p
+    ON p.empno = v.empno
+), spine AS (
+  SELECT DISTINCT
+    deptno
+  FROM joined
+)
+SELECT
+  g.deptno,
+  (
+    SELECT
+      SUM(x.sal)
+    FROM (
+      SELECT
+        ANY_VALUE(j.v_sal) AS sal
+      FROM joined AS j
+      WHERE
+        j.v_k IS NOT NULL AND j.deptno IS NOT DISTINCT FROM g.deptno
+      GROUP BY
+        j.v_k
+    ) AS x
+  ) AS m
+FROM spine AS g
+ORDER BY
+  g.deptno
+|_} : string
++--------+----------+
+| deptno | m        |
++--------+----------+
+|     20 | 10075.00 |
+|     30 |  1600.00 |
++--------+----------+
+# METRIC is a complete select item of an unaggregated SELECT, and its
+# operand is an aggregate expression that does not contain METRIC.
+expand(select agg(METRIC(SUM(sal))) from scott.emp);
+> error: METRIC must be a complete select item of an unaggregated SELECT: METRIC(SUM(sal))
+expand(select METRIC(SUM(sal)) + 1 as m from scott.emp);
+> error: METRIC must be a complete select item of an unaggregated SELECT: METRIC(SUM(sal))
+expand(select deptno, METRIC(SUM(sal)) as m from scott.emp group by deptno);
+> error: METRIC must be a complete select item of an unaggregated SELECT: METRIC(SUM(sal))
+expand(select METRIC(SUM(sal)) as m, COUNT(*) as n from scott.emp);
+> error: METRIC must be a complete select item of an unaggregated SELECT: METRIC(SUM(sal))
+expand(select deptno from scott.emp where METRIC(SUM(sal)) > 0);
+> error: METRIC must be a complete select item of an unaggregated SELECT: METRIC(SUM(sal))
+expand(select METRIC(sal) as m from scott.emp);
+> error: the operand of METRIC must be an aggregate expression: METRIC(sal)
+expand(select METRIC(METRIC(SUM(sal))) as m from scott.emp);
+> error: METRIC must be a complete select item of an unaggregated SELECT: METRIC(SUM(sal))
+expand(select METRIC(SUM(sal), 1) as m from scott.emp);
+> error: METRIC takes one aggregate expression: METRIC(SUM(sal), 1)
+# The expander does not support, yet, a METRIC item without an alias, or
+# METRIC over a join.
+expand(select METRIC(SUM(sal)) from scott.emp);
+> error: view expander does not support a METRIC select item without an alias yet: METRIC(SUM(sal))
+expand(select METRIC(SUM(sal)) as m from scott.emp join scott.dept using (deptno));
+> error: view expander does not support METRIC over a join, or without a FROM clause, yet
 
 # A dataset's source is read by the database (core-spec/spec.md, Source),
 # which may have a function named metric, so a source that calls one is

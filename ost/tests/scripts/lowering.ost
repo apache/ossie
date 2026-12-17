@@ -825,7 +825,7 @@ metrics:
     expression:
       nonportable_dialects:
         - dialect: ANSI_SQL
-          expression: SUM(orders.amount) + (SELECT 1 FROM v_metric)
+          expression: SUM(orders.amount) + (SELECT 1 FROM v_metric LIMIT 1)
 |_});
 executeLower("vendor_model", {"metrics": ["inside"]});
 > {|-- Measures that the lowering adds (Section 5.2):
@@ -875,13 +875,23 @@ executeJson("vendor_model", {"metrics": ["inside"], "filters": ["METRIC(orders.a
 executeLower("vendor_model", {"metrics": ["inside"], "filters": ["main.metric(orders.amount) > 10"]});
 > error: E_INVALID_QUERY: filter calls METRIC: main.metric(orders.amount) > 10
 
-# A view holds a query that a person wrote, so METRIC is reserved in it
-# whatever wrote the query that reads the view: a model-scoped metric may
-# read one through a subquery, and the lowering is then expanded over the
-# view's query.
+# A view holds a query that a person wrote, so an unqualified METRIC call
+# in it defines a measure, whatever wrote the query that reads the view,
+# and although the database has a macro of that name: a model-scoped
+# metric may read the view through a subquery, and the lowering is then
+# expanded over the view's query. The view's measure is 180, as is c1,
+# and the subquery of through_view reads one row of the view.
 createView("v_metric", select METRIC(SUM(amount)) as m from shop.orders);
-expand(select m from v_metric);
-> error: view expander does not support METRIC yet: METRIC(SUM(amount))
+expand(select AGG(m) as m from v_metric);
+> {_|
+SELECT
+  SUM(amount) AS m
+FROM (
+  SELECT
+    amount
+  FROM shop.orders
+) AS v_metric
+|_} : string
 executeLower("vendor_model", {"metrics": ["through_view"]});
 > {|-- Measures that the lowering adds (Section 5.2):
 -- orders.c1 is SUM(amount)
@@ -890,10 +900,15 @@ SELECT
     SELECT
       1
     FROM v_metric
+    LIMIT 1
   ) AS through_view
 FROM vendor_model.orders
 |} : string
-> error: view expander does not support METRIC yet: METRIC(SUM(amount))
++--------------+
+| through_view |
++--------------+
+|          181 |
++--------------+
 
 # An OSSIE_SQL_2026 metric expression must not call METRIC, in either
 # scope: the metrics entry already marks the expression as a measure.
