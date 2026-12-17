@@ -36,8 +36,9 @@
 # two exact numerics implementation-defined (../../query/README.md, "Result
 # semantics").
 #
-# The other model-scoped metrics are rejected when a query names them (Section
-# 5.2). They exist for the error cases.
+# c1_small_orders filters the orders it sums. The remaining model-scoped
+# metrics exist for the error cases and are rejected when a query names
+# them (Section 5.2).
 
 version: 0.3.0.dev0
 name: retail_model
@@ -181,6 +182,11 @@ metrics:
     datatype: Float
     expression:
       sql: CAST(SUM(orders.amount) AS DOUBLE) / COUNT(DISTINCT customers.customer_id)
+  - name: c1_small_orders
+    description: Total amount of orders below 200 for customer C1
+    datatype: Integer
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE orders.amount < 200 AND orders.customer_id = 'C1')
   - name: amount_less_order
     description: Rejected, a field outside every aggregate
     datatype: Integer
