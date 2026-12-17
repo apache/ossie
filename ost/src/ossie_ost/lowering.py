@@ -456,6 +456,15 @@ def _is_windowed(call: exp.Expression) -> bool:
     return isinstance(node.parent, exp.Window) and node.arg_key == "this"
 
 
+def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
+    """Check the metric's query level, leaving subqueries to the database."""
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if not _is_aggregate(node) or _is_windowed(node):
+            continue
+        if any(_is_aggregate(a) and not _is_windowed(a) for a in _ancestors(node)):
+            raise ValueError(f"metric {metric} has a nested aggregate: {node.sql(dialect=Sql)}")
+
+
 def _parse_expression(expression: OssieExpression) -> exp.Expression:
     try:
         tree = sqlglot.parse_one(expression_text(expression), read=Sql)
@@ -585,6 +594,7 @@ class _Lowerer:
             for node in _aggregates(trees[id(e)]):
                 self._home(r, node)
         for e, r in metrics:
+            _check_aggregate_nesting(trees[id(e)], str(r))
             if next(_aggregates(trees[id(e)]), None) is None:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
 
@@ -660,7 +670,9 @@ class _Lowerer:
                 return name
 
     def _empty_of_metric(self, dataset: OssieDataset, metric: OssieMetric) -> exp.Expression | None:
-        return self._empty(_parse_expression(metric.expression), dataset)
+        tree = _parse_expression(metric.expression)
+        _check_aggregate_nesting(tree, f"{dataset.name}.{metric.name}")
+        return self._empty(tree, dataset)
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:
         """Return the empty-input value of an aggregate expression, or None if it is NULL.
