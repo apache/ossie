@@ -788,6 +788,14 @@ FROM shop_model.orders
 WHERE
   CASE WHEN orders.amount > 1 THEN TRUE ELSE FALSE END
 |_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NVL2(orders.order_id, TRUE, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.order_id IS NOT NULL THEN TRUE ELSE FALSE END
+|_} : string
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["ISNULL(orders.order_id)"]});
 > {_|
 SELECT
