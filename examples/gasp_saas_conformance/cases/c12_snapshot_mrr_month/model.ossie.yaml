@@ -15,12 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Generated from the GASP Standard (https://gaspwiki.com) by `npm run derive` in gasp-wiki-mcp. Do not edit; edit /standard/ and re-run.
+# Generated from the GASP Standard (https://gaspwiki.com) by `npm run conformance` in gasp-wiki-mcp (https://github.com/GASP-Standard/standard). Do not edit; edit /standard/ and re-run.
 version: 0.3.0.dev0
 name: gasp_conformance_c12_snapshot_mrr_month
 description: "GASP conformance case c12_snapshot_mrr_month: a sum over a snapshot dataset for a month, read on the last snapshot date of the month. The metric gasp_mrr is a direct OSSIE_SQL_2026 expression over subscription, a snapshot dataset with one row per entity per snapshot date. GASP evaluates it on the last snapshot date of the period. Formula: sum(field.mrr where field.subscription_status = 'active') at period_end"
 ai_context:
-  instructions: Evaluate gasp_mrr for the period 2026-06-01 to 2026-06-30 over the tables in ../../data/ and compare with expected.sql.
+  instructions: Evaluate gasp_mrr for the period 2026-06-01 to 2026-06-30. case.ost beside this file creates the tables, runs the query and holds the expected rows.
 datasets:
   - name: subscription
     source: gasp.subscription
@@ -69,12 +69,12 @@ datasets:
       - name: mrr_end
         expression:
           sql: mrr_end
-        description: MRR at period end (cohort form)
+        description: The subscription's MRR on the snapshot's date, equal to mrr; read by no formula or check and due to be retired
         datatype: Decimal
       - name: mrr_start
         expression:
           sql: mrr_start
-        description: MRR at period start (cohort form)
+        description: The subscription's MRR on its previous snapshot (the day before, on a daily snapshot); the MRR continuity check holds the two equal
         datatype: Decimal
       - name: renewal_amount
         expression:

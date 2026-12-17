@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Generated from the GASP Standard (https://gaspwiki.com) by `npm run derive` in gasp-wiki-mcp. Do not edit; edit /standard/ and re-run.
+# Generated from the GASP Standard (https://gaspwiki.com) by `npm run derive` in gasp-wiki-mcp (https://github.com/GASP-Standard/standard). Do not edit; edit /standard/ and re-run.
 version: 0.3.0.dev0
 name: GASP SaaS core
 description: "The concepts behind the Core metrics of the GASP Standard: 6 entity types (one per dataset the metrics read), their relationships and 48 value types, cut from the full GASP ontology at https://gaspwiki.com/downloads/ossie/."
@@ -386,7 +386,7 @@ concepts:
         verbalizes:
           - "{Subscription} on {Date} has {Mrr}"
       - name: mrr_end
-        description: MRR at period end (cohort form)
+        description: The subscription's MRR on the snapshot's date, equal to mrr; read by no formula or check and due to be retired
         roles:
           - concept: Date
           - concept: MrrEnd
@@ -394,7 +394,7 @@ concepts:
         verbalizes:
           - "{Subscription} on {Date} has {MrrEnd}"
       - name: mrr_start
-        description: MRR at period start (cohort form)
+        description: The subscription's MRR on its previous snapshot (the day before, on a daily snapshot); the MRR continuity check holds the two equal
         roles:
           - concept: Date
           - concept: MrrStart
@@ -752,12 +752,12 @@ concepts:
       - Decimal
   - name: MrrEnd
     type: ValueType
-    description: MRR at period end (cohort form)
+    description: The subscription's MRR on the snapshot's date, equal to mrr; read by no formula or check and due to be retired
     extends:
       - Decimal
   - name: MrrStart
     type: ValueType
-    description: MRR at period start (cohort form)
+    description: The subscription's MRR on its previous snapshot (the day before, on a daily snapshot); the MRR continuity check holds the two equal
     extends:
       - Decimal
   - name: NetIncome

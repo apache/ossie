@@ -15,12 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Generated from the GASP Standard (https://gaspwiki.com) by `npm run derive` in gasp-wiki-mcp. Do not edit; edit /standard/ and re-run.
+# Generated from the GASP Standard (https://gaspwiki.com) by `npm run conformance` in gasp-wiki-mcp (https://github.com/GASP-Standard/standard). Do not edit; edit /standard/ and re-run.
 version: 0.3.0.dev0
 name: gasp_conformance_c01_cohort_nrr
 description: "GASP conformance case c01_cohort_nrr: a cohort fixed at the opening of the period and followed through its events (Net Revenue Retention). The metric gasp_nrr is staged because its formula needs \"cohort\", which OSSIE_SQL_2026 cannot state; the staged dataset gasp_account_cohorts carries the compiled SQL, one row per cohort member per period, and the metric's expression sums it. Formula: (metric.mrr at period_start + metric.expansion_mrr - metric.contraction_mrr - metric.churned_mrr) / metric.mrr at period_start over cohort(field.customer_id, period_start)"
 ai_context:
-  instructions: Evaluate gasp_nrr for the period 2026-01-01 to 2026-06-30 (one row of gasp.period_spine) over the tables in ../../data/ and compare with expected.sql.
+  instructions: Evaluate gasp_nrr for the period 2026-01-01 to 2026-06-30 (one row of gasp.period_spine). case.ost beside this file creates the tables, runs the query and holds the expected rows.
 datasets:
   - name: revenue_event
     source: gasp.revenue_event
@@ -243,12 +243,12 @@ datasets:
       - name: mrr_end
         expression:
           sql: mrr_end
-        description: MRR at period end (cohort form)
+        description: The subscription's MRR on the snapshot's date, equal to mrr; read by no formula or check and due to be retired
         datatype: Decimal
       - name: mrr_start
         expression:
           sql: mrr_start
-        description: MRR at period start (cohort form)
+        description: The subscription's MRR on its previous snapshot (the day before, on a daily snapshot); the MRR continuity check holds the two equal
         datatype: Decimal
       - name: renewal_amount
         expression:

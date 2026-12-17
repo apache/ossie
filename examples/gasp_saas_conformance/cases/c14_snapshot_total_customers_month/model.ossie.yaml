@@ -15,12 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Generated from the GASP Standard (https://gaspwiki.com) by `npm run derive` in gasp-wiki-mcp. Do not edit; edit /standard/ and re-run.
+# Generated from the GASP Standard (https://gaspwiki.com) by `npm run conformance` in gasp-wiki-mcp (https://github.com/GASP-Standard/standard). Do not edit; edit /standard/ and re-run.
 version: 0.3.0.dev0
 name: gasp_conformance_c14_snapshot_total_customers_month
 description: "GASP conformance case c14_snapshot_total_customers_month: a distinct count over a snapshot dataset for a month, read on the last snapshot date of the month. The metric gasp_total_customers is a direct OSSIE_SQL_2026 expression over customer, a snapshot dataset with one row per entity per snapshot date. GASP evaluates it on the last snapshot date of the period. Formula: count_distinct(field.customer_id where field.customer_status = 'active') at period_end"
 ai_context:
-  instructions: Evaluate gasp_total_customers for the period 2026-06-01 to 2026-06-30 over the tables in ../../data/ and compare with expected.sql.
+  instructions: Evaluate gasp_total_customers for the period 2026-06-01 to 2026-06-30. case.ost beside this file creates the tables, runs the query and holds the expected rows.
 datasets:
   - name: customer
     source: gasp.customer
