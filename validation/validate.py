@@ -2094,6 +2094,14 @@ def _top_level_predicate_ops(tokens: list, start: int, end: int) -> int:
     return count
 
 
+def _is_frame_bound(tokens: list, start: int, end: int) -> bool:
+    """Check for CURRENT ROW or a bound ending in PRECEDING or FOLLOWING."""
+    if end - start < 2:
+        return False
+    last = tokens[end - 1].text.upper()
+    return last in ("PRECEDING", "FOLLOWING") or (end - start == 2 and tokens[start].text.upper() == "CURRENT" and last == "ROW")
+
+
 def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
     """Whether *tokens[start:end]* has two predicates in one clause without parentheses.
 
@@ -2110,7 +2118,7 @@ def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
     frame_units = _token_types(("ROWS", "RANGE")) if in_window else frozenset()
     index = start
     segment_start = start
-    pending_between = False
+    pending_between: int | None = None
     segments: list[tuple[int, int]] = []
     while index < end:
         token_type = tokens[index].token_type
@@ -2130,26 +2138,29 @@ def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
                 return True
             index = close + 1
             continue
-        if token_type in frame_units and index + 1 < end and tokens[index + 1].token_type == between_tt:
-            # End the last window item before ROWS/RANGE. The frame's AND separates its bounds.
-            segments.append((segment_start, index))
-            index += 2
-            segment_start = index
-            pending_between = False
-            continue
         if token_type == between_tt:
-            pending_between = True
+            pending_between = index
         elif token_type in ({and_tt, or_tt} - {None}):
-            if token_type == and_tt and pending_between:
-                pending_between = False
+            if token_type == and_tt and pending_between is not None:
+                # ROWS and RANGE can also be identifiers in a BETWEEN predicate.
+                # Wait for the separating AND so we can check the frame bounds.
+                unit = pending_between - 1
+                if (
+                    unit >= segment_start
+                    and tokens[unit].token_type in frame_units
+                    and _is_frame_bound(tokens, pending_between + 1, index)
+                    and _is_frame_bound(tokens, index + 1, end)
+                ):
+                    segments.append((segment_start, unit))
+                    segment_start = pending_between + 1
             else:
                 segments.append((segment_start, index))
                 segment_start = index + 1
-                pending_between = False
+            pending_between = None
         elif token_type in clause_breaks:
             segments.append((segment_start, index))
             segment_start = index + 1
-            pending_between = False
+            pending_between = None
         index += 1
     segments.append((segment_start, end))
     return any(_top_level_predicate_ops(tokens, seg_start, seg_end) >= 2 for seg_start, seg_end in segments)
