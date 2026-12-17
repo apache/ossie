@@ -52,6 +52,13 @@ SUM(x) OVER (PARTITION BY a = range BETWEEN 1 AND 2)
 x IN (a = b)
 x IN (c, a = b)
 x NOT IN (a IS NULL)
+x IN (a AND b)
+x IN (a OR b)
+x IN (a = b AND c = d)
+x IN (c, a AND b)
+x NOT IN (NOT a AND b)
+x IN ("AND"(a, b), c AND d)
+CASE WHEN x IN (a AND b) THEN 1 ELSE 0 END
 
 # NOT makes a boolean expression, which a value slot does not take
 x = NOT a

@@ -1915,16 +1915,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     ``FALSE = NULL IS NULL AND (NULL IS NULL)`` is still chained: later
     parentheses do not cover the first comparison. ``ANY`` / ``EXISTS`` stay
     with the query checks: they are predicates in sqlglot, not chained
-    comparisons. An IN list holds value expressions too, so a comparison in it
-    needs its own parentheses, as in ``x IN ((a = b), c)``.
+    comparisons. An IN list holds value expressions too, so a comparison or an
+    AND / OR in it needs its own parentheses, as in ``x IN ((a = b), c)``.
 
     ``NOT`` binds looser than comparison and arithmetic
     (expression_language.md, Operator Precedence), so it makes a boolean
     expression, which no value slot takes: ``x = NOT a`` is written
     ``x = (NOT a)``. The predicate forms spell their own negation, and sqlglot
     reads ``x IS NOT NULL`` and ``x NOT IN (1, 2)`` as a Not above the
-    predicate, not in one of its operands. Three of those slots are read from
-    the tokens, because sqlglot does not keep them as they were written.
+    predicate, not in one of its operands. A slot written as a function call
+    takes whole expressions, and two of them are read from the tokens, because
+    sqlglot does not keep them as they were written.
     """
     if not SQLGLOT_AVAILABLE or not hasattr(tree, "find_all"):
         return None
@@ -2009,10 +2010,10 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
-    if _comparison_in_in_list(tree):
+    if _boolean_in_in_list(tree):
         return (
-            f"[SQL] {context}: an IN list holds values, not comparisons; "
-            f"parenthesize each comparison in the list, as in x IN ((a = b), c)"
+            f"[SQL] {context}: an IN list holds values, not boolean expressions; "
+            f"parenthesize each one in the list, as in x IN ((a = b), c)"
         )
     if _not_as_value(tree, tokens):
         return f"[SQL] {context}: NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)"
@@ -2053,8 +2054,8 @@ _PREDICATE_TOKEN_NAMES = (
 )
 
 
-def _chainable_predicate_types() -> tuple[type, ...]:
-    return tuple(cls for name in _CHAINABLE_PREDICATE_NAMES if (cls := getattr(exp, name, None)) is not None)
+def _node_types(names: tuple[str, ...]) -> tuple[type, ...]:
+    return tuple(cls for name in names if (cls := getattr(exp, name, None)) is not None)
 
 
 def _token_types(names: tuple[str, ...]) -> frozenset:
@@ -2188,27 +2189,68 @@ def _chained_comparison(text: str | None) -> bool:
     return _tokens_chain_predicates(tokens, 0, len(tokens))
 
 
-def _comparison_in_in_list(tree: object) -> bool:
-    """Whether an IN list holds a comparison or predicate without its own parentheses.
+# Grammar nodes that make a boolean expression rather than a value: the
+# predicates above and the boolean operators (OssieExpression.g4, expr).
+_NON_VALUE_NAMES = _CHAINABLE_PREDICATE_NAMES + ("And", "Or")
+# Operator nodes sqlglot also builds from a function call: it reads "AND"(a, b),
+# "OR"(a, b), "LIKE"(a, b) and MOD(a, b) to the same And, Or, Like and Mod as
+# the operators, while the grammar takes them as function calls, whose arguments
+# are whole expressions (OssieExpression.g4, functionCall).
+_CALL_SPELLED_OPERATORS = ("And", "Or", "Like", "Mod")
+
+
+def _spelled_as_call(node: object) -> bool:
+    """Whether an operator node was written as a function call.
+
+    The node class cannot tell ``"AND"(a, b)`` from ``a AND b``, so this reads
+    the parser's own record: a node built from a call keeps the source span of
+    the function name in its meta, and an operator node carries none. Nesting
+    does not blur it, as the span marks the call itself: the And in
+    ``COALESCE(a AND b, x)`` has no span, and in
+    ``x IN ("AND"(a, b), POSITION(x IN (c AND d)))`` only the quoted call does.
+    """
+    if type(node).__name__ not in _CALL_SPELLED_OPERATORS:
+        return False
+    meta = getattr(node, "meta", None) or {}
+    return meta.get("start") is not None and meta.get("end") is not None
+
+
+def _boolean_in_in_list(tree: object) -> bool:
+    """Whether an IN list holds a boolean expression without its own parentheses.
 
     The grammar's IN list holds value expressions, so ``x IN (a = b)`` is
-    written ``x IN ((a = b))``. The token scan cannot tell the list's
-    parentheses from a value's, so this reads the tree: sqlglot keeps a value's
-    own parentheses as a Paren, and ``POSITION(a IN b)`` is not an In. NOT is
-    looked through, as ``NOT a = b`` is not a value either.
+    written ``x IN ((a = b))`` and ``x IN (a AND b)`` is written
+    ``x IN ((a AND b))``. The token scan cannot tell the list's parentheses from
+    a value's, so this reads the tree: sqlglot keeps a value's own parentheses
+    as a Paren, and ``POSITION(a IN b)`` is not an In. NOT is looked through, as
+    ``NOT a = b`` is not a value either.
+
+    An IN list is the only value slot AND and OR reach: every other one binds
+    tighter, so ``x = a AND b`` is AND over a comparison and ``1 + a OR b`` is
+    OR over a sum. The list's own parentheses are what let a boolean expression
+    sit in a value slot unparenthesised.
+
+    AND, OR and LIKE are also spelled as quoted calls, whose arguments are whole
+    expressions, so ``x IN ("AND"(a, b))`` stays valid while
+    ``x IN ("AND"(a, b), c AND d)`` does not.
     """
     in_cls = getattr(exp, "In", None)
-    chainable = _chainable_predicate_types()
-    if in_cls is None or not chainable:
+    non_value = _node_types(_NON_VALUE_NAMES)
+    if in_cls is None or not non_value:
         return False
-    return any(isinstance(_unwrap_not(value), chainable) for node in tree.find_all(in_cls) for value in node.expressions)
+    for node in tree.find_all(in_cls):
+        for value in node.expressions:
+            value = _unwrap_not(value)
+            if not isinstance(value, non_value):
+                continue
+            if not _spelled_as_call(value):
+                return True
+    return False
 
 
 # Grammar nodes whose operands are value expressions (OssieExpression.g4,
 # valueExpr): the predicates above, arithmetic, concatenation and unary minus.
-# Mod is not among them: sqlglot reads MOD(a, b), whose arguments are whole
-# expressions, to the same node as a % b, so % is read from the tokens.
-_VALUE_SLOT_NAMES = _CHAINABLE_PREDICATE_NAMES + ("Add", "Sub", "Mul", "Div", "DPipe", "Neg")
+_VALUE_SLOT_NAMES = _CHAINABLE_PREDICATE_NAMES + ("Add", "Sub", "Mul", "Div", "Mod", "DPipe", "Neg")
 
 
 def _not_as_value(tree: object, tokens: list) -> bool:
@@ -2224,27 +2266,28 @@ def _not_as_value(tree: object, tokens: list) -> bool:
     bare NOT is valid, and ``x NOT IN (1, 2)`` or ``x IS NOT NULL`` put the Not
     above the predicate rather than in one of its operands.
 
-    Three slots are read from *tokens*, because the tree does not hold them as
+    A slot written as a function call is not a value slot, as a call's arguments
+    are whole expressions, so ``MOD(NOT flag, 2)`` and ``"LIKE"(a, NOT b)`` stay
+    valid while ``2 % NOT flag`` and ``a LIKE NOT b`` do not.
+
+    Two slots are read from *tokens*, because the tree does not hold them as
     they were written: sqlglot drops a unary plus, so ``+ NOT a`` reaches it as
-    a plain NOT; it parenthesises the right operand of ``IS [NOT] DISTINCT
-    FROM``, so ``x IS DISTINCT FROM NOT a`` arrives as the parenthesised form;
-    and it reads ``MOD(a, b)`` to the same Mod as ``a % b``, so ``2 % NOT flag``
-    is told from ``MOD(NOT flag, 2)`` only by the ``%`` token, the function's
-    arguments being whole expressions. ``EXTRACT``'s FROM also takes a whole
-    expression, as in ``EXTRACT(DAY FROM NOT a)``, so only the FROM of DISTINCT
-    FROM counts.
+    a plain NOT, and it parenthesises the right operand of ``IS [NOT] DISTINCT
+    FROM``, so ``x IS DISTINCT FROM NOT a`` arrives as the parenthesised form.
+    ``EXTRACT``'s FROM takes a whole expression, as in
+    ``EXTRACT(DAY FROM NOT a)``, so only the FROM of DISTINCT FROM counts.
     """
     not_cls = getattr(exp, "Not", None)
-    slots = tuple(cls for name in _VALUE_SLOT_NAMES if (cls := getattr(exp, name, None)) is not None)
+    slots = _node_types(_VALUE_SLOT_NAMES)
     if not_cls is not None and slots and hasattr(tree, "find_all"):
-        if any(isinstance(node.parent, slots) for node in tree.find_all(not_cls)):
-            return True
+        for node in tree.find_all(not_cls):
+            if isinstance(node.parent, slots) and not _spelled_as_call(node.parent):
+                return True
     not_tt = getattr(TokenType, "NOT", None)
     if not tokens or not_tt is None:
         return False
     from_tt, distinct_tt = getattr(TokenType, "FROM", None), getattr(TokenType, "DISTINCT", None)
-    # TokenType.MOD is the % operator; the MOD function's name is a VAR token.
-    operators = _token_types(("PLUS", "MOD"))
+    operators = _token_types(("PLUS",))
     for index in range(1, len(tokens)):
         if tokens[index].token_type != not_tt:
             continue
@@ -2271,7 +2314,7 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     checked against the portable language (see `_portable_sql_construct_error`):
     INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
     window function without an OVER clause, a call to the reserved METRIC
-    function, an unparenthesised chained comparison, comparison in an IN list
+    function, an unparenthesised chained comparison, boolean expression in an IN list
     or NOT in a value slot, and vendor syntax the grammar has no rule for are
     errors.
     """
