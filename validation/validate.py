@@ -33,7 +33,9 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 1. JSON Schema (structure, types, enums), then a check that every value under
    nonportable_extensions data is a JSON value (dates, timestamps, and
    non-finite floats are rejected; the schema types data as object and does
-   not look inside, and portable checks do not read the payload)
+   not look inside, and portable checks do not read the payload), and that
+   ai_context holds no non-finite floats (the SDK rejects them; dates and
+   other YAML types under free-form extras remain allowed)
 2. Unique names (datasets, fields, metrics, relationships) and key declarations
 3. Valid relationship references
 4. Relationship column arity (from_columns and to_columns lengths match)
@@ -612,6 +614,18 @@ def validate_extension_data(data: object) -> list[str]:
     return errors
 
 
+def validate_ai_context_data(data: object) -> list[str]:
+    """Reject non-finite floats under ``ai_context``.
+
+    Free-form extras make JSON Schema accept ``.inf`` / ``.nan`` that PyYAML
+    loaded. The SDK rejects them; dates and other YAML types under extras stay
+    allowed.
+    """
+    errors: list[str] = []
+    _collect_ai_context_data(data, "", errors, ())
+    return errors
+
+
 def _collect_extension_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
     """Walk the containers that can carry nonportable_extensions under node.
 
@@ -645,6 +659,53 @@ def _collect_extension_data(node: object, path: str, errors: list[str], active: 
             continue
         for index, child in enumerate(children):
             _collect_extension_data(child, f"{prefix}{key} -> {index}", errors, active)
+
+
+def _collect_ai_context_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
+    """Walk the containers that can carry ``ai_context`` under node.
+
+    Same nesting as nonportable_extensions. active stops a YAML alias cycle.
+    """
+    if not isinstance(node, dict) or id(node) in active:
+        return
+    active = (*active, id(node))
+    prefix = f"{path} -> " if path else ""
+    context = node.get("ai_context")
+    if isinstance(context, dict):
+        errors.extend(_non_finite_float_errors(context, f"{prefix}ai_context", (), set()))
+    for key in _EXTENSION_CONTAINERS:
+        children = node.get(key)
+        if not isinstance(children, list):
+            continue
+        for index, child in enumerate(children):
+            _collect_ai_context_data(child, f"{prefix}{key} -> {index}", errors, active)
+
+
+def _non_finite_float_errors(
+    value: object,
+    path: str,
+    active: tuple[int, ...],
+    walked: set[int],
+) -> list[str]:
+    """Return schema errors for non-finite floats under one ``ai_context`` value."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return [f"[Schema] {path}: non-finite float is not a JSON value"]
+    if not isinstance(value, (dict, list)):
+        return []
+    identity = id(value)
+    if identity in active or identity in walked:
+        return []
+    walked.add(identity)
+    inner = (*active, identity)
+    errors: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_path = f"{path} -> {key}" if isinstance(key, str) else f"{path} -> {key!r}"
+            errors.extend(_non_finite_float_errors(item, key_path, inner, walked))
+    else:
+        for index, item in enumerate(value):
+            errors.extend(_non_finite_float_errors(item, f"{path} -> {index}", inner, walked))
+    return errors
 
 
 def _non_json_value_errors(
@@ -1907,6 +1968,11 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     the same Struct as `STRUCT(...)`, and the grammar accepts the function-call
     forms as `name(args)`, so `::`, `[` and `{` are found in *text*'s tokens.
 
+    A quoted identifier cannot be empty (expression_language.md, ANSI SQL
+    naming). sqlglot parses ``""`` as an identifier whose name is the empty
+    string; OssieExpression.g4 QUOTED_IDENTIFIER requires at least one
+    character (or an escaped quote).
+
     Comparisons do not chain (core-spec/grammar/README.md): ``a = b = c`` needs
     parentheses. sqlglot parses that as a comparison of a comparison, and it
     inserts parentheses around ``NULL IS NULL`` in ``FALSE = NULL IS NULL``,
@@ -1942,6 +2008,15 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+        ident_tt = getattr(TokenType, "IDENTIFIER", None)
+        if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
+            return f"[SQL] {context}: quoted identifier cannot be empty"
+
+    ident_cls = getattr(exp, "Identifier", None)
+    if ident_cls is not None:
+        for ident in tree.find_all(ident_cls):
+            if ident.args.get("quoted") and ident.this == "":
+                return f"[SQL] {context}: quoted identifier cannot be empty"
 
     for name, construct in _NON_PORTABLE_NODES:
         node_cls = getattr(exp, name, None)
@@ -2283,8 +2358,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     a nested alias, DISTINCT with no argument, a
     window function without an OVER clause, a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
-    or NOT in a value slot, and vendor syntax the grammar has no rule for are
-    errors.
+    or NOT in a value slot, an empty quoted identifier, and vendor syntax the
+    grammar has no rule for are errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
@@ -2795,6 +2870,8 @@ _COMPARISONS = (
 _IMPURE_CALLS = {
     "now": "NOW",
     "current_timestamp": "NOW",
+    "current_date": "NOW",
+    "current_time": "NOW",
     "get_current_timestamp": "NOW",
     "transaction_timestamp": "NOW",
     "random": "RANDOM",
@@ -5131,6 +5208,7 @@ def validate_document(
     # under data, so dates and non-finite floats are caught here. Portable
     # checks below still do not read the payload.
     errors.extend(validate_extension_data(data))
+    errors.extend(validate_ai_context_data(data))
 
     def clean() -> bool:
         # A warning is in the same list but must not stop the checks that follow.

@@ -65,6 +65,9 @@ x IS NOT DISTINCT FROM NOT a
 - NOT a
 + NOT a
 
+# ANSI quoted identifiers are non-empty (expression_language.md)
+""
+
 # A window frame offset needs PRECEDING or FOLLOWING
 SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND t.following)
 SUM(x) OVER (ORDER BY x ROWS BETWEEN t.preceding AND CURRENT ROW)

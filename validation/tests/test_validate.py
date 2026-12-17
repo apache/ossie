@@ -826,6 +826,62 @@ datasets:
     ]
 
 
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_ai_context_rejects_non_finite_floats(core_schema: dict, location: str) -> None:
+    # Free-form extras pass schema with .inf / .nan; validate rejects them.
+    document = _extension_document()
+    _EXTENSION_LOCATIONS[location](document)["ai_context"] = {
+        "score": float("inf"),
+        "nested": {"ratio": float("nan"), "since": date(2024, 1, 1)},
+        "values": [1.5, float("-inf")],
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    prefix = f"[Schema] {_EXTENSION_ERROR_PREFIX[location]}ai_context"
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == [
+        f"{prefix} -> score: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> values -> 1: non-finite float is not a JSON value",
+    ]
+
+
+def test_ai_context_accepts_finite_numbers_and_yaml_dates(core_schema: dict) -> None:
+    document = _document([_ORDERS], [])
+    document["ai_context"] = {
+        "score": 1.5,
+        "count": 3,
+        "since": date(2024, 1, 1),
+        "nested": {"rate": 0.25},
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == []
+
+
+def test_yaml_non_finite_under_ai_context_fails(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context:
+  score: .inf
+  missing: .nan
+  low: -.inf
+""",
+        "model.yaml",
+    )
+
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == [
+        "[Schema] ai_context -> score: non-finite float is not a JSON value",
+        "[Schema] ai_context -> missing: non-finite float is not a JSON value",
+        "[Schema] ai_context -> low: non-finite float is not a JSON value",
+    ]
+
+
 def test_extension_data_accepts_yaml_scalars_that_retype_to_json(core_schema: dict) -> None:
     # Residual cost: these are valid JSON and are not what was written.
     # yes/NO/true/false/010 are not rejected. 1e3 stays a string under PyYAML.
@@ -1292,6 +1348,9 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "2 % NOT flag",
             "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
         ),
+        ('""', "quoted identifier cannot be empty"),
+        ('x.""', "quoted identifier cannot be empty"),
+        ('sum("")', "quoted identifier cannot be empty"),
     ],
     ids=[
         "interval-add",
@@ -1338,6 +1397,9 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "not-as-is-distinct-from-operand",
         "not-as-is-not-distinct-from-operand",
         "not-as-modulo-operand",
+        "empty-quoted-identifier",
+        "empty-quoted-after-dot",
+        "empty-quoted-function-arg",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -5627,6 +5689,10 @@ def test_metric_dialect_drift_is_reported(core_schema, offline, left, right, fra
     [
         ("ANSI_SQL", "NOW()", "NOW"),
         ("DATABRICKS", "NOW()", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE()", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME()", "NOW"),
         ("ANSI_SQL", "RANDOM()", "RANDOM"),
         ("ANSI_SQL", "pg_read_file('/etc/passwd')", "pg_read_file"),
         ("DUCKDB", "SUM(amount) * epoch(get_current_timestamp())", "NOW"),
@@ -6242,7 +6308,6 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
         ("AGG(DISTINCT source.revenue)", "AGG(DISTINCT source.revenue): AGG in a dataset-scoped"),
         ("AGG(source.*)", "AGG(source.*): AGG in a dataset-scoped metric takes"),
         ("AGG(db.source.revenue)", "AGG(db.source.revenue): AGG in a dataset-scoped metric"),
-        ('AGG(source."")', 'AGG(source.""): AGG in a dataset-scoped metric takes'),
         (
             "AGG(source.revenue) FILTER (WHERE order_id = 1)",
             "AGG(source.revenue) has a FILTER (WHERE ...) clause; AGG does not take one",
