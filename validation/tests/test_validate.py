@@ -826,6 +826,62 @@ datasets:
     ]
 
 
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_ai_context_rejects_non_finite_floats(core_schema: dict, location: str) -> None:
+    # Free-form extras pass schema with .inf / .nan; validate rejects them.
+    document = _extension_document()
+    _EXTENSION_LOCATIONS[location](document)["ai_context"] = {
+        "score": float("inf"),
+        "nested": {"ratio": float("nan"), "since": date(2024, 1, 1)},
+        "values": [1.5, float("-inf")],
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    prefix = f"[Schema] {_EXTENSION_ERROR_PREFIX[location]}ai_context"
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == [
+        f"{prefix} -> score: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> values -> 1: non-finite float is not a JSON value",
+    ]
+
+
+def test_ai_context_accepts_finite_numbers_and_yaml_dates(core_schema: dict) -> None:
+    document = _document([_ORDERS], [])
+    document["ai_context"] = {
+        "score": 1.5,
+        "count": 3,
+        "since": date(2024, 1, 1),
+        "nested": {"rate": 0.25},
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == []
+
+
+def test_yaml_non_finite_under_ai_context_fails(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context:
+  score: .inf
+  missing: .nan
+  low: -.inf
+""",
+        "model.yaml",
+    )
+
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == [
+        "[Schema] ai_context -> score: non-finite float is not a JSON value",
+        "[Schema] ai_context -> missing: non-finite float is not a JSON value",
+        "[Schema] ai_context -> low: non-finite float is not a JSON value",
+    ]
+
+
 def test_extension_data_accepts_yaml_scalars_that_retype_to_json(core_schema: dict) -> None:
     # Residual cost: these are valid JSON and are not what was written.
     # yes/NO/true/false/010 are not rejected. 1e3 stays a string under PyYAML.
@@ -1213,6 +1269,18 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
         (
+            "SUM(x) OVER (ORDER BY a = rows BETWEEN 1 AND 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (PARTITION BY a = range BETWEEN 1 AND 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (ORDER BY a = t.range BETWEEN 1 AND 2 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
             "a = rows BETWEEN 1 AND 2",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
@@ -1240,6 +1308,49 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "x IN (a BETWEEN 1 AND 2)",
             "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
         ),
+        (
+            "x = NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IN (NOT a)",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x BETWEEN NOT a AND b",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x LIKE NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "1 + NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "- NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "+ NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IS DISTINCT FROM NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IS NOT DISTINCT FROM NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "2 % NOT flag",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        ('""', "quoted identifier cannot be empty"),
+        ('x.""', "quoted identifier cannot be empty"),
+        ('sum("")', "quoted identifier cannot be empty"),
     ],
     ids=[
         "interval-add",
@@ -1266,6 +1377,9 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "chained-comparison-in-partition-by",
         "chained-comparison-in-order-by",
         "chained-comparison-before-frame",
+        "rows-operand-in-order-by",
+        "range-operand-in-partition-by",
+        "range-operand-before-frame",
         "rows-as-identifier-in-chain",
         "chained-eq-in-argument",
         "eq-in-in-list",
@@ -1273,6 +1387,19 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "is-null-in-not-in-list",
         "not-eq-in-in-list",
         "between-in-in-list",
+        "not-as-comparison-operand",
+        "not-as-in-list-value",
+        "not-as-between-bound",
+        "not-as-like-pattern",
+        "not-as-arithmetic-operand",
+        "not-under-unary-minus",
+        "not-under-unary-plus",
+        "not-as-is-distinct-from-operand",
+        "not-as-is-not-distinct-from-operand",
+        "not-as-modulo-operand",
+        "empty-quoted-identifier",
+        "empty-quoted-after-dot",
+        "empty-quoted-function-arg",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -1302,6 +1429,9 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
         "IF(x IS NULL, y IS NULL, FALSE)",
         "NULLIF(x = 1, y = 2)",
         "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0)",
+        "SUM(x) OVER (ORDER BY rows BETWEEN 1 AND 2)",
+        "SUM(x) OVER (ORDER BY a = (range BETWEEN 1 AND 2))",
+        "SUM(x) OVER (ORDER BY a > 0 ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)",
         "SUM(x) OVER (ORDER BY a > 0 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
         "SUM(x) OVER (ORDER BY a BETWEEN 1 AND 2 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
         "SUM(x) OVER (PARTITION BY a > 0 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
@@ -1311,6 +1441,19 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
         "x NOT IN ((a IS NULL))",
         "x IN (CASE WHEN a = b THEN 1 ELSE 0 END)",
         "POSITION('a' IN (s)) > 0",
+        "x = (NOT a)",
+        "x IN ((NOT a))",
+        "NOT a * 2",
+        "COALESCE(NOT a, FALSE)",
+        "CAST(NOT a AS BOOLEAN)",
+        "CASE WHEN a THEN NOT b ELSE c END",
+        "SUM(x) OVER (PARTITION BY NOT a)",
+        "x IS DISTINCT FROM (NOT a)",
+        "x IS NOT DISTINCT FROM (NOT a)",
+        "EXTRACT(DAY FROM NOT a)",
+        "MOD(NOT flag, 2)",
+        "MOD(2, NOT flag)",
+        "+ x",
     ],
 )
 def test_parenthesized_comparisons_stay_portable(expression: str) -> None:
@@ -2713,6 +2856,25 @@ def test_embedded_concept_mapping_findings_name_their_mapping_index() -> None:
     ]
 
 
+def test_embedded_concept_mappings_reject_referent_mappings_on_unambiguous_value_types() -> None:
+    document = _ontology_with_embedded_mappings(
+        [
+            {
+                "concept": "String",
+                "object_mappings": [{"referent_mappings": [{"relationship": "nr", "expression": "orders.customer_id"}]}],
+            },
+            _order_by("orders.customer_id"),
+        ]
+    )
+    document["concepts"].append(_value_type("Order", extends=["String"]))
+
+    assert validate_ontology(document) == [
+        "[Unique] Duplicate concept 'Order' in ontology 'sales'",
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 0 -> object_mappings -> 0: "
+        "value type 'String' cannot be mapped with referent_mappings",
+    ]
+
+
 def test_embedded_concept_mappings_check_fields_against_their_own_model() -> None:
     document = _ontology_with_embedded_mappings([_order_by("orders.customer_id")], [_order_by("orders.customer_id")])
     # The second model's orders has no customer_id, though the first one's does.
@@ -3436,6 +3598,63 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
     assert validate_ontology(_ontology(components)) == [
         f"[Reference] Value type 'VT{_LONG_CHAIN}' does not extend a built-in value type"
     ]
+
+
+@pytest.mark.parametrize(
+    ("component", "expected"),
+    [
+        (
+            _value_type(
+                "Code",
+                extends=["String"],
+                identify_by=["length"],
+                relationships=[_ontology_relationship("length", "Integer")],
+            ),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by=["missing", "also_missing"]),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by=[]),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by="nr"),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("String", identify_by=["length"], relationships=[_ontology_relationship("length", "Integer")]),
+            "[Reference] Value type 'String' cannot declare identify_by",
+        ),
+    ],
+    ids=["binary-relationship", "unknown-relationships", "empty-list", "non-list", "redeclared-builtin"],
+)
+def test_value_type_cannot_declare_identify_by(component: dict, expected: str) -> None:
+    assert validate_ontology(_ontology([component])) == [expected]
+
+
+def test_value_type_identify_by_is_not_reported_when_concept_type_is_ambiguous_or_builtin_entity() -> None:
+    ambiguous = [_value_type("Party", identify_by=["nr"]), _concept("Party")]
+    assert validate_ontology(_ontology(ambiguous)) == ["[Unique] Duplicate concept 'Party' in ontology 'o'"]
+
+    misdeclared_any = _value_type("Any", identify_by=["nr"], relationships=[_ontology_relationship("nr", "Integer")])
+    assert validate_ontology(_ontology([misdeclared_any])) == ["[Reference] Built-in concept 'Any' is EntityType, not ValueType"]
+
+
+def test_ontology_cli_rejects_value_type_with_identify_by(run_validator, offline) -> None:
+    code = _value_type(
+        "Code",
+        extends=["String"],
+        identify_by=["length"],
+        relationships=[_ontology_relationship("length", "Integer")],
+    )
+
+    exit_code, output = run_validator(_ontology([code]), _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert "[Reference] Value type 'Code' cannot declare identify_by" in output
 
 
 @pytest.mark.parametrize("roles", [None, [], [{"concept": "String"}, {"concept": "Date"}]])
@@ -5445,6 +5664,10 @@ def test_metric_dialect_drift_is_reported(core_schema, offline, left, right, fra
     [
         ("ANSI_SQL", "NOW()", "NOW"),
         ("DATABRICKS", "NOW()", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE()", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME()", "NOW"),
         ("ANSI_SQL", "RANDOM()", "RANDOM"),
         ("ANSI_SQL", "pg_read_file('/etc/passwd')", "pg_read_file"),
         ("DUCKDB", "SUM(amount) * epoch(get_current_timestamp())", "NOW"),
@@ -6060,7 +6283,6 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
         ("AGG(DISTINCT source.revenue)", "AGG(DISTINCT source.revenue): AGG in a dataset-scoped"),
         ("AGG(source.*)", "AGG(source.*): AGG in a dataset-scoped metric takes"),
         ("AGG(db.source.revenue)", "AGG(db.source.revenue): AGG in a dataset-scoped metric"),
-        ('AGG(source."")', 'AGG(source.""): AGG in a dataset-scoped metric takes'),
         (
             "AGG(source.revenue) FILTER (WHERE order_id = 1)",
             "AGG(source.revenue) has a FILTER (WHERE ...) clause; AGG does not take one",

@@ -113,11 +113,15 @@ comment that describes their group.
 Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
 query, rather than a rule of the Relational Query Interface:
+[`commission_percentiles.ost`](commission_percentiles.ost),
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
 [`decimal_division.ost`](decimal_division.ost),
+[`distinct_join.ost`](distinct_join.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
-[`like_ilike.ost`](like_ilike.ost), and
-[`numeric_semantics.ost`](numeric_semantics.ost). Their cases have no IDs.
+[`lag_lead.ost`](lag_lead.ost),
+[`like_ilike.ost`](like_ilike.ost),
+[`numeric_semantics.ost`](numeric_semantics.ost), and
+[`sample_population.ost`](sample_population.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
 section of `expression_language.md`, so the comment of a case has a title
 but no ID and no `Spec:` line. Such a script needs

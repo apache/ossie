@@ -62,6 +62,9 @@ datasets:
       - name: total_revenue
         expression:
           sql: SUM(amount)
+      - name: discrete_median
+        expression:
+          sql: PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY amount)
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
@@ -123,6 +126,12 @@ metrics:
   - name: avg_order
     expression:
       sql: SUM(orders.amount) / NULLIF(COUNT(orders.order_id), 0)
+  - name: continuous_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount)
+  - name: large_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 50)
   - name: net_revenue
     expression:
       sql: AGG(orders.total_revenue) - COALESCE(AGG(returns.total_returns), 0)
@@ -289,6 +298,65 @@ LEFT JOIN b_returns
 | NORTH  |             |
 | WEST   |          30 |
 +--------+-------------+
+
+# WITHIN GROUP supplies the measure's grain. Keep the FILTER with the
+# aggregate and replace the whole call with NULL for a missing branch.
+executeLower("shop_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["continuous_median", "large_median", "orders.discrete_median", "returns.return_count"]
+});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is QUANTILE_CONT(amount, 0.5 ORDER BY amount)
+-- orders.c2 is QUANTILE_CONT(amount, 0.5 ORDER BY amount) FILTER(WHERE amount > 50)
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    AGG(orders.c1) AS c1,
+    AGG(orders.c2) AS c2,
+    AGG(orders.discrete_median) AS discrete_median
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_returns AS (
+  SELECT
+    customers.region,
+    1 AS present,
+    AGG(returns.return_count) AS return_count
+  FROM shop_model.returns
+  LEFT JOIN shop_model.customers
+    ON returns.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_returns
+)
+SELECT
+  keys.region,
+  b_orders.c1 AS continuous_median,
+  b_orders.c2 AS large_median,
+  b_orders.discrete_median,
+  CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.return_count END AS return_count
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_returns
+  ON b_returns.region IS NOT DISTINCT FROM keys.region
+|} : string
++--------+-------------------+--------------+-----------------+--------------+
+| region | continuous_median | large_median | discrete_median | return_count |
++--------+-------------------+--------------+-----------------+--------------+
+| EAST   |              75.0 |        100.0 |              50 |            1 |
+| NORTH  |                   |              |                 |            1 |
+| WEST   |              30.0 |              |              30 |            0 |
++--------+-------------------+--------------+-----------------+--------------+
 
 # A missing branch row takes each component's empty-input value: 0 for
 # COUNT, and for COALESCE(SUM(amount), 0), its value over no rows.
