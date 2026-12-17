@@ -103,6 +103,9 @@ NULL
 "Order Date"
 "say ""hi"""
 """"
+café
+größe
+"café"
 dataset.field
 schema.dataset."Field"
 date
