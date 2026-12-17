@@ -117,7 +117,8 @@ query, rather than a rule of the Relational Query Interface:
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
 [`decimal_division.ost`](decimal_division.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
-[`numeric_semantics.ost`](numeric_semantics.ost), and
+[`numeric_semantics.ost`](numeric_semantics.ost),
+[`ranking.ost`](ranking.ost), and
 [`sample_population.ost`](sample_population.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
 section of `expression_language.md`, so the comment of a case has a title
