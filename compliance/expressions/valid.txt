@@ -102,6 +102,7 @@ TRUE AND NOT FALSE
 1e10+1
 1e10+1*2
 .5e2+3.4
+1e10+1e10-1
 NULL
 "Order Date"
 "say ""hi"""
