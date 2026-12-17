@@ -1252,6 +1252,46 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "x IN (a BETWEEN 1 AND 2)",
             "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
         ),
+        (
+            "x = NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IN (NOT a)",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x BETWEEN NOT a AND b",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x LIKE NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "1 + NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "- NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "+ NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IS DISTINCT FROM NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IS NOT DISTINCT FROM NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "2 % NOT flag",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
     ],
     ids=[
         "interval-add",
@@ -1288,6 +1328,16 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "is-null-in-not-in-list",
         "not-eq-in-in-list",
         "between-in-in-list",
+        "not-as-comparison-operand",
+        "not-as-in-list-value",
+        "not-as-between-bound",
+        "not-as-like-pattern",
+        "not-as-arithmetic-operand",
+        "not-under-unary-minus",
+        "not-under-unary-plus",
+        "not-as-is-distinct-from-operand",
+        "not-as-is-not-distinct-from-operand",
+        "not-as-modulo-operand",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -1329,6 +1379,19 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
         "x NOT IN ((a IS NULL))",
         "x IN (CASE WHEN a = b THEN 1 ELSE 0 END)",
         "POSITION('a' IN (s)) > 0",
+        "x = (NOT a)",
+        "x IN ((NOT a))",
+        "NOT a * 2",
+        "COALESCE(NOT a, FALSE)",
+        "CAST(NOT a AS BOOLEAN)",
+        "CASE WHEN a THEN NOT b ELSE c END",
+        "SUM(x) OVER (PARTITION BY NOT a)",
+        "x IS DISTINCT FROM (NOT a)",
+        "x IS NOT DISTINCT FROM (NOT a)",
+        "EXTRACT(DAY FROM NOT a)",
+        "MOD(NOT flag, 2)",
+        "MOD(2, NOT flag)",
+        "+ x",
     ],
 )
 def test_parenthesized_comparisons_stay_portable(expression: str) -> None:

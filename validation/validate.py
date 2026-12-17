@@ -1917,10 +1917,19 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     with the query checks: they are predicates in sqlglot, not chained
     comparisons. An IN list holds value expressions too, so a comparison in it
     needs its own parentheses, as in ``x IN ((a = b), c)``.
+
+    ``NOT`` binds looser than comparison and arithmetic
+    (expression_language.md, Operator Precedence), so it makes a boolean
+    expression, which no value slot takes: ``x = NOT a`` is written
+    ``x = (NOT a)``. The predicate forms spell their own negation, and sqlglot
+    reads ``x IS NOT NULL`` and ``x NOT IN (1, 2)`` as a Not above the
+    predicate, not in one of its operands. Three of those slots are read from
+    the tokens, because sqlglot does not keep them as they were written.
     """
     if not SQLGLOT_AVAILABLE or not hasattr(tree, "find_all"):
         return None
 
+    tokens: list = []
     if text is not None:
         try:
             tokens = sqlglot.tokenize(text)
@@ -2005,6 +2014,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             f"[SQL] {context}: an IN list holds values, not comparisons; "
             f"parenthesize each comparison in the list, as in x IN ((a = b), c)"
         )
+    if _not_as_value(tree, tokens):
+        return f"[SQL] {context}: NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)"
     return None
 
 
@@ -2193,6 +2204,58 @@ def _comparison_in_in_list(tree: object) -> bool:
     return any(isinstance(_unwrap_not(value), chainable) for node in tree.find_all(in_cls) for value in node.expressions)
 
 
+# Grammar nodes whose operands are value expressions (OssieExpression.g4,
+# valueExpr): the predicates above, arithmetic, concatenation and unary minus.
+# Mod is not among them: sqlglot reads MOD(a, b), whose arguments are whole
+# expressions, to the same node as a % b, so % is read from the tokens.
+_VALUE_SLOT_NAMES = _CHAINABLE_PREDICATE_NAMES + ("Add", "Sub", "Mul", "Div", "DPipe", "Neg")
+
+
+def _not_as_value(tree: object, tokens: list) -> bool:
+    """Whether a NOT expression stands in a value slot without its own parentheses.
+
+    ``NOT`` binds looser than comparison and arithmetic (expression_language.md,
+    Operator Precedence), so it takes a whole boolean expression: it can only
+    head an expression, follow AND or OR, or sit inside parentheses. A comparison
+    operand, an IN list value, a BETWEEN bound and an arithmetic operand are
+    value expressions, so ``x = NOT a`` is written ``x = (NOT a)``: sqlglot
+    keeps those parentheses as a Paren between the two nodes. A function
+    argument, a CASE branch and a window item take a whole expression, where a
+    bare NOT is valid, and ``x NOT IN (1, 2)`` or ``x IS NOT NULL`` put the Not
+    above the predicate rather than in one of its operands.
+
+    Three slots are read from *tokens*, because the tree does not hold them as
+    they were written: sqlglot drops a unary plus, so ``+ NOT a`` reaches it as
+    a plain NOT; it parenthesises the right operand of ``IS [NOT] DISTINCT
+    FROM``, so ``x IS DISTINCT FROM NOT a`` arrives as the parenthesised form;
+    and it reads ``MOD(a, b)`` to the same Mod as ``a % b``, so ``2 % NOT flag``
+    is told from ``MOD(NOT flag, 2)`` only by the ``%`` token, the function's
+    arguments being whole expressions. ``EXTRACT``'s FROM also takes a whole
+    expression, as in ``EXTRACT(DAY FROM NOT a)``, so only the FROM of DISTINCT
+    FROM counts.
+    """
+    not_cls = getattr(exp, "Not", None)
+    slots = tuple(cls for name in _VALUE_SLOT_NAMES if (cls := getattr(exp, name, None)) is not None)
+    if not_cls is not None and slots and hasattr(tree, "find_all"):
+        if any(isinstance(node.parent, slots) for node in tree.find_all(not_cls)):
+            return True
+    not_tt = getattr(TokenType, "NOT", None)
+    if not tokens or not_tt is None:
+        return False
+    from_tt, distinct_tt = getattr(TokenType, "FROM", None), getattr(TokenType, "DISTINCT", None)
+    # TokenType.MOD is the % operator; the MOD function's name is a VAR token.
+    operators = _token_types(("PLUS", "MOD"))
+    for index in range(1, len(tokens)):
+        if tokens[index].token_type != not_tt:
+            continue
+        previous = tokens[index - 1].token_type
+        if previous in operators:
+            return True
+        if previous == from_tt and index >= 2 and tokens[index - 2].token_type == distinct_tt:
+            return True
+    return False
+
+
 def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None:
     """Validate a single SQL expression. Returns error message or None if valid.
 
@@ -2208,8 +2271,9 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     checked against the portable language (see `_portable_sql_construct_error`):
     INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
     window function without an OVER clause, a call to the reserved METRIC
-    function, an unparenthesised chained comparison or comparison in an IN
-    list, and vendor syntax the grammar has no rule for are errors.
+    function, an unparenthesised chained comparison, comparison in an IN list
+    or NOT in a value slot, and vendor syntax the grammar has no rule for are
+    errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error

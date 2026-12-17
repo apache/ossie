@@ -53,6 +53,18 @@ x IN (a = b)
 x IN (c, a = b)
 x NOT IN (a IS NULL)
 
+# NOT makes a boolean expression, which a value slot does not take
+x = NOT a
+x IN (NOT a)
+x BETWEEN NOT a AND b
+x LIKE NOT a
+x IS DISTINCT FROM NOT a
+x IS NOT DISTINCT FROM NOT a
+1 + NOT a
+2 % NOT flag
+- NOT a
++ NOT a
+
 # Constructs the grammar has no token or rule for
 x::int
 ?
