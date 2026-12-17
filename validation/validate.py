@@ -1671,6 +1671,8 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         return None, None
 
     sqlglot_dialect = SQLGLOT_DIALECTS[dialect]
+    if dialect == PORTABLE_DIALECT:
+        expr = _split_glued_exponent_operators(expr)
 
     def statement_count_error(sql: str) -> str | None:
         """Reject a parseable string that holds more than one statement.
@@ -1881,25 +1883,78 @@ _NON_PORTABLE_NODES = (
 
 # OssieExpression.g4 NUMBER: digits, optional fraction, optional exponent with digits.
 _OSSIE_NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?)")
+_NAME_TOKEN = re.compile(r"[A-Za-z_][A-Za-z_0-9$]*")
+
+
+def _split_glued_exponent_operators(text: str) -> str:
+    """Insert a space when sqlglot glued ``+``/``-`` onto an unsigned exponent.
+
+    ``1e10+1`` tokenizes as one NUMBER and parses as a literal; the grammar
+    reads NUMBER then plus. ``1e+10+1`` already splits at the second sign.
+    """
+    try:
+        tokens = sqlglot.tokenize(text)
+    except (TokenError, RecursionError):
+        return text
+    number_tt = getattr(TokenType, "NUMBER", None)
+    if number_tt is None:
+        return text
+    inserts: list[int] = []
+    for token in tokens:
+        if token.token_type != number_tt:
+            continue
+        matched = _OSSIE_NUMBER.match(token.text)
+        if matched is None or matched.end() == len(token.text):
+            continue
+        if token.text[matched.end() : matched.end() + 1] not in "+-":
+            continue
+        start = getattr(token, "start", None)
+        if not isinstance(start, int):
+            continue
+        inserts.append(start + matched.end())
+    if not inserts:
+        return text
+    out = text
+    for pos in reversed(inserts):
+        out = out[:pos] + " " + out[pos:]
+    return out
+
+
+def _is_name_token(token: object | None) -> bool:
+    if token is None:
+        return False
+    if token.token_type in {getattr(TokenType, "NUMBER", None), getattr(TokenType, "DOT", None)}:
+        return False
+    return bool(_NAME_TOKEN.fullmatch(getattr(token, "text", "") or ""))
 
 
 def _malformed_numeric_literal_error(tokens: list, context: str) -> str | None:
-    """Reject a NUMBER token the grammar would not, or NUMBER '.' NUMBER (1..2, 1.2.3)."""
+    """Reject a NUMBER the grammar would not, NUMBER '.' NUMBER, or a DOT mixing a number and a name."""
     number_tt = getattr(TokenType, "NUMBER", None)
     dot_tt = getattr(TokenType, "DOT", None)
     if number_tt is None:
         return None
+    error = f"[SQL] {context}: malformed numeric literal"
     for index, token in enumerate(tokens):
-        if token.token_type == number_tt and not _OSSIE_NUMBER.fullmatch(token.text):
-            return f"[SQL] {context}: malformed numeric literal"
+        if token.token_type != number_tt:
+            continue
+        spelling = token.text
+        if index >= 1 and dot_tt is not None and tokens[index - 1].token_type == dot_tt:
+            prev = tokens[index - 2] if index >= 2 else None
+            if prev is not None and prev.token_type == number_tt:
+                return error
+            if _is_name_token(prev):
+                return error
+            spelling = "." + token.text
+        if not _OSSIE_NUMBER.fullmatch(spelling):
+            return error
         if (
             dot_tt is not None
-            and token.token_type == number_tt
             and index + 2 < len(tokens)
             and tokens[index + 1].token_type == dot_tt
-            and tokens[index + 2].token_type == number_tt
+            and (tokens[index + 2].token_type == number_tt or _is_name_token(tokens[index + 2]))
         ):
-            return f"[SQL] {context}: malformed numeric literal"
+            return error
     return None
 
 
@@ -1937,7 +1992,11 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     sqlglot's NUMBER token is wider than OssieExpression.g4 NUMBER: ``1e`` has
     no digits after the exponent, and ``1..2`` / ``1.2.3`` are a number, a
-    dot, and a number. ``1.``, ``.5`` and ``1e10`` stay valid.
+    dot, and a number. sqlglot also glues ``1e10+1`` into one NUMBER, so the
+    unsigned-exponent sign is split before parse. A leading ``.`` is part of
+    the fraction (``.5.`` / ``.5.5``), and a DOT may not mix a number with a
+    name (``1.5.e3``, ``x.5``). ``1.``, ``.5``, ``1e10`` and ``1e10+1`` stay
+    valid.
 
     Comparisons do not chain (core-spec/grammar/README.md): ``a = b = c`` needs
     parentheses. sqlglot parses that as a comparison of a comparison, and it
