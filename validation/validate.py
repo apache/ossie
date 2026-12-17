@@ -1891,33 +1891,35 @@ def _split_glued_exponent_operators(text: str) -> str:
 
     ``1e10+1`` tokenizes as one NUMBER and parses as a literal; the grammar
     reads NUMBER then plus. ``1e+10+1`` already splits at the second sign.
+    A later glued sign (``1e10+1e10-1``) only shows up after the first split,
+    so the rewrite repeats until the text stops changing.
     """
-    try:
-        tokens = sqlglot.tokenize(text)
-    except (TokenError, RecursionError):
-        return text
     number_tt = getattr(TokenType, "NUMBER", None)
     if number_tt is None:
         return text
-    inserts: list[int] = []
-    for token in tokens:
-        if token.token_type != number_tt:
-            continue
-        matched = _OSSIE_NUMBER.match(token.text)
-        if matched is None or matched.end() == len(token.text):
-            continue
-        if token.text[matched.end() : matched.end() + 1] not in "+-":
-            continue
-        start = getattr(token, "start", None)
-        if not isinstance(start, int):
-            continue
-        inserts.append(start + matched.end())
-    if not inserts:
-        return text
     out = text
-    for pos in reversed(inserts):
-        out = out[:pos] + " " + out[pos:]
-    return out
+    while True:
+        try:
+            tokens = sqlglot.tokenize(out)
+        except (TokenError, RecursionError):
+            return out
+        inserts: list[int] = []
+        for token in tokens:
+            if token.token_type != number_tt:
+                continue
+            matched = _OSSIE_NUMBER.match(token.text)
+            if matched is None or matched.end() == len(token.text):
+                continue
+            if token.text[matched.end() : matched.end() + 1] not in "+-":
+                continue
+            start = getattr(token, "start", None)
+            if not isinstance(start, int):
+                continue
+            inserts.append(start + matched.end())
+        if not inserts:
+            return out
+        for pos in reversed(inserts):
+            out = out[:pos] + " " + out[pos:]
 
 
 def _is_name_token(token: object | None) -> bool:
