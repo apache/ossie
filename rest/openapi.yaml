@@ -73,6 +73,14 @@ info:
     they edited, not a newer one read later from `HEAD` or `GET /v1/models`:
     that would overwrite changes made in between without a `409`.
 
+    A client that publishes a document it did not read from the server, such
+    as one converted from a YAML file in version control, has no such entity
+    version. To keep changes made on the server, it reads the model with
+    `GET /v1/models/{name}`, reconciles, and sends the entity version returned
+    with it. To replace the model whatever it holds, it MAY send the current
+    entity version read with `HEAD`: changes made before that `HEAD` are lost,
+    and a replace between the `HEAD` and the `PUT` is still answered with `409`.
+
     Servers that accept cross-origin requests from browsers MUST list
     `Ossie-Entity-Version` in `Access-Control-Expose-Headers` and
     `Access-Control-Allow-Headers`; otherwise browser clients can neither read
@@ -360,11 +368,13 @@ components:
       description: |
         Entity version of the model revision the client replaces or deletes. On
         `PUT`, the one returned with the document the client edited, not a newer
-        one read later from `HEAD` or `GET /v1/models`. Clients MUST send
-        it: a missing header is answered with `428`, and a value that is not the
-        model's current entity version with `409`. It is not marked `required`
-        so that a server validating requests against this document still
-        answers a missing header with `428`.
+        one read later from `HEAD` or `GET /v1/models`. A client publishing a
+        document it did not read from the server MAY send the current one from
+        `HEAD` to replace the model whatever it holds (see Optimistic
+        concurrency). Clients MUST send it: a missing header is answered with
+        `428`, and a value that is not the model's current entity version with
+        `409`. It is not marked `required` so that a server validating requests
+        against this document still answers a missing header with `428`.
       schema: { type: string }
     IfNoneMatch:
       name: If-None-Match
