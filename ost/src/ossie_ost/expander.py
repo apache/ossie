@@ -296,6 +296,15 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     """
     tree = _parse(sql)
     _replace_views(tree, catalog, [])
+    # "$source.column" names a column that the expansion adds to carry a
+    # source column to a metric (see _source_column). The relation's
+    # columns are its fields and metrics (Relational Query Interface,
+    # Section 3), so the query, and each view it reads, may not use one.
+    for identifier in tree.find_all(exp.Identifier):
+        if identifier.name.lower().startswith("$source."):
+            raise ValueError(
+                f"{identifier.sql(dialect=Sql)} is reserved for the expansion: a query reads fields, not source columns"
+            )
     # The query, and each view it reads, are Layer 2 queries, which reserve
     # METRIC. This runs before a dataset's source is read, and before a
     # metric expression is substituted: a source query and a vendor
@@ -312,11 +321,20 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     # Keep the logical names separate from backing columns that measure
     # projection may introduce while expanding child queries.
     outputs = {id(query): _QueryOutput(_output_names(query)) for query in tree.find_all(exp.Query)}
+    # A SELECT that is a CTE, or a derived table in FROM or JOIN, passes
+    # its columns to another SELECT. Parentheses around a query, and a
+    # subquery in an expression such as IN, do not.
+    passed = {
+        id(node.this)
+        for node in tree.find_all(exp.Subquery, exp.CTE)
+        if isinstance(node, exp.CTE) or isinstance(node.parent, (exp.From, exp.Join))
+    }
     for select in _selects_inner_first(tree):
-        outputs[id(select)].measures = _expand_select(select, catalog, _ctes_in_scope(select), outputs)
+        outputs[id(select)].measures = _expand_select(select, catalog, _ctes_in_scope(select), outputs, id(select) not in passed)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
+    _drop_unread_source_columns(tree)
     return tree.sql(dialect=Sql, pretty=True)
 
 
@@ -420,6 +438,7 @@ def _expand_select(
     catalog: Catalog,
     ctes: dict[str, exp.Expression],
     outputs: dict[int, _QueryOutput],
+    top: bool = False,
 ) -> Measures:
     """Expand a SELECT, and return the measures of its output.
 
@@ -463,9 +482,12 @@ def _expand_select(
         node.replace(_substitute(node, expression))
         evaluated = True
     if evaluated:
+        _hide_source_columns(select, measures)
         return {}
     _expand_shadowed_star(select, relation, ctes, outputs)
     output = _project_measures(select, alias, measures)
+    if top:
+        _hide_source_columns(select, measures)
     if output and select.args.get("distinct"):
         raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
     if output and (set_op := _enclosing_set_operator(select)) is not None:
@@ -936,9 +958,6 @@ def _measures(
         return {}
     dataset = catalog.dataset(relation)
     if dataset is not None:
-        for field in dataset.fields or []:
-            if expression_text(field.expression).lower() != field.name.lower():
-                raise ValueError(f"view expander does not support field expressions yet: {field.name}")
         return {m.name.lower(): _metric(m.expression, m.name) for m in dataset.metrics or []}
     if not relation.db and (cte := ctes.get(relation.name.lower())) is not None:
         return output.measures if (output := outputs.get(id(cte))) is not None else {}
@@ -957,7 +976,146 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> None:
     dataset = catalog.dataset(relation)
     if dataset is None:
         return
-    relation.replace(_dataset_source(dataset, relation.args.get("alias")))
+    alias = relation.args.get("alias")
+    if _computes_fields(dataset):
+        relation.replace(_dataset_fields(dataset, alias))
+    else:
+        relation.replace(_dataset_source(dataset, alias))
+
+
+def _computes_fields(dataset: OssieDataset) -> bool:
+    """Return whether a field of ``dataset`` is not its source column, or a metric reads ``source.column``."""
+    return any(expression_text(f.expression).lower() != f.name.lower() for f in dataset.fields or []) or bool(
+        _source_columns(dataset)
+    )
+
+
+def _dataset_fields(dataset: OssieDataset, alias: exp.Expression | None) -> exp.Subquery:
+    """Return a derived table over the source of ``dataset`` that computes its fields.
+
+    Projects each field as ``expression AS name``, and each source column
+    that a metric reads as ``source.column`` under a name that no field
+    can have (see ``_source_column``), so that a query, a metric and a
+    join read fields as columns.
+    """
+    items: list[exp.Expression] = []
+    for f in dataset.fields or []:
+        text = expression_text(f.expression)
+        if text.lower() == f.name.lower():
+            items.append(exp.column(f.name))
+        else:
+            items.append(exp.alias_(_field_expression(text, dataset.name), f.name))
+    if not dataset.fields:
+        items.append(exp.Star())
+    for name in _source_columns(dataset):
+        column = exp.column(exp.to_identifier(name), table=exp.to_identifier(dataset.name))
+        items.append(exp.alias_(column, _source_column(name)))
+    select = exp.select(*items).from_(_dataset_source(dataset, None))
+    if alias is None:
+        alias = exp.TableAlias(this=exp.to_identifier(dataset.name))
+    return exp.Subquery(this=select, alias=alias.copy())
+
+
+def _field_expression(text: str, source: str) -> exp.Expression:
+    """Parse a field's expression, qualifying each of its columns with ``source``, the source's alias.
+
+    A field's identifiers refer to columns of the source, not to other
+    fields (core-spec/spec.md, Field). Unqualified, a column that the
+    source does not have would read the alias of a field before it in
+    the same SELECT, so the result would depend on the order of the
+    fields. Qualified, it is an error in any order.
+    """
+    tree = _parse(text)
+    for column in list(tree.find_all(exp.Column)):
+        if column.table or column.find_ancestor(exp.Select, exp.Lambda) is not None:
+            continue
+        column.set("table", exp.to_identifier(source))
+    return tree
+
+
+def _source_columns(dataset: OssieDataset) -> list[str]:
+    """Return the source columns that the metrics of ``dataset`` read as ``source.column``, each once."""
+    names: list[str] = []
+    for metric in dataset.metrics or []:
+        try:
+            tree = _parse(expression_text(metric.expression))
+        except ValueError:
+            continue
+        for column in tree.find_all(exp.Column):
+            if column.table.lower() == "source" and column.name.lower() not in names:
+                names.append(column.name.lower())
+    return names
+
+
+def _hide_source_columns(select: exp.Select, measures: Measures) -> None:
+    """Exclude from each ``*`` in ``select`` the ``"$source.column"`` columns that ``measures`` read.
+
+    They carry source columns to the measures; the relation's columns
+    are its fields and metrics (Relational Query Interface, Section 3).
+    """
+    names: list[str] = []
+    for expression in measures.values():
+        if isinstance(expression, ValueError):
+            continue
+        for column in expression.find_all(exp.Column):
+            if column.name.startswith("$source.") and column.name not in names:
+                names.append(column.name)
+    if not names:
+        return
+    for item in select.expressions:
+        star = item.unalias()
+        if isinstance(star, exp.Column):
+            star = star.this
+        if isinstance(star, exp.Star):
+            excluded = star.args.get("except_") or []
+            star.set("except_", excluded + [exp.column(exp.to_identifier(n, quoted=True)) for n in names])
+
+
+def _drop_unread_source_columns(tree: exp.Expression) -> None:
+    """Remove each ``"$source.column"`` column that the expanded query does not read.
+
+    A derived table projects a source column for each metric that reads
+    it as ``source.column``, so that a measure can pass through ``*``.
+    Once the query is expanded, a column that nothing reads (a CTE or a
+    derived table that only projects it, or a ``*`` that only excludes
+    it, does not read it) belongs to a metric that the query does not evaluate.
+    Removing it keeps such a metric from failing the query when the
+    source does not have the column.
+    """
+
+    def projects(item: exp.Expression) -> str | None:
+        name = item.alias if isinstance(item, exp.Alias) else item.name if isinstance(item, exp.Column) else ""
+        return name if name.startswith("$source.") else None
+
+    read: set[str] = set()
+    for column in tree.find_all(exp.Column):
+        if not column.name.startswith("$source."):
+            continue
+        if isinstance(column.parent, exp.Select) and column in column.parent.expressions:
+            # A SELECT that passes its columns to another SELECT only
+            # projects the column; one whose result is the query's reads it.
+            parent = column.parent.parent
+            if isinstance(parent, exp.CTE) or (
+                isinstance(parent, exp.Subquery) and isinstance(parent.parent, (exp.From, exp.Join))
+            ):
+                continue
+        if isinstance(column.parent, exp.Star):
+            continue
+        read.add(column.name)
+    for select in list(tree.find_all(exp.Select)):
+        items = [item for item in select.expressions if (name := projects(item)) is None or name in read]
+        if len(items) != len(select.expressions):
+            select.set("expressions", items)
+    for star in tree.find_all(exp.Star):
+        excluded = star.args.get("except_")
+        if excluded:
+            kept = [c for c in excluded if not c.name.startswith("$source.") or c.name in read]
+            star.set("except_", kept or None)
+
+
+def _source_column(name: str) -> exp.Identifier:
+    """Return the name of the column that carries source column ``name`` (``"$source.name"``)."""
+    return exp.to_identifier(f"$source.{name.lower()}", quoted=True)
 
 
 def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.Expression:
@@ -1210,8 +1368,11 @@ def _metric(expression: OssieExpression, name: str) -> exp.Expression | ValueErr
                     "already marks its expression as a measure, so write the operand alone, as in "
                     "SUM(amount) rather than METRIC(SUM(amount))"
                 )
-    for column in tree.find_all(exp.Column):
-        column.set("table", None)
+    for column in list(tree.find_all(exp.Column)):
+        if column.table.lower() == "source":
+            column.replace(exp.column(_source_column(column.name)))
+        else:
+            column.set("table", None)
     return tree
 
 
