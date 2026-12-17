@@ -65,6 +65,14 @@ x IS NOT DISTINCT FROM NOT a
 - NOT a
 + NOT a
 
+# A window frame offset needs PRECEDING or FOLLOWING
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND t.following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN t.preceding AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 2)
+SUM(x) OVER (ORDER BY x ROWS UNBOUNDED)
+SUM(x) OVER (ORDER BY x ROWS 1)
+
 # Constructs the grammar has no token or rule for
 x::int
 ?
