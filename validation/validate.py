@@ -2798,6 +2798,8 @@ _COMPARISONS = (
 _IMPURE_CALLS = {
     "now": "NOW",
     "current_timestamp": "NOW",
+    "current_date": "NOW",
+    "current_time": "NOW",
     "get_current_timestamp": "NOW",
     "transaction_timestamp": "NOW",
     "random": "RANDOM",
