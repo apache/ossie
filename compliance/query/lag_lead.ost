@@ -46,7 +46,7 @@ connect("scott");
 modelFile("scott_model", "scott/scott_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# Commissions two rows before and after each employee.
+# A missing row gives the default and a NULL commission stays NULL.
 # Question: In department 30, ordered by employee number, what are the
 #   commissions two rows before and two rows after each employee?
 # For employee 7900, LAG reaches 7698, whose commission is NULL. There
