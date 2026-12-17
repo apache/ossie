@@ -325,6 +325,7 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
+    _drop_unread_source_columns(tree)
     return tree.sql(dialect=Sql, pretty=True)
 
 
@@ -998,7 +999,8 @@ def _dataset_fields(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     if not dataset.fields:
         items.append(exp.Star())
     for name in _source_columns(dataset):
-        items.append(exp.alias_(exp.column(name), _source_column(name)))
+        column = exp.column(exp.to_identifier(name), table=exp.to_identifier(dataset.name))
+        items.append(exp.alias_(column, _source_column(name)))
     select = exp.select(*items).from_(_dataset_source(dataset, None))
     if alias is None:
         alias = exp.TableAlias(this=exp.to_identifier(dataset.name))
@@ -1058,6 +1060,48 @@ def _hide_source_columns(select: exp.Select, measures: Measures) -> None:
         if isinstance(star, exp.Star):
             excluded = star.args.get("except_") or []
             star.set("except_", excluded + [exp.column(exp.to_identifier(n, quoted=True)) for n in names])
+
+
+def _drop_unread_source_columns(tree: exp.Expression) -> None:
+    """Remove each ``"$source.column"`` column that the expanded query does not read.
+
+    A derived table projects a source column for each metric that reads
+    it as ``source.column``, so that a measure can pass through ``*``.
+    Once the query is expanded, a column that nothing reads (a CTE or a
+    derived table that only projects it, or a ``*`` that only excludes
+    it, does not read it) belongs to a metric that the query does not evaluate.
+    Removing it keeps such a metric from failing the query when the
+    source does not have the column.
+    """
+
+    def projects(item: exp.Expression) -> str | None:
+        name = item.alias if isinstance(item, exp.Alias) else item.name if isinstance(item, exp.Column) else ""
+        return name if name.startswith("$source.") else None
+
+    read: set[str] = set()
+    for column in tree.find_all(exp.Column):
+        if not column.name.startswith("$source."):
+            continue
+        if isinstance(column.parent, exp.Select) and column in column.parent.expressions:
+            # A SELECT that passes its columns to another SELECT only
+            # projects the column; one whose result is the query's reads it.
+            parent = column.parent.parent
+            if isinstance(parent, exp.CTE) or (
+                isinstance(parent, exp.Subquery) and isinstance(parent.parent, (exp.From, exp.Join))
+            ):
+                continue
+        if isinstance(column.parent, exp.Star):
+            continue
+        read.add(column.name)
+    for select in list(tree.find_all(exp.Select)):
+        items = [item for item in select.expressions if (name := projects(item)) is None or name in read]
+        if len(items) != len(select.expressions):
+            select.set("expressions", items)
+    for star in tree.find_all(exp.Star):
+        excluded = star.args.get("except_")
+        if excluded:
+            kept = [c for c in excluded if not c.name.startswith("$source.") or c.name in read]
+            star.set("except_", kept or None)
 
 
 def _source_column(name: str) -> exp.Identifier:

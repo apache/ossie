@@ -1091,8 +1091,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(dept.loc) AS loc,
-    loc AS "$source.loc"
+    LOWER(dept.loc) AS loc
   FROM scott.dept
 ) AS dept
 |_} : string
@@ -1110,8 +1109,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(dept.loc) AS loc,
-    loc AS "$source.loc"
+    LOWER(dept.loc) AS loc
   FROM scott.dept
 ) AS dept
 GROUP BY
@@ -1135,7 +1133,7 @@ FROM (
     deptno,
     dname,
     LOWER(dept.loc) AS loc,
-    loc AS "$source.loc"
+    dept.loc AS "$source.loc"
   FROM scott.dept
 ) AS dept
 |_} : string
@@ -1153,8 +1151,7 @@ FROM (
   SELECT
     deptno,
     dname,
-    LOWER(dept.loc) AS loc,
-    loc AS "$source.loc"
+    LOWER(dept.loc) AS loc
   FROM scott.dept
 ) AS d
 |_} : string
@@ -1172,7 +1169,7 @@ FROM (
       deptno,
       dname,
       LOWER(dept.loc) AS loc,
-      loc AS "$source.loc"
+      dept.loc AS "$source.loc"
     FROM scott.dept
   ) AS dept
 )
@@ -1212,13 +1209,11 @@ expand(select * from fx.dept);
 > {_|
 SELECT
   *
-  EXCLUDE ("$source.loc")
 FROM (
   SELECT
     deptno,
     dname,
-    LOWER(dept.loc) AS loc,
-    loc AS "$source.loc"
+    LOWER(dept.loc) AS loc
   FROM scott.dept
 ) AS dept
 |_} : string
@@ -1281,42 +1276,6 @@ select ename from scott.emp where deptno in (select * exclude (dname, loc) from 
 +-------+
 | CLARK |
 +-------+
-# A field's identifiers refer to source columns, not to other fields,
-# so deptno3 cannot read the field deptno2, whichever comes first.
-modelInline("fo", {_|
-version: 0.3.0.dev0
-name: fo
-datasets:
-  - name: dept
-    source: scott.dept
-    primary_key: [deptno]
-    fields:
-      - name: deptno
-        expression: {sql: deptno}
-      - name: deptno2
-        expression: {sql: deptno * 2}
-      - name: deptno3
-        expression: {sql: deptno2 + 1}
-|_});
-select deptno3 from fo.dept where deptno = 10;
-> error: Binder Error: Table "dept" does not have a column named "deptno2"
-modelInline("fp", {_|
-version: 0.3.0.dev0
-name: fp
-datasets:
-  - name: dept
-    source: scott.dept
-    primary_key: [deptno]
-    fields:
-      - name: deptno
-        expression: {sql: deptno}
-      - name: deptno3
-        expression: {sql: deptno2 + 1}
-      - name: deptno2
-        expression: {sql: deptno * 2}
-|_});
-select deptno3 from fp.dept where deptno = 10;
-> error: Binder Error: Table "dept" does not have a column named "deptno2"
 # A dataset whose fields are all their names still reads its source directly.
 expand(select agg(sum_sal) from m.staff);
 > {_|

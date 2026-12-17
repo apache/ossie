@@ -568,7 +568,9 @@ that are deterministic:
   or in a derived table in `FROM` or `JOIN`, keeps these columns, so that a measure over a
   source column can pass through it; any other `*` excludes them
   (`* EXCLUDE ("$source.column")`), so that a query returns only the
-  relation's fields.
+  relation's fields. A `"$source.column"` column that the expanded
+  query does not read is removed, so that a metric the query does not
+  evaluate cannot fail it when the source lacks the column.
 
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
