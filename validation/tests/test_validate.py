@@ -2731,6 +2731,25 @@ def test_embedded_concept_mapping_findings_name_their_mapping_index() -> None:
     ]
 
 
+def test_embedded_concept_mappings_reject_referent_mappings_on_unambiguous_value_types() -> None:
+    document = _ontology_with_embedded_mappings(
+        [
+            {
+                "concept": "String",
+                "object_mappings": [{"referent_mappings": [{"relationship": "nr", "expression": "orders.customer_id"}]}],
+            },
+            _order_by("orders.customer_id"),
+        ]
+    )
+    document["concepts"].append(_value_type("Order", extends=["String"]))
+
+    assert validate_ontology(document) == [
+        "[Unique] Duplicate concept 'Order' in ontology 'sales'",
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 0 -> object_mappings -> 0: "
+        "value type 'String' cannot be mapped with referent_mappings",
+    ]
+
+
 def test_embedded_concept_mappings_check_fields_against_their_own_model() -> None:
     document = _ontology_with_embedded_mappings([_order_by("orders.customer_id")], [_order_by("orders.customer_id")])
     # The second model's orders has no customer_id, though the first one's does.
@@ -3454,6 +3473,63 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
     assert validate_ontology(_ontology(components)) == [
         f"[Reference] Value type 'VT{_LONG_CHAIN}' does not extend a built-in value type"
     ]
+
+
+@pytest.mark.parametrize(
+    ("component", "expected"),
+    [
+        (
+            _value_type(
+                "Code",
+                extends=["String"],
+                identify_by=["length"],
+                relationships=[_ontology_relationship("length", "Integer")],
+            ),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by=["missing", "also_missing"]),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by=[]),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by="nr"),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("String", identify_by=["length"], relationships=[_ontology_relationship("length", "Integer")]),
+            "[Reference] Value type 'String' cannot declare identify_by",
+        ),
+    ],
+    ids=["binary-relationship", "unknown-relationships", "empty-list", "non-list", "redeclared-builtin"],
+)
+def test_value_type_cannot_declare_identify_by(component: dict, expected: str) -> None:
+    assert validate_ontology(_ontology([component])) == [expected]
+
+
+def test_value_type_identify_by_is_not_reported_when_concept_type_is_ambiguous_or_builtin_entity() -> None:
+    ambiguous = [_value_type("Party", identify_by=["nr"]), _concept("Party")]
+    assert validate_ontology(_ontology(ambiguous)) == ["[Unique] Duplicate concept 'Party' in ontology 'o'"]
+
+    misdeclared_any = _value_type("Any", identify_by=["nr"], relationships=[_ontology_relationship("nr", "Integer")])
+    assert validate_ontology(_ontology([misdeclared_any])) == ["[Reference] Built-in concept 'Any' is EntityType, not ValueType"]
+
+
+def test_ontology_cli_rejects_value_type_with_identify_by(run_validator, offline) -> None:
+    code = _value_type(
+        "Code",
+        extends=["String"],
+        identify_by=["length"],
+        relationships=[_ontology_relationship("length", "Integer")],
+    )
+
+    exit_code, output = run_validator(_ontology([code]), _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert "[Reference] Value type 'Code' cannot declare identify_by" in output
 
 
 @pytest.mark.parametrize("roles", [None, [], [{"concept": "String"}, {"concept": "Date"}]])
