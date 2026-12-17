@@ -111,8 +111,16 @@ class UniqueKeyLoaderTest(unittest.TestCase):
         )
         loaded = self.load(content)
 
-        self.assertEqual(loaded, yaml.safe_load(content))
-        self.assertEqual(loaded["dataset"], {"name": "orders", "source": "production.orders"})
+        # PyYAML 6.0.5 keeps only the last of repeated merge keys; this loader merges them all.
+        self.assertEqual(
+            loaded,
+            {
+                "first": {"source": "staging.orders", "name": "orders"},
+                "second": {"source": "production.orders"},
+                "dataset": {"source": "production.orders", "name": "orders"},
+                "reused": {"source": "production.orders", "name": "orders"},
+            },
+        )
         self.assertIs(loaded["dataset"], loaded["reused"])
 
     def test_preserves_merge_precedence(self):
