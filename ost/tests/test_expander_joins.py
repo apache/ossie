@@ -275,6 +275,92 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
 
+@pytest.mark.parametrize(
+    ("window", "total"),
+    [
+        ("SUM(AGG(e.sum_sal)) OVER ()", 29025),
+        ("SUM(COALESCE(AGG(e.sum_sal), 0) + e.deptno) OVER ()", 29085),
+        ("SUM((AGG(e.sum_sal))) OVER ()", 29025),
+        ("SUM(CAST(AGG(e.sum_sal) AS DOUBLE)) OVER ()", 29025),
+        # Departments 10 and 20 have no commissions. The window adds 100 for each.
+        ("SUM(COALESCE(AGG(e.sum_comm), 100)) OVER ()", 2400),
+        ("SUM(COALESCE(MEASURE(e.sum_comm), 100)) OVER ()", 2400),
+        ("SUM((AGG(e.sum_sal))) FILTER (WHERE e.deptno <> 30) OVER ()", 19625),
+    ],
+)
+def test_window_over_evaluated_measure_in_join(window, total, catalog, connection):
+    query = (
+        f"SELECT e.deptno, {window} AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno ORDER BY e.deptno"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, total), (20, total), (30, total)]
+
+
+@pytest.mark.parametrize(
+    ("window", "expected"),
+    [
+        ("LAG((AGG(e.sum_sal))) RESPECT NULLS OVER (ORDER BY e.deptno)", [None, 8750, 10875]),
+        # Department 30 has all the commissions. Visit it first so the two modifiers differ.
+        ("LAST_VALUE((AGG(e.sum_comm))) IGNORE NULLS OVER (ORDER BY e.deptno DESC)", [2200, 2200, 2200]),
+        ("LAST_VALUE((AGG(e.sum_comm))) RESPECT NULLS OVER (ORDER BY e.deptno DESC)", [None, None, 2200]),
+    ],
+)
+def test_window_null_treatment_over_measure_in_join(window, expected, catalog, connection):
+    query = (
+        f"SELECT e.deptno, {window} AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno ORDER BY e.deptno"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == list(zip([10, 20, 30], expected, strict=True))
+
+
+@pytest.mark.parametrize("group", ["1", "department"])
+@pytest.mark.parametrize("operand", ["DEPARTMENT", "(e.deptno + 1)"])
+def test_window_accepts_a_resolved_grouping_expression(group, operand, catalog, connection):
+    query = (
+        f"SELECT e.deptno + 1 AS department, SUM(AGG(e.sum_sal) + {operand}) OVER () "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {group} ORDER BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 29088), (21, 29088), (31, 29088)]
+
+
+def test_window_rejects_a_column_inside_a_grouping_expression(catalog):
+    query = (
+        "SELECT e.deptno + 1, SUM(AGG(e.sum_sal) + e.deptno) OVER () "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY 1"
+    )
+    with pytest.raises(ValueError, match="does not support plain aggregates in a join"):
+        expand(query, catalog)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(e.sal)",
+        "SUM((AGG(e.sum_sal)))",
+        "SUM(e.sal + AGG(e.sum_sal)) OVER ()",
+        "LAG(AGG(e.sum_sal) + e.sal) RESPECT NULLS OVER (ORDER BY e.deptno)",
+        "LAST_VALUE(e.comm) IGNORE NULLS OVER (ORDER BY e.deptno)",
+        "SUM(d.deptno + AGG(e.sum_sal)) OVER ()",
+        "SUM(1) FILTER (WHERE AGG(e.sum_sal) > 0) OVER ()",
+        "SUM(e.sal * 0 + COALESCE(AGG(e.sum_sal), 0)) OVER ()",
+        "SUM(AGG(e.sum_sal)) FILTER (WHERE e.sal > 0) OVER ()",
+        "SUM((SELECT AGG(sum_sal) FROM scott_model.emp)) OVER ()",
+        "SUM(AGG(e.sum_sal)) OVER (ORDER BY MAX(e.sal))",
+    ],
+)
+def test_measure_join_still_rejects_plain_aggregates(expression, catalog):
+    query = (
+        f"SELECT e.deptno, AGG(e.sum_sal), {expression} "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno"
+    )
+    with pytest.raises(ValueError, match="does not support plain aggregates in a join"):
+        expand(query, catalog)
+
+
 def test_grouping_keys_with_the_same_name_keep_their_names(catalog, connection):
     # Two SELECT items named deptno. The expansion keeps both names, in
     # SELECT list order, as SQL does.

@@ -43,7 +43,7 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import map_date_part
 from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
-from sqlglot.optimizer.scope import Scope, build_scope
+from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
 
@@ -689,6 +689,30 @@ def _grouping_keys(group: exp.Group | exp.Tuple) -> Iterator[exp.Expression]:
             yield key
 
 
+def _is_measure_aggregate(node: exp.AggFunc, keys: list[exp.Expression], key_names: set[str]) -> bool:
+    """Check whether an aggregate uses measures at the join's grouping level."""
+    function = node
+    wrappers = (exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+    while isinstance(function.parent, wrappers) and function.arg_key == "this":
+        function = function.parent
+    if not isinstance(function.parent, exp.Window) or function.arg_key != "this":
+        return any(_measure_ref(operand) is not None for operand in node.iter_expressions())
+
+    # The argument itself must use a measure, even if the FILTER uses one too.
+    if not any(_measure_ref(operand) is not None for operand in walk_in_scope(node)):
+        return False
+
+    # A measure or a complete grouping expression already has a value per group.
+    def grouped_value(operand: exp.Expression) -> bool:
+        return _measure_ref(operand) is not None or operand in keys
+
+    for operand in walk_in_scope(function, prune=grouped_value):
+        if isinstance(operand, exp.Column) and operand not in keys:
+            if operand.table or operand.name.lower() not in key_names:
+                return False
+    return True
+
+
 def _expand_join(
     select: exp.Select,
     relations: list[exp.Expression],
@@ -719,14 +743,6 @@ def _expand_join(
             raise ValueError(f"duplicate relation {alias}")
         datasets[alias] = catalog.dataset(relation) if isinstance(relation, exp.Table) else None
         measures[alias] = _measures(relation, catalog, ctes, outputs)
-
-    for node in select.find_all(exp.AggFunc):
-        if (
-            not isinstance(node, exp.Agg)
-            and node.find_ancestor(exp.Select) is select
-            and not any(_measure_ref(a) is not None for a in node.iter_expressions())
-        ):
-            raise ValueError("view expander does not support plain aggregates in a join yet: " + node.sql(dialect=Sql))
 
     # Resolve each AGG(m) to its relation and expression.
     calls = []
@@ -775,6 +791,7 @@ def _expand_join(
             keys.append(key)
     names: list[str] = []
     taken: set[str] = set()
+    key_names: set[str] = set()
     for i, key in enumerate(keys):
         # A subquery can refer to a grouped column by its unqualified
         # input name even when the SELECT gives it an alias.
@@ -785,8 +802,16 @@ def _expand_join(
         name = item.alias_or_name if item is not None else ""
         if not name or name.lower() in taken:
             name = find_new_name(taken, f"g{i + 1}")
+        else:
+            key_names.add(name.lower())
         names.append(name)
         taken.add(name.lower())
+
+    for node in select.find_all(exp.AggFunc):
+        if isinstance(node, exp.Agg) or node.find_ancestor(exp.Select) is not select:
+            continue
+        if not _is_measure_aggregate(node, keys, key_names):
+            raise ValueError("view expander does not support plain aggregates in a join yet: " + node.sql(dialect=Sql))
 
     # Generated CTEs are visible to scalar subqueries too. Reserve
     # unqualified physical-table references in addition to user CTE names.
