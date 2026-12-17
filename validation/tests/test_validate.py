@@ -826,6 +826,62 @@ datasets:
     ]
 
 
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_ai_context_rejects_non_finite_floats(core_schema: dict, location: str) -> None:
+    # Free-form extras pass schema with .inf / .nan; validate rejects them.
+    document = _extension_document()
+    _EXTENSION_LOCATIONS[location](document)["ai_context"] = {
+        "score": float("inf"),
+        "nested": {"ratio": float("nan"), "since": date(2024, 1, 1)},
+        "values": [1.5, float("-inf")],
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    prefix = f"[Schema] {_EXTENSION_ERROR_PREFIX[location]}ai_context"
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == [
+        f"{prefix} -> score: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> values -> 1: non-finite float is not a JSON value",
+    ]
+
+
+def test_ai_context_accepts_finite_numbers_and_yaml_dates(core_schema: dict) -> None:
+    document = _document([_ORDERS], [])
+    document["ai_context"] = {
+        "score": 1.5,
+        "count": 3,
+        "since": date(2024, 1, 1),
+        "nested": {"rate": 0.25},
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == []
+
+
+def test_yaml_non_finite_under_ai_context_fails(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context:
+  score: .inf
+  missing: .nan
+  low: -.inf
+""",
+        "model.yaml",
+    )
+
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == [
+        "[Schema] ai_context -> score: non-finite float is not a JSON value",
+        "[Schema] ai_context -> missing: non-finite float is not a JSON value",
+        "[Schema] ai_context -> low: non-finite float is not a JSON value",
+    ]
+
+
 def test_extension_data_accepts_yaml_scalars_that_retype_to_json(core_schema: dict) -> None:
     # Residual cost: these are valid JSON and are not what was written.
     # yes/NO/true/false/010 are not rejected. 1e3 stays a string under PyYAML.
