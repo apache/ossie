@@ -24,6 +24,7 @@
 # the expansion. The table that follows is the expected result. README.md
 # gives the rules for cases.
 #
+# This case follows standard SQL (see README.md, "Result semantics").
 # LAG and LEAD use the default when the offset takes them before the
 # first row or after the last row of department 30.
 # If the row exists and its commission is NULL, the result stays NULL.
