@@ -776,9 +776,9 @@ def _expand_join(
     names: list[str] = []
     taken: set[str] = set()
     for i, key in enumerate(keys):
-        # Keep bare column names visible on the spine so the database can
-        # bind unqualified references in subqueries even under a SELECT alias.
-        if isinstance(key, exp.Column) and not key.table:
+        # A subquery can refer to a grouped column by its unqualified
+        # input name even when the SELECT gives it an alias.
+        if isinstance(key, exp.Column):
             item = key
         else:
             item = next((x for x in select.expressions if x.unalias() == key), None)
