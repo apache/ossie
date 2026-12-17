@@ -116,7 +116,9 @@ query, rather than a rule of the Relational Query Interface:
 [`commission_percentiles.ost`](commission_percentiles.ost),
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
 [`decimal_division.ost`](decimal_division.ost),
+[`distinct_join.ost`](distinct_join.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
+[`lag_lead.ost`](lag_lead.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`ranking.ost`](ranking.ost), and
 [`sample_population.ost`](sample_population.ost). Their cases have no IDs.
