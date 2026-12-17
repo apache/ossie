@@ -260,9 +260,10 @@ consumers issuing the same query agree on its value (Section 10.2).
 ### 3.5 A dataset as a query
 
 A dataset has a **defining query** if it declares at least one field or dataset-scoped metric and
-each of their expressions is portable (`expression.sql`). The defining query is the unaggregated
-`SELECT` (Section 7.1) whose `FROM` clause is the dataset's `source`, with no other clause, and
-with these select items:
+all such expressions are portable (`expression.sql`).
+
+The defining query is an unaggregated `SELECT` over the dataset's `source` (Section 7.1), with the
+following select items:
 
 - For each field: `<expression> AS <name>`.
 - For each dataset-scoped metric: `METRIC(<expression>) AS <name>`.
@@ -300,11 +301,11 @@ has this defining query:
 
 ```sql
 SELECT
-    region                         AS region,
-    amount - discount              AS amount,
-    METRIC(SUM(amount - discount)) AS net_revenue,
-    METRIC(SUM(amount))            AS gross_revenue
-FROM raw_orders
+    o.region,
+    o.amount - o.discount              AS amount,
+    METRIC(SUM(o.amount - o.discount)) AS net_revenue,
+    METRIC(SUM(o.amount))              AS gross_revenue
+FROM raw_orders AS o
 ```
 
 ---
