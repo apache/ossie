@@ -1907,6 +1907,11 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     the same Struct as `STRUCT(...)`, and the grammar accepts the function-call
     forms as `name(args)`, so `::`, `[` and `{` are found in *text*'s tokens.
 
+    A quoted identifier cannot be empty (expression_language.md, ANSI SQL
+    naming). sqlglot parses ``""`` as an identifier whose name is the empty
+    string; OssieExpression.g4 QUOTED_IDENTIFIER requires at least one
+    character (or an escaped quote).
+
     Comparisons do not chain (core-spec/grammar/README.md): ``a = b = c`` needs
     parentheses. sqlglot parses that as a comparison of a comparison, and it
     inserts parentheses around ``NULL IS NULL`` in ``FALSE = NULL IS NULL``,
@@ -1942,6 +1947,15 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+        ident_tt = getattr(TokenType, "IDENTIFIER", None)
+        if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
+            return f"[SQL] {context}: quoted identifier cannot be empty"
+
+    ident_cls = getattr(exp, "Identifier", None)
+    if ident_cls is not None:
+        for ident in tree.find_all(ident_cls):
+            if ident.args.get("quoted") and ident.this == "":
+                return f"[SQL] {context}: quoted identifier cannot be empty"
 
     for name, construct in _NON_PORTABLE_NODES:
         node_cls = getattr(exp, name, None)
@@ -2272,8 +2286,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
     window function without an OVER clause, a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
-    or NOT in a value slot, and vendor syntax the grammar has no rule for are
-    errors.
+    or NOT in a value slot, an empty quoted identifier, and vendor syntax the
+    grammar has no rule for are errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
