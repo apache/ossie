@@ -120,6 +120,8 @@ query, rather than a rule of the Relational Query Interface:
 [`greatest_least_null.ost`](greatest_least_null.ost),
 [`lag_lead.ost`](lag_lead.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
+[`nvl_default.ost`](nvl_default.ost),
+[`position_one_based.ost`](position_one_based.ost),
 [`ranking.ost`](ranking.ost), and
 [`sample_population.ost`](sample_population.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
