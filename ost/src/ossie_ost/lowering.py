@@ -463,8 +463,7 @@ def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
             continue
         # A window may consume grouped results, but its FILTER still takes a row predicate.
         if any(
-            (isinstance(a, exp.Where) and isinstance(a.parent, exp.Filter))
-            or (_is_aggregate(a) and not _is_windowed(a))
+            (isinstance(a, exp.Where) and isinstance(a.parent, exp.Filter)) or (_is_aggregate(a) and not _is_windowed(a))
             for a in _ancestors(node)
         ):
             raise ValueError(f"metric {metric} has a nested aggregate: {node.sql(dialect=Sql)}")
