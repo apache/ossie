@@ -611,6 +611,18 @@ def validate_extension_data(data: object) -> list[str]:
     """
     errors: list[str] = []
     _collect_extension_data(data, "", errors, ())
+    if isinstance(data, dict):
+        mappings = data.get("ontology_mappings")
+        if isinstance(mappings, list):
+            for index, mapping in enumerate(mappings):
+                if not isinstance(mapping, dict):
+                    continue
+                _collect_extension_data(
+                    mapping.get("semantic_model"),
+                    f"ontology_mappings -> {index} -> semantic_model",
+                    errors,
+                    (),
+                )
     return errors
 
 
@@ -623,6 +635,18 @@ def validate_ai_context_data(data: object) -> list[str]:
     """
     errors: list[str] = []
     _collect_ai_context_data(data, "", errors, ())
+    if isinstance(data, dict):
+        mappings = data.get("ontology_mappings")
+        if isinstance(mappings, list):
+            for index, mapping in enumerate(mappings):
+                if not isinstance(mapping, dict):
+                    continue
+                _collect_ai_context_data(
+                    mapping.get("semantic_model"),
+                    f"ontology_mappings -> {index} -> semantic_model",
+                    errors,
+                    (),
+                )
     return errors
 
 
@@ -693,7 +717,9 @@ def _non_finite_float_errors(
     if not isinstance(value, (dict, list)):
         return []
     identity = id(value)
-    if identity in active or identity in walked:
+    if identity in active:
+        return [f"[Schema] {path}: cyclic structure is not a JSON value"]
+    if identity in walked:
         return []
     walked.add(identity)
     inner = (*active, identity)
@@ -5268,8 +5294,9 @@ def validate_file(
     for warning in warnings:
         print(f"  {warning}")
 
-    # Only validate_schema() and validate_extension_data() emit [Schema] errors,
-    # and any of them stops validate_document() before the semantic checks.
+    # Only validate_schema(), validate_extension_data(), and
+    # validate_ai_context_data() emit [Schema] errors, and any of them stops
+    # validate_document() before the semantic checks.
     schema_failed = any(error.startswith("[Schema]") for error in actual_errors)
     if actual_errors:
         print(f"\nValidation FAILED with {len(actual_errors)} error(s):\n")
