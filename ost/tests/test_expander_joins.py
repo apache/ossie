@@ -78,6 +78,8 @@ def test_join_without_measures_executes(catalog, connection):
         "SELECT e.deptno, COUNT(*) AS emp_count FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno HAVING emp_count > 3",
         "SELECT d.* FROM scott_model.emp e JOIN scott.dept d ON e.deptno = d.deptno",
+        'SELECT p.empno, p."10", d.dname FROM scott_model.emp PIVOT (SUM(sal) FOR deptno IN (10, 20)) AS p '
+        "JOIN scott_model.dept d ON d.deptno = 10",
         "SELECT DISTINCT e.deptno, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
         "WHERE EXISTS (SELECT 1 FROM scott_model.bonus b WHERE b.ename = e.ename)",
@@ -94,6 +96,31 @@ def test_field_only_joins_match_plain_sql(query, catalog, connection):
         assert actual == expected
     else:
         assert Counter(actual) == Counter(expected)
+
+
+def test_pivot_evaluates_its_measure_before_the_join(catalog, connection):
+    query = (
+        'SELECT p."10" FROM scott_model.emp e PIVOT (AGG(e.sum_sal) FOR deptno IN (10, 20)) AS p '
+        "JOIN scott.dept d ON d.deptno = 10 WHERE p.ename = 'KING'"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(5000,)]
+
+
+@pytest.mark.parametrize("aggregate", ["SUM(sal)", "AGG(sum_sal)"])
+def test_pivot_and_join_evaluate_separate_aggregates(aggregate, catalog, connection):
+    query = (
+        f'SELECT p."10", AGG(d.dept_count) FROM scott_model.emp PIVOT ({aggregate} FOR deptno IN (10, 20)) AS p '
+        "JOIN scott_model.dept d ON TRUE WHERE p.ename = 'KING' GROUP BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(5000, 4)]
+
+
+def test_join_uses_the_alias_after_unpivot(catalog, connection):
+    query = (
+        "SELECT u.kind, AGG(emp.emp_count) FROM scott_model.emp UNPIVOT (val FOR kind IN (sal, comm)) AS u "
+        "JOIN scott_model.emp ON u.empno = emp.empno GROUP BY u.kind ORDER BY u.kind"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [("comm", 4), ("sal", 14)]
 
 
 def test_measure_evaluation_in_scalar_subquery_is_independent(catalog, connection):
