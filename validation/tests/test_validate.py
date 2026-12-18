@@ -25,6 +25,7 @@ import sys
 import threading
 import urllib.request
 from datetime import UTC, date, datetime
+from decimal import InvalidOperation, localcontext
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -75,7 +76,8 @@ def test_invalid_json_reports_the_file_without_falling_back_to_yaml(tmp_path, co
 
 @pytest.mark.parametrize("number", ["1.0e+1000000000000000000", "1.0e-10000000000000000000"])
 @pytest.mark.parametrize("source", ["model.json", "model.yaml", "schema.json"])
-def test_cli_rejects_out_of_range_decimal(tmp_path, monkeypatch, capsys, number, source):
+@pytest.mark.parametrize("trap", [True, False])
+def test_cli_rejects_out_of_range_decimal(tmp_path, monkeypatch, capsys, number, source, trap):
     model = tmp_path / ("model.yaml" if source == "model.yaml" else "model.json")
     schema = tmp_path / "schema.json"
     model.write_text("0" if source == "schema.json" else number, encoding="utf-8")
@@ -83,8 +85,10 @@ def test_cli_rejects_out_of_range_decimal(tmp_path, monkeypatch, capsys, number,
     schema.write_text('{"maximum": ' + bound + '}', encoding="utf-8")
     monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), "--schema", str(schema), str(model)])
 
-    with pytest.raises(SystemExit) as caught:
-        _VALIDATE.main()
+    with localcontext() as context:
+        context.traps[InvalidOperation] = trap
+        with pytest.raises(SystemExit) as caught:
+            _VALIDATE.main()
 
     assert caught.value.code == 1
     output = capsys.readouterr().out
