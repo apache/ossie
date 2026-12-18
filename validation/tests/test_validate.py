@@ -1685,6 +1685,31 @@ def test_window_function_without_over_is_left_to_other_dialects() -> None:
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS 2 PRECEDING EXCLUDE CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP",
+        "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES",
+        "range unbounded preceding exclude no others",
+    ],
+)
+def test_window_frame_exclusion_is_not_portable(frame: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY x ROWS CURRENT ROW) + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
+    for dialect in ("POSTGRES", "DUCKDB"):
+        assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_exclude_in_an_identifier_or_comment_is_not_a_frame_exclusion() -> None:
+    expression = 'SUM(x) OVER (ORDER BY "exclude" ROWS 2 PRECEDING /* EXCLUDE GROUP */)'
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
 _METRIC_CALL_ERROR = (
     "METRIC is reserved for metric definition and cannot be called. A metrics entry already "
     "marks its expression as a measure: in a metric, remove the METRIC wrapper, as in "

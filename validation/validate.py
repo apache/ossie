@@ -2087,6 +2087,11 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if node.args.get("this") is None and not node.args.get("expressions"):
                 return f"[SQL] {context}: DISTINCT requires an argument"
 
+    # The portable frameClause ends at the last bound, even for EXCLUDE NO OTHERS.
+    for frame in tree.find_all(exp.WindowSpec):
+        if frame.args.get("exclude") is not None:
+            return f"[SQL] {context}: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
+
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
         # expression_language.md, Metric Definition: METRIC marks an aggregate
