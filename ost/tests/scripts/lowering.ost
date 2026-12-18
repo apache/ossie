@@ -68,6 +68,15 @@ datasets:
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
+      - name: approx_amount
+        expression:
+          sql: APPROX_PERCENTILE(amount, 0.5)
+      # PRODUCT is a DuckDB aggregate that the lowering does not know.
+      - name: amount_product
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: PRODUCT(amount)
   - name: returns
     source: shop.returns
     primary_key: [return_id]
@@ -140,6 +149,9 @@ metrics:
       nonportable_dialects:
         - dialect: ANSI_SQL
           expression: APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: agg_product
+    expression:
+      sql: AGG(orders.amount_product)
   - name: avg_order
     expression:
       sql: SUM(orders.amount) / NULLIF(COUNT(orders.order_id), 0)
@@ -540,6 +552,103 @@ LEFT JOIN b_returns
 | NORTH  |               |              1 |
 | WEST   |            30 |              0 |
 +--------+---------------+----------------+
+
+# APPROX_PERCENTILE, like SUM, is NULL over no rows, so NORTH, which has
+# no orders, takes NULL. DuckDB has no APPROX_PERCENTILE, so the lowering
+# is checked without executing it.
+lower("shop_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.approx_amount", "returns.return_count"]
+});
+> {_|
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    AGG(orders.approx_amount) AS approx_amount
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_returns AS (
+  SELECT
+    customers.region,
+    1 AS present,
+    AGG(returns.return_count) AS return_count
+  FROM shop_model.returns
+  LEFT JOIN shop_model.customers
+    ON returns.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_returns
+)
+SELECT
+  keys.region,
+  b_orders.approx_amount,
+  CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.return_count END AS return_count
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_returns
+  ON b_returns.region IS NOT DISTINCT FROM keys.region
+|_} : string
+
+# The lowering does not know the empty-input value of PRODUCT. Without
+# dimensions, and in a single branch, no key is missing from a branch,
+# so it needs none.
+executeLower("shop_model", {"dimensions": ["customers.region"], "metrics": ["orders.amount_product"]});
+> {_|
+SELECT
+  customers.region,
+  AGG(orders.amount_product) AS amount_product
+FROM shop_model.orders
+LEFT JOIN shop_model.customers
+  ON orders.customer_id = customers.customer_id
+GROUP BY
+  customers.region
+|_} : string
++--------+----------------+
+| region | amount_product |
++--------+----------------+
+| EAST   |         5000.0 |
+| WEST   |           30.0 |
++--------+----------------+
+executeLower("shop_model", {"metrics": ["orders.amount_product", "returns.total_returns"]});
+> {_|
+WITH b_orders AS (
+  SELECT
+    AGG(orders.amount_product) AS amount_product
+  FROM shop_model.orders
+), b_returns AS (
+  SELECT
+    AGG(returns.total_returns) AS total_returns
+  FROM shop_model.returns
+)
+SELECT
+  b_orders.amount_product,
+  b_returns.total_returns
+FROM b_orders
+CROSS JOIN b_returns
+|_} : string
++----------------+---------------+
+| amount_product | total_returns |
++----------------+---------------+
+|       150000.0 |            15 |
++----------------+---------------+
+
+# With dimensions and several branches it would need one for NORTH, which
+# has no orders (Section 5.5), directly or through AGG.
+lower("shop_model", {"dimensions": ["customers.region"], "metrics": ["orders.amount_product", "returns.total_returns"]});
+> error: lowering does not support orders.amount_product in a query with dimensions and several branches yet: it cannot tell the empty-input value of PRODUCT(amount)
+lower("shop_model", {"dimensions": ["customers.region"], "metrics": ["agg_product", "returns.total_returns"]});
+> error: lowering does not support orders.amount_product in a query with dimensions and several branches yet: it cannot tell the empty-input value of PRODUCT(amount)
 
 # Column names that differ only in case are different names, but
 # DuckDB compares names without regard to case, so the CTEs name such

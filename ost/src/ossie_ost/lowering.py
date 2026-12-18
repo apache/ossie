@@ -442,6 +442,16 @@ def _within_aggregate(node: exp.Expression) -> bool:
     return any(_is_aggregate(a) for a in _ancestors(node))
 
 
+def _reads_rows(value: exp.Expression) -> bool:
+    """Whether an empty-input value still reads rows, outside its subqueries.
+
+    ``_empty`` replaces each aggregate that it knows, so a column or star
+    left over is the argument of one that it does not know, such as a
+    function of a vendor dialect.
+    """
+    return any(isinstance(n, (exp.Column, exp.Star)) for n in value.walk(prune=lambda n: isinstance(n, exp.Query)))
+
+
 def _is_windowed(call: exp.Expression) -> bool:
     """Whether ``call`` is the function of a window.
 
@@ -855,6 +865,11 @@ class _Lowerer:
             result = exp.column(columns[id(c)].copy(), branch.copy())
             if not dimensions or c.empty is None:
                 return result
+            if _reads_rows(c.empty):
+                raise ValueError(
+                    f"lowering does not support {c.home.name}.{c.measure} in a query with dimensions and "
+                    f"several branches yet: it cannot tell the empty-input value of {c.empty.sql(dialect=Sql)}"
+                )
             missing = exp.column(present.copy(), branch.copy()).is_(exp.null())
             return exp.Case(ifs=[exp.If(this=missing, true=c.empty.copy())], default=result)
 
