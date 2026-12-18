@@ -68,6 +68,15 @@ datasets:
       - name: nested_amount
         expression:
           sql: SUM(COALESCE(MAX(amount), 0))
+      - name: window_total
+        expression:
+          sql: SUM(MAX(amount)) OVER ()
+      - name: filtered_window_total
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE TRUE) OVER ()
+      - name: nested_window_filter
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE MAX(amount) > 0) OVER ()
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
@@ -743,6 +752,22 @@ lower("shop_model", {"metrics": ["orders.nested_amount"]});
 > error: metric orders.nested_amount has a nested aggregate: MAX(amount)
 lower("shop_model", {"metrics": ["via_measure"]});
 > error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+
+# A window can sum grouped results, but its FILTER cannot contain an aggregate.
+executeLower("shop_model", {"metrics": ["orders.window_total", "orders.filtered_window_total"]});
+> {_|
+SELECT
+  AGG(orders.window_total) AS window_total,
+  AGG(orders.filtered_window_total) AS filtered_window_total
+FROM shop_model.orders
+|_} : string
++--------------+-----------------------+
+| window_total | filtered_window_total |
++--------------+-----------------------+
+|          100 |                   100 |
++--------------+-----------------------+
+lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
+> error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
 
 # A grain error in another metric still takes precedence (row 12).
 lower("shop_model", {"metrics": ["nested_argument", "row_count"]});
