@@ -797,6 +797,25 @@ datasets: &datasets
     assert _VALIDATE.validate_extension_data(document) == []
 
 
+def test_ai_context_walk_stops_at_a_recursive_yaml_alias() -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - &ds
+    name: orders
+    source: db.s.orders
+    ai_context: {note: ok}
+    relationships: [*ds]
+""",
+        "model.yaml",
+    )
+
+    assert document["datasets"][0] is document["datasets"][0]["relationships"][0]
+    assert _VALIDATE.validate_ai_context_data(document) == []
+
+
 def test_yaml_date_under_data_fails_before_it_can_be_dumped(core_schema: dict) -> None:
     # The case from the dev@ discussion: an unquoted date loads, the schema
     # object check does not see it, and json.dumps cannot write it back.
@@ -932,10 +951,7 @@ def test_embedded_model_ai_context_rejects_non_finite_floats(offline, location: 
     document = _ontology_with_embedded_model(model)
 
     assert _VALIDATE.validate_schema(document, ontology_schema) == []
-    prefix = (
-        f"[Schema] ontology_mappings -> 0 -> semantic_model -> "
-        f"{_EXTENSION_ERROR_PREFIX[location]}ai_context"
-    )
+    prefix = f"[Schema] ontology_mappings -> 0 -> semantic_model -> {_EXTENSION_ERROR_PREFIX[location]}ai_context"
     assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
         f"{prefix} -> score: non-finite float is not a JSON value",
         f"{prefix} -> nested -> ratio: non-finite float is not a JSON value",
@@ -1003,8 +1019,7 @@ ontology_mappings:
     assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
         "[Schema] ontology_mappings -> 0 -> semantic_model -> datasets -> 0 -> "
         "nonportable_extensions -> 0 -> data -> ratio: non-finite float is not a JSON value",
-        "[Schema] ontology_mappings -> 0 -> semantic_model -> ai_context -> score: "
-        "non-finite float is not a JSON value",
+        "[Schema] ontology_mappings -> 0 -> semantic_model -> ai_context -> score: non-finite float is not a JSON value",
     ]
 
 
