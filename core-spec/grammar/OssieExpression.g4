@@ -249,7 +249,8 @@ NUMBER : DIGIT+ ('.' DIGIT*)? EXPONENT?
 // 'it''s'
 STRING : '\'' ( ~'\'' | '\'\'' )* '\'' ;
 
-IDENTIFIER        : [A-Z_] [A-Z_0-9$]* ;
+// café, größe. A letter or _, then letters, combining marks, digits, _ or $.
+IDENTIFIER        : [\p{L}_] [\p{L}\p{Mn}\p{Mc}\p{Nd}_$]* ;
 QUOTED_IDENTIFIER : '"' ( ~'"' | '""' )+ '"' ;
 
 LINE_COMMENT  : '--' ~[\r\n]* -> channel(HIDDEN) ;

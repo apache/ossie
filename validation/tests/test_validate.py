@@ -797,6 +797,25 @@ datasets: &datasets
     assert _VALIDATE.validate_extension_data(document) == []
 
 
+def test_ai_context_walk_stops_at_a_recursive_yaml_alias() -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - &ds
+    name: orders
+    source: db.s.orders
+    ai_context: {note: ok}
+    relationships: [*ds]
+""",
+        "model.yaml",
+    )
+
+    assert document["datasets"][0] is document["datasets"][0]["relationships"][0]
+    assert _VALIDATE.validate_ai_context_data(document) == []
+
+
 def test_yaml_date_under_data_fails_before_it_can_be_dumped(core_schema: dict) -> None:
     # The case from the dev@ discussion: an unquoted date loads, the schema
     # object check does not see it, and json.dumps cannot write it back.
@@ -879,6 +898,128 @@ ai_context:
         "[Schema] ai_context -> score: non-finite float is not a JSON value",
         "[Schema] ai_context -> missing: non-finite float is not a JSON value",
         "[Schema] ai_context -> low: non-finite float is not a JSON value",
+    ]
+
+
+def test_ai_context_rejects_cyclic_alias(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context: &cycle
+  self: *cycle
+""",
+        "model.yaml",
+    )
+
+    assert document["ai_context"]["self"] is document["ai_context"]
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == ["[Schema] ai_context -> self: cyclic structure is not a JSON value"]
+
+
+def test_ai_context_reports_aliased_non_finite_once(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context:
+  first: &bad {score: .inf}
+  second: *bad
+""",
+        "model.yaml",
+    )
+
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == ["[Schema] ai_context -> first -> score: non-finite float is not a JSON value"]
+
+
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_embedded_model_ai_context_rejects_non_finite_floats(offline, location: str) -> None:
+    ontology_schema = json.loads(_ONTOLOGY_SCHEMA.read_text())
+    model = _extension_document()
+    _EXTENSION_LOCATIONS[location](model)["ai_context"] = {
+        "score": float("inf"),
+        "nested": {"ratio": float("nan"), "since": date(2024, 1, 1)},
+        "values": [1.5, float("-inf")],
+    }
+    document = _ontology_with_embedded_model(model)
+
+    assert _VALIDATE.validate_schema(document, ontology_schema) == []
+    prefix = f"[Schema] ontology_mappings -> 0 -> semantic_model -> {_EXTENSION_ERROR_PREFIX[location]}ai_context"
+    assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
+        f"{prefix} -> score: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> values -> 1: non-finite float is not a JSON value",
+    ]
+
+
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_embedded_model_extension_data_rejects_non_json_values(offline, location: str) -> None:
+    ontology_schema = json.loads(_ONTOLOGY_SCHEMA.read_text())
+    model = _extension_document()
+    _EXTENSION_LOCATIONS[location](model)["nonportable_extensions"] = [
+        {
+            "vendor_name": "DB_VENDOR",
+            "data": {
+                "released": date(2024, 1, 1),
+                "ratio": float("inf"),
+                "nested": {"when": datetime(2024, 1, 1, tzinfo=UTC)},
+                "missing": float("nan"),
+            },
+        }
+    ]
+    document = _ontology_with_embedded_model(model)
+
+    assert _VALIDATE.validate_schema(document, ontology_schema) == []
+    prefix = (
+        f"[Schema] ontology_mappings -> 0 -> semantic_model -> "
+        f"{_EXTENSION_ERROR_PREFIX[location]}nonportable_extensions -> 0 -> data"
+    )
+    assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
+        f"{prefix} -> released: date is not a JSON value",
+        f"{prefix} -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> when: timestamp is not a JSON value",
+        f"{prefix} -> missing: non-finite float is not a JSON value",
+    ]
+
+
+def test_yaml_embedded_model_ai_context_and_extension_data_fail(offline) -> None:
+    ontology_schema = json.loads(_ONTOLOGY_SCHEMA.read_text())
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: sales
+concepts:
+  - name: Order
+    type: EntityType
+ontology_mappings:
+  - semantic_model:
+      version: 0.3.0.dev0
+      name: Flights semantic model
+      ai_context: {score: .inf}
+      datasets:
+        - name: orders
+          source: db.s.orders
+          nonportable_extensions:
+            - vendor_name: DB_VENDOR
+              data:
+                ratio: .inf
+    concept_mappings: []
+""",
+        "ontology.yaml",
+    )
+
+    assert _VALIDATE.validate_schema(document, ontology_schema) == []
+    assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
+        "[Schema] ontology_mappings -> 0 -> semantic_model -> datasets -> 0 -> "
+        "nonportable_extensions -> 0 -> data -> ratio: non-finite float is not a JSON value",
+        "[Schema] ontology_mappings -> 0 -> semantic_model -> ai_context -> score: non-finite float is not a JSON value",
     ]
 
 
@@ -1542,6 +1683,31 @@ def test_accepts_a_portable_window_function_with_over(expression: str) -> None:
 def test_window_function_without_over_is_left_to_other_dialects() -> None:
     # The rule is the portable language's; a vendor dialect keeps its own.
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS 2 PRECEDING EXCLUDE CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP",
+        "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES",
+        "range unbounded preceding exclude no others",
+    ],
+)
+def test_window_frame_exclusion_is_not_portable(frame: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY x ROWS CURRENT ROW) + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
+    for dialect in ("POSTGRES", "DUCKDB"):
+        assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_exclude_in_an_identifier_or_comment_is_not_a_frame_exclusion() -> None:
+    expression = 'SUM(x) OVER (ORDER BY "exclude" ROWS 2 PRECEDING /* EXCLUDE GROUP */)'
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
 _METRIC_CALL_ERROR = (

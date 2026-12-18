@@ -120,7 +120,8 @@ query, rather than a rule of the Relational Query Interface:
 [`greatest_least_null.ost`](greatest_least_null.ost),
 [`lag_lead.ost`](lag_lead.ost),
 [`log_atan2_argument_order.ost`](log_atan2_argument_order.ost),
-[`numeric_semantics.ost`](numeric_semantics.ost), and
+[`numeric_semantics.ost`](numeric_semantics.ost),
+[`ranking.ost`](ranking.ost), and
 [`sample_population.ost`](sample_population.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
 section of `expression_language.md`, so the comment of a case has a title
