@@ -124,6 +124,7 @@ query, rather than a rule of the Relational Query Interface:
 [`is_distinct_from.ost`](is_distinct_from.ost),
 [`lag_lead.ost`](lag_lead.ost),
 [`min_max.ost`](min_max.ost),
+[`modulo_not_between.ost`](modulo_not_between.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`ranking.ost`](ranking.ost),
 [`trim_spaces.ost`](trim_spaces.ost),

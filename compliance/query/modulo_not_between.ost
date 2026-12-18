@@ -1,0 +1,74 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance queries: the modulo operator and NOT BETWEEN
+#
+# Spec: core-spec/expression_language.md, "Operators"
+# ============================================================================
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# Modulo returns the remainder, including zero for a multiple of the divisor.
+executeExpand(
+  SELECT deptno,
+         deptno % 30 AS remainder
+  FROM scott_model.dept
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  deptno % 30 AS remainder
+FROM scott.dept
+ORDER BY
+  deptno
+|_} : string
++--------+-----------+
+| deptno | remainder |
++--------+-----------+
+|     10 |        10 |
+|     20 |        20 |
+|     30 |         0 |
+|     40 |        10 |
++--------+-----------+
+
+# NOT BETWEEN excludes both endpoints as well as values between them.
+# In department 30, the range 1250 through 1600 excludes MARTIN, WARD,
+# TURNER and ALLEN, leaving JAMES below it and BLAKE above it.
+executeExpand(
+  SELECT ename, sal
+  FROM scott_model.emp
+  WHERE deptno = 30 AND sal NOT BETWEEN 1250 AND 1600
+  ORDER BY sal);
+> {_|
+SELECT
+  ename,
+  sal
+FROM scott.emp
+WHERE
+  deptno = 30 AND NOT sal BETWEEN 1250 AND 1600
+ORDER BY
+  sal
+|_} : string
++-------+---------+
+| ename | sal     |
++-------+---------+
+| JAMES |  950.00 |
+| BLAKE | 2850.00 |
++-------+---------+
+
+# End modulo_not_between.ost
