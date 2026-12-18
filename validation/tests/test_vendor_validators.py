@@ -320,20 +320,19 @@ def test_only_the_entries_the_schema_places_are_left_out_of_the_object(core_sche
     assert "nonportable_extensions" not in nodes[0]["datasets"][0]
 
 
-def test_an_object_that_holds_itself_through_an_alias_is_copied(core_schema: dict) -> None:
+def test_an_object_that_holds_itself_through_an_alias_is_rejected(core_schema: dict) -> None:
     model = _model()
     model["ai_context"] = {}
     model["ai_context"]["self"] = model["ai_context"]
-    nodes: list[dict] = []
+    seen: list[str] = []
 
     def check(payload: dict, site: object) -> None:
-        if site.kind == "model":
-            nodes.append(site.node)
+        seen.append(site.kind)
 
-    assert _VALIDATE.validate_document(model, core_schema, vendors={"ACME": check}) == []
-
-    assert nodes[0]["ai_context"]["self"] is nodes[0]["ai_context"]
-    assert nodes[0]["ai_context"] is not model["ai_context"]
+    assert _VALIDATE.validate_document(model, core_schema, vendors={"ACME": check}) == [
+        "[Schema] ai_context -> self: cyclic structure is not a JSON value"
+    ]
+    assert seen == []
 
 
 def test_two_sites_are_equal_whatever_their_objects_hold() -> None:
