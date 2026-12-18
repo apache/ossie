@@ -514,18 +514,28 @@ class _SchemaDecimal(Decimal):
         return str(self)
 
 
+def _parse_schema_decimal(text: str) -> _SchemaDecimal:
+    try:
+        value = _SchemaDecimal(text)
+    except InvalidOperation as exc:
+        raise ValueError("number outside the supported decimal range") from exc
+    if not value.is_finite():  # InvalidOperation may be untrapped in the caller's context.
+        raise ValueError("number outside the supported decimal range")
+    return value
+
+
 class _SchemaLoader(_ValidatingLoader):
     """Read decimal YAML float tokens without first rounding them to binary floats."""
 
     def construct_decimal(self, node):
         text = self.construct_scalar(node).replace("_", "")
-        try:
-            value = _SchemaDecimal(text)
-        except InvalidOperation:
-            # Let PyYAML handle its own syntax, such as .inf and sexagesimal values.
+        if ":" in text or text.lstrip("+-").lower() in (".inf", ".nan"):
             number = self.construct_yaml_float(node)
             return _SchemaDecimal(str(number)) if math.isfinite(number) else number
-        return value if value.is_finite() else self.construct_yaml_float(node)
+        try:
+            return _parse_schema_decimal(text)
+        except ValueError as exc:
+            raise yaml.constructor.ConstructorError(None, None, str(exc), node.start_mark) from exc
 
 
 _SchemaLoader.add_constructor("tag:yaml.org,2002:float", _SchemaLoader.construct_decimal)
@@ -566,7 +576,7 @@ def _load_document(text: str, path: Path, *, exact_numbers: bool = False):
     if path.suffix.lower() == ".json":
         options = {"object_pairs_hook": unique_json_object, "parse_constant": _reject_json_constant}
         if exact_numbers:
-            options["parse_float"] = _SchemaDecimal
+            options["parse_float"] = _parse_schema_decimal
         return json.loads(text.removeprefix("\ufeff"), **options)
     return load_yaml_named(text, str(path), exact_numbers=exact_numbers)
 
@@ -581,7 +591,7 @@ _SCHEMA_BASES = (
 )
 
 
-@to_cached_resource(loads=lambda text: json.loads(text, parse_float=_SchemaDecimal))
+@to_cached_resource(loads=lambda text: json.loads(text, parse_float=_parse_schema_decimal))
 def _retrieve_local_schema(uri: str) -> str:
     """Read a referenced Ossie schema from this checkout."""
     for base in _SCHEMA_BASES:
@@ -3890,7 +3900,7 @@ def resolve_document_reference(reference: dict, base: Path | None, label: str) -
 def _schema_at(path: Path) -> dict | None:
     """Return the schema in a file, or None where the script runs without one."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"), parse_float=_SchemaDecimal)
+        return json.loads(path.read_text(encoding="utf-8"), parse_float=_parse_schema_decimal)
     except (OSError, ValueError):
         return None
 
@@ -4673,7 +4683,7 @@ def load_schema_or_report(schema_path: Path) -> dict | None:
         return None
     try:
         schema = json.loads(
-            schema_text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant, parse_float=_SchemaDecimal
+            schema_text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant, parse_float=_parse_schema_decimal
         )
     except ValueError as e:
         print(f"Error: Invalid JSON in schema {schema_path}: {e}")

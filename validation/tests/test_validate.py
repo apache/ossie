@@ -73,6 +73,25 @@ def test_invalid_json_reports_the_file_without_falling_back_to_yaml(tmp_path, co
     assert f"Invalid JSON: {path}" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("number", ["1.0e+1000000000000000000", "1.0e-10000000000000000000"])
+@pytest.mark.parametrize("source", ["model.json", "model.yaml", "schema.json"])
+def test_cli_rejects_out_of_range_decimal(tmp_path, monkeypatch, capsys, number, source):
+    model = tmp_path / ("model.yaml" if source == "model.yaml" else "model.json")
+    schema = tmp_path / "schema.json"
+    model.write_text("0" if source == "schema.json" else number, encoding="utf-8")
+    bound = number if source == "schema.json" else "0"
+    schema.write_text('{"maximum": ' + bound + '}', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), "--schema", str(schema), str(model)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == 1
+    output = capsys.readouterr().out
+    assert source in output
+    assert "outside the supported decimal range" in output
+
+
 @pytest.mark.parametrize(
     ("value", "schema", "expected_exit"),
     [
