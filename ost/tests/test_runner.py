@@ -116,6 +116,40 @@ def test_row_count_is_not_output():
         run(text)
 
 
+@pytest.mark.parametrize(
+    ("setup", "dml", "value"),
+    [
+        ("insert into t values (1);\n", 'insert into t values (2) returning "Count";\n', 2),
+        ("insert into t values (1);\n", 'update t set "Count" = 2 returning "Count";\n', 2),
+        ("insert into t values (1);\n", 'delete from t returning "Count";\n', 1),
+        (
+            'insert into t values (1);\ncreate table s("Count" integer);\ninsert into s values (2);\n',
+            'merge into t using s on t."Count" = s."Count" when not matched then insert values (s."Count") returning "Count";\n',
+            2,
+        ),
+    ],
+    ids=("insert", "update", "delete", "merge"),
+)
+def test_dml_returning_count_column_is_output(setup, dml, value):
+    before_followup = 'create table t("Count" integer);\n' + setup + dml
+    followup = 'update t set "Count" = 99;\n'
+    expected = (
+        "\n".join(
+            [
+                before_followup.rstrip("\n"),
+                "+-------+",
+                "| Count |",
+                "+-------+",
+                f"| {value:5} |",
+                "+-------+",
+                followup.rstrip("\n"),
+            ]
+        )
+        + "\n"
+    )
+    assert run(before_followup + followup).output == expected
+
+
 def test_value_type_must_match():
     assert not run("plus(1, 2);\n> 3 : double\n").passed
 

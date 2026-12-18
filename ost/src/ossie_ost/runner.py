@@ -834,7 +834,13 @@ class Session:
         if cursor is None or cursor.description is None:
             return None
         columns = tuple(d[0] for d in cursor.description)
-        if statement.type not in ROW_STATEMENTS and not (statement.type in DML_STATEMENTS and columns != ("Count",)):
+        if statement.type in DML_STATEMENTS:
+            # DuckDB's implicit changed-row result is a one-column Count
+            # table. For statements with RETURNING, rowcount is -1, so a
+            # returned Count column can be distinguished from that result.
+            if columns == ("Count",) and con.rowcount != -1:
+                return None
+        elif statement.type not in ROW_STATEMENTS:
             return None
         type_names = [str(d[1]) for d in cursor.description]
         families = []
