@@ -341,6 +341,18 @@ def test_json_open_objects_preserve_decimal_numbers(document_type, document: str
     assert json.loads(round_tripped, parse_float=Decimal) == json.loads(document, parse_float=Decimal)
 
 
+@pytest.mark.parametrize("exponent", ["+1000000000000000000", "-10000000000000000000"])
+@pytest.mark.parametrize("loader", [OssieSemanticModel.from_ossie_json, OssieSemanticModel.from_ossie_yaml])
+def test_out_of_range_decimal_is_rejected(loader, exponent: str) -> None:
+    # The same document is valid JSON and YAML. Underflow must not silently produce zero.
+    text = (
+        '{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
+        '"ai_context":{"value":1.0e' + exponent + '}}'
+    )
+    with pytest.raises(ValueError, match="outside the supported decimal range"):
+        loader(text)
+
+
 def test_yaml_export_preserves_a_decimal_and_a_numeric_looking_string() -> None:
     document = OssieSemanticModel.from_ossie_json(
         """{"version":"0.3.0.dev0","name":"1e3","datasets":[{"name":"orders","source":"orders"}],"ai_context":{"precise":1.0000000000000001}}"""

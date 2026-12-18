@@ -102,7 +102,12 @@ def _json_ready(value: Any) -> Any:
 
 def _parse_decimal_float(value: str) -> float | Decimal:
     """Keep a float when it round-trips exactly, otherwise retain its decimal value."""
-    decimal = Decimal(value)
+    try:
+        decimal = Decimal(value)
+    except InvalidOperation as exc:
+        raise ValueError("number outside the supported decimal range") from exc
+    if not decimal.is_finite():  # InvalidOperation may be untrapped in the caller's context.
+        raise ValueError("number outside the supported decimal range")
     try:
         number = float(value)
     except (OverflowError, ValueError):
@@ -623,14 +628,11 @@ class _DocumentLoader(UniqueKeyLoader):
 
     def construct_decimal(self, node: yaml.ScalarNode) -> float | Decimal:
         text = self.construct_scalar(node).replace("_", "")
-        try:
-            number = _parse_decimal_float(text)
-        except InvalidOperation:
-            # YAML also has float spellings such as .inf and 1:30.5.
+        # Only YAML-specific spellings should use the float parser. A decimal
+        # outside the supported range could otherwise underflow to zero.
+        if ":" in text or text.lstrip("+-").lower() in (".inf", ".nan"):
             return self.construct_yaml_float(node)
-        if isinstance(number, Decimal) and not number.is_finite():
-            return self.construct_yaml_float(node)
-        return number
+        return _parse_decimal_float(text)
 
 
 _DocumentLoader.add_constructor("tag:yaml.org,2002:float", _DocumentLoader.construct_decimal)
