@@ -362,6 +362,13 @@ def test_invalid_tagged_yaml_float_reports_invalid_syntax(token: str) -> None:
         OssieSemanticModel.from_ossie_yaml(f"value: !!float '{token}'")
 
 
+@pytest.mark.parametrize("token", ["nan", "Infinity", "-inf", "+NaN", " InFiNiTy ", ".nan", "-.inf"])
+def test_tagged_yaml_non_finite_float_reports_the_property(token: str) -> None:
+    with pytest.raises(ValueError) as error:
+        OssieSemanticModel.from_ossie_yaml(_YAML_MODEL + f"description: !!float '{token}'\n")
+    assert str(error.value) == "property holds a number JSON cannot represent, so it cannot round-trip: description"
+
+
 def test_tagged_yaml_float_with_whitespace_does_not_underflow_to_zero() -> None:
     with pytest.raises(ValueError, match="outside the supported decimal range"):
         OssieSemanticModel.from_ossie_yaml("value: !!float ' 1.0e-10000000000000000000 '")

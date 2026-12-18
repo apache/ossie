@@ -630,6 +630,10 @@ class _DocumentLoader(UniqueKeyLoader):
         text = self.construct_scalar(node).replace("_", "")
         if ":" in text or text.lstrip("+-").lower() in (".inf", ".nan"):
             return self.construct_yaml_float(node)
+        # An explicit !!float can also use Python's non-finite spellings.
+        # Let the document check report their path just as it does for .inf and .nan.
+        if text.strip().lstrip("+-").lower() in ("inf", "infinity", "nan"):
+            return float(text)
         try:
             return _parse_decimal_float(text)
         except ValueError:
