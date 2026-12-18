@@ -65,6 +65,18 @@ datasets:
       - name: discrete_median
         expression:
           sql: PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY amount)
+      - name: nested_amount
+        expression:
+          sql: SUM(COALESCE(MAX(amount), 0))
+      - name: window_total
+        expression:
+          sql: SUM(MAX(amount)) OVER ()
+      - name: filtered_window_total
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE TRUE) OVER ()
+      - name: nested_window_filter
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE MAX(amount) > 0) OVER ()
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
@@ -149,6 +161,24 @@ metrics:
   - name: large_median
     expression:
       sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 50)
+  - name: nested_order
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY SUM(orders.amount))
+  - name: nested_argument
+    expression:
+      sql: SUM(SUM(orders.amount))
+  - name: nested_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE MAX(orders.amount) > 10)
+  - name: nested_filtered_median
+    expression:
+      sql: MAX(PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 0))
+  - name: nested_agg
+    expression:
+      sql: AGG(SUM(orders.amount))
+  - name: via_measure
+    expression:
+      sql: AGG(orders.nested_amount)
   - name: net_revenue
     expression:
       sql: AGG(orders.total_revenue) - COALESCE(AGG(returns.total_returns), 0)
@@ -704,6 +734,45 @@ lower("shop_model", {
 });
 > error: E_PARTIAL_DIMENSION_REACHABILITY: metric tickets.ticket_count does not reach customers, the dataset of dimension customers.region
 
+# An aggregate cannot take another aggregate at the same query level.
+# Reject the model expression during lowering, before database binding.
+lower("shop_model", {"metrics": ["nested_order"]});
+> error: metric nested_order has a nested aggregate: SUM(orders.amount)
+executeLower("shop_model", {"metrics": ["nested_argument"]});
+> error: metric nested_argument has a nested aggregate: SUM(orders.amount)
+executeJson("shop_model", {"metrics": ["nested_filter"]});
+> error: metric nested_filter has a nested aggregate: MAX(orders.amount)
+lower("shop_model", {"metrics": ["nested_filtered_median"]});
+> error: metric nested_filtered_median has a nested aggregate: QUANTILE_DISC(orders.amount, 0.5 ORDER BY orders.amount) FILTER(WHERE orders.amount > 0)
+lower("shop_model", {"metrics": ["nested_agg"]});
+> error: metric nested_agg has a nested aggregate: SUM(orders.amount)
+
+# A measure has the same check when named directly or through AGG.
+lower("shop_model", {"metrics": ["orders.nested_amount"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+lower("shop_model", {"metrics": ["via_measure"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+
+# A window can sum grouped results, but its FILTER cannot contain an aggregate.
+executeLower("shop_model", {"metrics": ["orders.window_total", "orders.filtered_window_total"]});
+> {_|
+SELECT
+  AGG(orders.window_total) AS window_total,
+  AGG(orders.filtered_window_total) AS filtered_window_total
+FROM shop_model.orders
+|_} : string
++--------------+-----------------------+
+| window_total | filtered_window_total |
++--------------+-----------------------+
+|          100 |                   100 |
++--------------+-----------------------+
+lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
+> error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
+
+# A grain error in another metric still takes precedence (row 12).
+lower("shop_model", {"metrics": ["nested_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
+
 # A model-scoped metric without an aggregate has no component.
 lower("shop_model", {"metrics": ["one"]});
 > error: lowering does not support metric one, which has no aggregate
@@ -934,6 +1003,11 @@ metrics:
   - name: portable
     expression:
       sql: METRIC(SUM(orders.amount))
+  - name: separate_levels
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount + (SELECT MAX(1)))
   - name: through_view
     expression:
       nonportable_dialects:
@@ -964,6 +1038,19 @@ FROM vendor_model.orders
 +---------+
 |     360 |
 +---------+
+
+# A scalar subquery has its own query level. Add one to each of three orders.
+executeJson("vendor_model", {"metrics": ["separate_levels"]});
+> {_|
+{
+  "columns": [
+    {"name": "separate_levels", "expression": "separate_levels", "sql_name": "separate_levels"}
+  ],
+  "rows": [
+    {"separate_levels": 183}
+  ]
+}
+|_} : string
 
 # The JSON result binding goes through the same lowering and expansion.
 executeJson("vendor_model", {"metrics": ["outside"]});
