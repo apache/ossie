@@ -67,10 +67,6 @@ the `history` data and test data that violates the declared cardinality
 found no match, or a NULL value (Section 3.4): a comparison removes the row,
 and `IS DISTINCT FROM` keeps it.
 
-`a34` and `e33` use the same two bounds on order amount (Section 3.4).
-A single filter with both bounds joined by `AND` is valid. Two entries
-raise `E_DEFERRED_MULTIPLE_FILTERS` even when both read only `orders`.
-
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
 (see "Comparing results") or raises the error with the expected code.
@@ -90,10 +86,15 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `a34`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31`, `e33` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a34`, `e33` |
+
+`a34` and `e33` use the same two bounds on order amount (Section 3.4).
+A single filter with both bounds joined by `AND` is valid. Two entries
+raise `E_DEFERRED_MULTIPLE_FILTERS` even when both read only `orders`.
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
 and visit matches a customer, so no NULL groups arise from unmatched home rows.
