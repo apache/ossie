@@ -932,6 +932,20 @@ def test_metric_in_a_dataset_source_passes_through(sql, expected, staff_connecti
     assert sorted(staff_connection.execute(expanded).fetchall()) == expected
 
 
+@pytest.mark.parametrize("source", ["scott.emp", "SELECT deptno, sal FROM scott.emp"])
+def test_tablesample_on_dataset(source, staff_connection):
+    sql = "SELECT COUNT(*) FROM m.staff TABLESAMPLE RESERVOIR (2 ROWS)"
+    assert staff_connection.execute(expand(sql, source_catalog(source))).fetchall() == [(2,)]
+
+
+def test_tablesample_on_view_before_join(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT sal FROM m.staff")
+    # Each of the three employees joins to the two sampled rows of v.
+    sql = "SELECT COUNT(s.sal) FROM scott.emp CROSS JOIN v AS s TABLESAMPLE RESERVOIR (2 ROWS)"
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(6,)]
+
+
 @pytest.mark.parametrize(
     "source",
     [
