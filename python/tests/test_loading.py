@@ -17,7 +17,7 @@
 
 import json
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 import pytest
@@ -343,14 +343,28 @@ def test_json_open_objects_preserve_decimal_numbers(document_type, document: str
 
 @pytest.mark.parametrize("exponent", ["+1000000000000000000", "-10000000000000000000"])
 @pytest.mark.parametrize("loader", [OssieSemanticModel.from_ossie_json, OssieSemanticModel.from_ossie_yaml])
-def test_out_of_range_decimal_is_rejected(loader, exponent: str) -> None:
+@pytest.mark.parametrize("trap", [True, False])
+def test_out_of_range_decimal_is_rejected(loader, exponent: str, trap: bool) -> None:
     # The same document is valid JSON and YAML. Underflow must not silently produce zero.
     text = (
         '{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
         '"ai_context":{"value":1.0e' + exponent + '}}'
     )
+    with localcontext() as context:
+        context.traps[InvalidOperation] = trap
+        with pytest.raises(ValueError, match="outside the supported decimal range"):
+            loader(text)
+
+
+@pytest.mark.parametrize("token", ["abc", "", "_"])
+def test_invalid_tagged_yaml_float_reports_invalid_syntax(token: str) -> None:
+    with pytest.raises(ValueError, match="could not convert string to float"):
+        OssieSemanticModel.from_ossie_yaml(f"value: !!float '{token}'")
+
+
+def test_tagged_yaml_float_with_whitespace_does_not_underflow_to_zero() -> None:
     with pytest.raises(ValueError, match="outside the supported decimal range"):
-        loader(text)
+        OssieSemanticModel.from_ossie_yaml("value: !!float ' 1.0e-10000000000000000000 '")
 
 
 def test_yaml_export_preserves_a_decimal_and_a_numeric_looking_string() -> None:

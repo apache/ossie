@@ -628,11 +628,15 @@ class _DocumentLoader(UniqueKeyLoader):
 
     def construct_decimal(self, node: yaml.ScalarNode) -> float | Decimal:
         text = self.construct_scalar(node).replace("_", "")
-        # Only YAML-specific spellings should use the float parser. A decimal
-        # outside the supported range could otherwise underflow to zero.
         if ":" in text or text.lstrip("+-").lower() in (".inf", ".nan"):
             return self.construct_yaml_float(node)
-        return _parse_decimal_float(text)
+        try:
+            return _parse_decimal_float(text)
+        except ValueError:
+            # An explicit !!float tag can contain invalid syntax. Let float
+            # diagnose it, but never use its rounded result for a range error.
+            float(text)
+            raise
 
 
 _DocumentLoader.add_constructor("tag:yaml.org,2002:float", _DocumentLoader.construct_decimal)
