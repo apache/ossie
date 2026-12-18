@@ -358,6 +358,13 @@ def _selects_inner_first(node: exp.Expression) -> list[exp.Select]:
     return out
 
 
+def _replace_table(table: exp.Table, replacement: exp.Expression) -> exp.Expression:
+    """Keep clauses that apply to both a dataset source and an inlined view."""
+    for key in ("pivots", "sample"):
+        replacement.set(key, table.args.get(key))
+    return table.replace(replacement)
+
+
 def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> None:
     """Replace each view that ``tree`` reads with its query, recursively.
 
@@ -379,7 +386,7 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
                 raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
         _replace_views(query, catalog, path + [name])
         alias = table.args.get("alias") or exp.TableAlias(this=table.this.copy())
-        table.replace(exp.Subquery(this=query, alias=alias, pivots=table.args.get("pivots")))
+        _replace_table(table, exp.Subquery(this=query, alias=alias))
 
 
 def _ctes_in_scope(node: exp.Expression) -> dict[str, exp.Expression]:
@@ -1051,8 +1058,7 @@ def _measures(
 def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expression:
     """If ``relation`` is a relation of a model, replaces it with the dataset's source.
 
-    Keeps the alias and any PIVOT or UNPIVOT clauses. A source that is a
-    query becomes a derived table, as the Dataset schema allows (core-spec/spec.md).
+    A query source becomes a derived table, as the Dataset schema allows (core-spec/spec.md).
     """
     if not isinstance(relation, exp.Table):
         return relation
@@ -1060,8 +1066,7 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
     if dataset is None:
         return relation
     replacement = _dataset_source(dataset, relation.args.get("alias"))
-    replacement.set("pivots", relation.args.get("pivots"))
-    return relation.replace(replacement)
+    return _replace_table(relation, replacement)
 
 
 def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.Expression:
