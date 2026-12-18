@@ -90,9 +90,10 @@ A case loads its data with `connect` and its model with `modelFile`:
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a34`, `e33` |
 
-`a34` and `e33` use the same two bounds on order amount (Section 3.4).
+Cases [`a34`](a34_compound_filter.ost) and [`e33`](e33_two_filters_one_dataset.ost)
+use `retail.sql` and `retail_model.ossie.yaml` with the same two bounds on
+order amount (Section 3.4).
 A single filter with both bounds joined by `AND` is valid. Two entries
 raise `E_DEFERRED_MULTIPLE_FILTERS` even when both read only `orders`.
 
