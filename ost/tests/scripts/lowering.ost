@@ -123,6 +123,23 @@ relationships:
     from_columns: [referrer_id]
     to_columns: [customer_id]
 metrics:
+  - name: approx_median
+    expression:
+      sql: APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: approx_large
+    expression:
+      sql: approx_percentile(orders.amount, 0.9) FILTER (WHERE orders.amount > 50)
+  - name: quoted_percentile
+    expression:
+      sql: '"approx_percentile"(orders.amount, 0.5)'
+  - name: qualified_percentile
+    expression:
+      sql: vendor.APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: vendor_percentile
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: APPROX_PERCENTILE(orders.amount, 0.5)
   - name: avg_order
     expression:
       sql: SUM(orders.amount) / NULLIF(COUNT(orders.order_id), 0)
@@ -443,6 +460,34 @@ lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": [1]});
 > error: E_INVALID_QUERY: a filter must be a string: 1
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount > 1"});
 > error: E_INVALID_QUERY: unsupported key "filter"
+
+# APPROX_PERCENTILE is a portable aggregate even though DuckDB has no
+# function of that name. Check the components without executing them.
+lower("shop_model", {"metrics": ["approx_median", "approx_large"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is APPROX_PERCENTILE(amount, 0.5)
+-- orders.c2 is APPROX_PERCENTILE(amount, 0.9) FILTER(WHERE amount > 50)
+SELECT
+  AGG(orders.c1) AS approx_median,
+  AGG(orders.c2) AS approx_large
+FROM shop_model.orders
+|} : string
+
+# The same name can denote a scalar function in a quoted or qualified call or a vendor expression.
+lower("shop_model", {"metrics": ["quoted_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric quoted_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["qualified_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric qualified_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["vendor_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric vendor_percentile has orders.amount outside every aggregate
+
+# An unwindowed aggregate in a filter takes precedence over a window.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["APPROX_PERCENTILE(orders.amount, 0.5) > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: APPROX_PERCENTILE(orders.amount, 0.5) > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["approx_percentile(orders.amount, 0.5) OVER () > 0"]});
+> error: E_WINDOW_IN_WHERE: filter has a window function: approx_percentile(orders.amount, 0.5) OVER () > 0
 
 # APPROX_COUNT_DISTINCT, like COUNT, is 0 over no rows.
 executeLower("shop_model", {
