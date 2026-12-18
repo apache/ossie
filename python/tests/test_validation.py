@@ -195,6 +195,19 @@ def test_expression_empty_sql_is_rejected() -> None:
         OssieExpression(sql="")
 
 
+@pytest.mark.parametrize("blank", ["   ", "\n"])
+def test_expression_whitespace_sql_is_rejected(blank: str) -> None:
+    with pytest.raises(ValidationError, match="expression is empty"):
+        OssieExpression(sql=blank)
+
+
+@pytest.mark.parametrize("blank", [";", ";;", "-- comment only", "/* comment only */"])
+def test_expression_comment_or_semicolon_sql_is_rejected(blank: str) -> None:
+    pytest.importorskip("sqlglot")
+    with pytest.raises(ValidationError, match="expression is empty"):
+        OssieExpression(sql=blank)
+
+
 def test_dialect_expression_empty_dialect_is_rejected() -> None:
     # `dialect` has min_length 1, matching the schema, so an empty dialect is rejected.
     with pytest.raises(ValidationError):
@@ -205,6 +218,19 @@ def test_dialect_expression_empty_expression_is_rejected() -> None:
     # The per-dialect `expression` has min_length 1, matching the schema.
     with pytest.raises(ValidationError):
         OssieDialectExpression(dialect="ANSI_SQL", expression="")
+
+
+@pytest.mark.parametrize("blank", ["   ", "\n"])
+def test_dialect_expression_whitespace_is_rejected(blank: str) -> None:
+    with pytest.raises(ValidationError, match="expression is empty"):
+        OssieDialectExpression(dialect="ANSI_SQL", expression=blank)
+
+
+@pytest.mark.parametrize("blank", [";", "-- c", "/* c */"])
+def test_dialect_expression_comment_or_semicolon_is_rejected(blank: str) -> None:
+    pytest.importorskip("sqlglot")
+    with pytest.raises(ValidationError, match="expression is empty"):
+        OssieDialectExpression(dialect="ANSI_SQL", expression=blank)
 
 
 def test_nonportable_extension_empty_vendor_name_is_rejected() -> None:
