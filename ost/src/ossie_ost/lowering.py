@@ -194,7 +194,7 @@ def _filter(text) -> exp.Expression:
     for node in statements[0].walk():
         if is_metric_call(node):
             raise _invalid(f"filter calls METRIC: {text}")
-    return statements[0]
+    return _portable_aggregates(statements[0])
 
 
 def _is_condition(node: exp.Expression) -> bool:
@@ -398,6 +398,21 @@ class Metric:
         return list(homes.values())
 
 
+def _portable_aggregates(tree: exp.Expression) -> exp.Expression:
+    """Recognize the Layer 1 aggregate that the DuckDB reader leaves anonymous."""
+    for call in tree.find_all(exp.Anonymous):
+        # A qualified or quoted name can refer to a database function.
+        if isinstance(call.parent, exp.Dot) or not isinstance(call.this, str):
+            continue
+        if call.name.upper() == "APPROX_PERCENTILE":
+            aggregate = exp.AnonymousAggFunc(**call.args)
+            if call is tree:
+                tree = aggregate
+            else:
+                call.replace(aggregate)
+    return tree
+
+
 def _is_aggregate(node: exp.Expression) -> bool:
     """Whether a node is a complete aggregate, including WITHIN GROUP and FILTER."""
     if isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
@@ -441,11 +456,12 @@ def _is_windowed(call: exp.Expression) -> bool:
     return isinstance(node.parent, exp.Window) and node.arg_key == "this"
 
 
-def _parse_expression(text: str) -> exp.Expression:
+def _parse_expression(expression: OssieExpression) -> exp.Expression:
     try:
-        return sqlglot.parse_one(text, read=Sql)
+        tree = sqlglot.parse_one(expression_text(expression), read=Sql)
     except sqlglot.errors.SqlglotError as e:
         raise ValueError(str(e).splitlines()[0]) from None
+    return _portable_aggregates(tree) if expression_dialect(expression) is None else tree
 
 
 # Lowering.
@@ -469,7 +485,7 @@ class _Lowerer:
         dimensions, metrics, columns = self._resolve()
         filter_dataset = self._check_filter(columns)
         model_metrics = [(e, r) for e, r in metrics if r.kind == "model_metric"]
-        trees = {id(e): _parse_expression(expression_text(r.metric.expression)) for e, r in model_metrics}
+        trees = {id(e): _parse_expression(r.metric.expression) for e, r in model_metrics}
         self._check_model_metrics(model_metrics, trees)
         taken = {e.key.upper() for e in (*q.dimensions, *q.metrics)}
         query_metrics = [self._metric(e, r, trees.get(id(e)), taken) for e, r in metrics]
@@ -644,7 +660,7 @@ class _Lowerer:
                 return name
 
     def _empty_of_metric(self, dataset: OssieDataset, metric: OssieMetric) -> exp.Expression | None:
-        return self._empty(_parse_expression(expression_text(metric.expression)), dataset)
+        return self._empty(_parse_expression(metric.expression), dataset)
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:
         """Return the empty-input value of an aggregate expression, or None if it is NULL.
