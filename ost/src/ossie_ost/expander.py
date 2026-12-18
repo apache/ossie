@@ -1129,7 +1129,12 @@ def _expand_shadowed_star(
     Also expands each plain star into explicit columns if a SELECT alias
     would shadow a hidden measure input.
     """
-    if "*" in source.columns or not any(item.is_star for item in select.expressions):
+    if not any(item.is_star for item in select.expressions):
+        return
+    # The star forwards the hidden measure inputs even if the logical
+    # names are unknown, so a PIVOT over this SELECT can still exclude them.
+    result.hidden = source.hidden
+    if "*" in source.columns:
         return
     names = [name for name in source.columns if name is not None]
     visible = {name.lower() for name in names}
@@ -1146,7 +1151,6 @@ def _expand_shadowed_star(
     # In SELECT 0 AS sal, t.*, only sum_sal belongs to the logical star.
     aliases = {item.alias.lower() for item in select.expressions if item.alias}
     if not (aliases - visible) & source.hidden:
-        result.hidden = source.hidden
         return
 
     # Let _project_measures allocate aliases as it would for an explicit list.
