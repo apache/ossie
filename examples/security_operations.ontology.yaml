@@ -18,12 +18,14 @@
 #
 # Security-operations ontology, first cut: detection findings and the MITRE
 # ATT&CK techniques they are attributed to. Mapped onto the semantic model by
-# security_operations.mapping.yaml.
+# security_operations.mapping.yaml. Technique is a supertype with no
+# identify_by; each catalog's subtype supplies its own identifier.
 
 version: "0.3.0.dev0"
 name: security_operations_ontology
 description: >
-  Detection findings and the ATT&CK offense techniques they indicate.
+  Detection findings and the adversary techniques they indicate, with MITRE
+  ATT&CK as the first technique catalog.
 ai_context:
   instructions: >
     "Indicates" records the technique a detection attributed to a finding. It
@@ -40,8 +42,18 @@ concepts:
     extends: [String]
     description: OCSF Detection Finding identifier (finding_info.uid)
 
+  - name: Technique
+    type: EntityType
+    description: >
+      An adversary technique from any catalog. Technique declares no
+      identify_by: each subtype supplies its own identifier, so a role played
+      by Technique (such as DetectionFinding.indicates) is referenced through
+      the subtype's identifier. Later catalogs, such as MITRE ATLAS, can be
+      added as siblings of OffensiveTechnique without needing ATT&CK ids.
+
   - name: OffensiveTechnique
     type: EntityType
+    extends: [Technique]
     description: A MITRE ATT&CK offense technique or sub-technique
     identify_by: [id]
     relationships:
@@ -63,6 +75,6 @@ concepts:
         verbalizes: ["{DetectionFinding} is identified by {FindingId}"]
       - name: indicates
         roles:
-          - concept: OffensiveTechnique
+          - concept: Technique
         multiplicity: ManyToOne
-        verbalizes: ["{DetectionFinding} indicates {OffensiveTechnique}"]
+        verbalizes: ["{DetectionFinding} indicates {Technique}"]
