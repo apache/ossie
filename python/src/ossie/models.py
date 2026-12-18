@@ -87,6 +87,8 @@ def _json_ready(value: Any) -> Any:
     """Convert free-form values for ``simplejson`` while retaining ``Decimal``."""
     if isinstance(value, Decimal):
         return value if value.is_finite() else None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, dict):
         return {(key if isinstance(key, str) else _json_key(key)): _json_ready(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):

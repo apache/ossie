@@ -1,0 +1,75 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Wide table compliance case a31
+#
+# A test case for core-spec/wide_table_semantics.md, the Wide Table Query
+# Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
+# executeLower is the query under test, in the JSON query representation of
+# Section 3.7.
+# executeLower lowers it to a Layer 2 query (Section 5), expands that query
+# with the view expander (apache/ossie#502), and executes the expansion. The
+# table that follows is the expected result. README.md gives the rules for
+# cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a31_cardinality_violated_by_group_and_filter.ost
+# ============================================================================
+
+# The "history" fixture has the tables and values of history/history.sql.
+connect("history");
+set("doubleDigits", 2);
+
+# The model is history/history_model.ossie.yaml.
+modelFile("history_model", "history/history_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# a31. Data that violates the declared cardinality, with a dimension and a
+#      filter on the same dataset.
+# Question: What is the order amount of SMB customers by customer region?
+# The filter applies to each row of the join, not to the customer. The row of
+# C2 in WEST is not SMB, so O3 counts in EAST only, and WEST has no group. EAST
+# is 100 + 100 + 50. An engine that keeps the orders with any SMB row and then
+# joins customers again for the groups also returns WEST 50. A join without
+# de-duplication gives EAST 450. Section 6, S2.
+# Spec: 3.4, 4, 5.4, 6
+# ----------------------------------------------------------------------------
+executeLower("history_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_revenue"],
+  "filters": ["customers.segment = 'SMB'"]
+});
+> {_|
+SELECT
+  customers.region,
+  AGG(orders.total_revenue) AS total_revenue
+FROM history_model.orders
+LEFT JOIN history_model.customers
+  ON orders.customer_id = customers.customer_id
+WHERE
+  customers.segment = 'SMB'
+GROUP BY
+  customers.region
+|_} : string
++--------+---------------+
+| region | total_revenue |
++--------+---------------+
+| EAST   |           250 |
++--------+---------------+
+
+# End a31_cardinality_violated_by_group_and_filter.ost

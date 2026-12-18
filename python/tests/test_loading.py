@@ -394,9 +394,16 @@ def test_yaml_decimal_values_survive_export_and_reload() -> None:
 def test_nonfinite_float_writes_null_with_or_without_a_decimal(number: float) -> None:
     for extras in ({}, {"precise": Decimal("1.0000000000000001")}):
         document = OssieSemanticModel(
-            name="sales", datasets=[{"name": "orders", "source": "orders"}], ai_context={"number": number, **extras}
+            name="sales",
+            datasets=[{"name": "orders", "source": "orders"}],
+            ai_context={"nested": [number, 1.25], **extras},
         )
-        assert json.loads(document.to_ossie_json(), parse_float=Decimal)["ai_context"] == {"number": None, **extras}
+        expected = {"nested": [None, 1.25], **extras}
+        for reloaded in (
+            OssieSemanticModel.from_ossie_json(document.to_ossie_json()),
+            OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml()),
+        ):
+            assert reloaded.ai_context.model_dump(exclude_none=True) == expected
 
 
 def test_nonfinite_python_decimal_writes_valid_json() -> None:
