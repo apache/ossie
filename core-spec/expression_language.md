@@ -262,7 +262,7 @@ In this version, `AGG` takes no `FILTER` clause (see [Measure Evaluation: `AGG`]
 
 The clause has the semantics of the SQL:2003 `<filter clause>` (optional feature T612): the aggregate considers only the rows for which `<predicate>` succeeds. `FILTER` is applied to the aggregate's input, not as a query `WHERE`, so it never removes output groups. A converter or engine MUST NOT rewrite an intrinsic `FILTER` predicate into a query-level `WHERE` clause when doing so would change group membership.
 
-`FILTER (WHERE ...)` is a modifier on an aggregate expression. It is not the standalone `WHERE` clause listed under [Not Supported in Expressions](#not-supported-in-expressions). The `<predicate>` must reference only fields of the same dataset as the aggregate's arguments.
+`FILTER (WHERE ...)` is a modifier on an aggregate expression. It is not the standalone `WHERE` clause listed under [Not Supported in Expressions](#not-supported-in-expressions). In a dataset-scoped metric, the `<predicate>` must reference only fields of the same dataset as the aggregate's arguments. In a model-scoped metric, it may also reference fields of a dataset that the arguments' dataset reaches by a path ([Wide Table Query Interface, Section 4](wide_table_semantics.md#4-paths)), that is, through `ManyToOne` and `OneToOne` relationships only, so that each row of the arguments' dataset has at most one row of that dataset. Layer 1 does not define how such a predicate is evaluated across datasets; the Wide Table Query Interface does ([Section 5.4](wide_table_semantics.md#54-branches)).
 
 An engine MAY evaluate `FILTER (WHERE ...)` by rewriting it to an equivalent expression, but the result MUST be identical to the result that the `<filter clause>` semantics define.
 

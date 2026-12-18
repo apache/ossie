@@ -201,3 +201,23 @@ metrics:
     datatype: Integer
     expression:
       sql: COUNT(*)
+  - name: west_revenue
+    description: Order amount of customers in the WEST region, a FILTER that reads customers
+    datatype: Integer
+    expression:
+      sql: "SUM(orders.amount) FILTER (WHERE customers.region = 'WEST')"
+  - name: small_or_west_revenue
+    description: Order amount of orders under 150 or of WEST customers, a FILTER that reads orders and customers
+    datatype: Integer
+    expression:
+      sql: "SUM(orders.amount) FILTER (WHERE orders.amount < 150 OR customers.region = 'WEST')"
+  - name: revenue_of_returners
+    description: Rejected, a FILTER that reads returns, which orders does not reach
+    datatype: Integer
+    expression:
+      sql: "SUM(orders.amount) FILTER (WHERE returns.amount > 0)"
+  - name: visited_customer_count
+    description: Rejected, a FILTER that reads visits, on the many side of customers_to_visits
+    datatype: Integer
+    expression:
+      sql: "COUNT(customers.customer_id) FILTER (WHERE visits.visit_id IS NOT NULL)"
