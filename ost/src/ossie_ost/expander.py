@@ -45,7 +45,7 @@ from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
-from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
+from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel, OssieTableSource
 
 # The dialects of nonportable_dialects entries the expander can read when an
 # expression has no sql, in order of preference.
@@ -1078,7 +1078,19 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     Parentheses with nothing after them are dropped first; any other
     query, such as ``(...) LIMIT 3``, is wrapped whole, so its LIMIT
     and ORDER BY stay inside the derived table.
+
+    A table source (``kind: table``) names the table by its parts, each
+    one name as stored, so each part is quoted. DuckDB names a table by
+    at most a database, a schema and a table.
     """
+    if isinstance(dataset.source, OssieTableSource):
+        parts = dataset.source.identifier
+        if len(parts) > 3:
+            raise ValueError(
+                f"dataset {dataset.name}: a table source in ost has at most 3 parts (database, schema, table), not {len(parts)}"
+            )
+        database, schema, name = [None] * (3 - len(parts)) + list(parts)
+        return _aliased(exp.table_(name, db=schema, catalog=database, quoted=True), dataset, alias)
     tree = parse_error = None
     try:
         tree = sqlglot.parse_one(dataset.source, read=Sql)
@@ -1097,6 +1109,11 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     except (ValueError, sqlglot.errors.ParseError) as e:
         message = str(parse_error or e).splitlines()[0]
         raise ValueError(f"dataset {dataset.name}: {message}") from None
+    return _aliased(source, dataset, alias)
+
+
+def _aliased(source: exp.Table, dataset: OssieDataset, alias: exp.Expression | None) -> exp.Table:
+    """Give ``source`` the table alias, or else the dataset's name if the table's name differs."""
     if alias is None and source.name.lower() != dataset.name.lower():
         alias = exp.TableAlias(this=exp.to_identifier(dataset.name))
     if alias is not None:

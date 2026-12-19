@@ -5588,6 +5588,16 @@ def test_schema_rejects_unknown_kinds_by_name(core_schema: dict, kind: str) -> N
     assert any("source -> kind" in e and repr(kind) in e and "'table'" in e for e in errors)
 
 
+@pytest.mark.parametrize("source", [{}, {"identifier": ["db", "t"]}])
+def test_schema_reports_a_missing_kind_once(core_schema: dict, source: dict) -> None:
+    dataset = {**_ORDERS, "source": source}
+
+    errors = _VALIDATE.validate_schema(_document([dataset], []), core_schema)
+
+    assert len(errors) == 1
+    assert "'kind' is a required property" in errors[0]
+
+
 @pytest.mark.parametrize("source", ["SELECT * FROM db.s.orders", '"my.table"', "db..t"])
 def test_string_sources_keep_their_meaning_without_diagnostics(core_schema: dict, source: str) -> None:
     dataset = {**_ORDERS, "source": source}

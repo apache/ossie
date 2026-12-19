@@ -465,6 +465,42 @@ def test_parenthesized_query_source_has_one_pair_of_parentheses(source):
     assert 'FROM "(' not in result
 
 
+@pytest.mark.parametrize(
+    "identifier, expected",
+    [
+        ("[clerks]", 'FROM "clerks"'),
+        ("[scott, emp]", 'FROM "scott"."emp" AS clerks'),
+        ("[memory, scott, emp]", 'FROM "memory"."scott"."emp" AS clerks'),
+        # Each part is one name as stored: a dot or a quote is part of the name.
+        ("[scott, eu.emp]", 'FROM "scott"."eu.emp" AS clerks'),
+        ("[scott, 'say \"hi\"']", 'FROM "scott"."say ""hi""" AS clerks'),
+    ],
+)
+def test_table_source_quotes_each_part(identifier, expected):
+    result = expand(
+        "SELECT AGG(sum_sal) AS sum_sal FROM q.clerks",
+        _query_source_catalog(f"{{kind: table, identifier: {identifier}}}"),
+    )
+    assert expected in result
+    assert "FROM (" not in result
+
+
+def test_table_source_keeps_a_table_alias():
+    result = expand(
+        "SELECT AGG(sum_sal) AS sum_sal FROM q.clerks AS c",
+        _query_source_catalog("{kind: table, identifier: [scott, emp]}"),
+    )
+    assert 'FROM "scott"."emp" AS c' in result
+
+
+def test_table_source_of_more_than_three_parts_names_the_dataset():
+    with pytest.raises(ValueError, match=r"^dataset clerks: a table source in ost has at most 3 parts .*, not 4$"):
+        expand(
+            "SELECT AGG(sum_sal) AS sum_sal FROM q.clerks",
+            _query_source_catalog("{kind: table, identifier: [a, b, c, d]}"),
+        )
+
+
 def test_unparseable_table_name_is_still_a_table():
     # scott.select does not parse as SQL (select is a keyword), but it
     # is a table name, scott."select", so it must expand as a table
