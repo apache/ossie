@@ -2390,10 +2390,10 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     dialects are opaque to the specification, where only a query written
     without its SELECT is reported, as a statement. OSSIE_SQL_2026 is also
     checked against the portable language (see `_portable_sql_construct_error`):
-    INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
-    CURRENT ROW with one, an empty IN list, a nested alias, DISTINCT with no
-    argument, a window function without an OVER clause, a call to the reserved
-    METRIC function, an unparenthesised chained comparison, comparison in an IN list
+    INTERVAL, a frame outside ROWS or RANGE, a missing or extra bound direction,
+    an empty IN list, a nested alias, DISTINCT with no argument, a window
+    function without an OVER clause, a call to the reserved METRIC
+    function, an unparenthesised chained comparison, comparison in an IN list
     or NOT in a value slot, an empty quoted identifier, and vendor syntax the
     grammar has no rule for are errors.
     """
