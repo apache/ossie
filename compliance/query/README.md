@@ -118,6 +118,7 @@ query, rather than a rule of the Relational Query Interface:
 [`decimal_division.ost`](decimal_division.ost),
 [`distinct_join.ost`](distinct_join.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
+[`is_distinct_from.ost`](is_distinct_from.ost),
 [`lag_lead.ost`](lag_lead.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`ranking.ost`](ranking.ost),
