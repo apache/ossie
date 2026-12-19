@@ -946,6 +946,33 @@ def test_tablesample_on_view_before_join(staff_connection):
     assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(6,)]
 
 
+@pytest.mark.parametrize("clause", ["AT (VERSION => 2)", "AT (TIMESTAMP => '2026-01-01 00:00:00')"])
+def test_time_travel_on_table_source(clause):
+    result = expand(f"SELECT AGG(s.sum_sal) FROM m.staff AS s {clause}", staff_catalog())
+    assert f"FROM scott.emp AS s {clause}" in result
+
+
+def test_time_travel_in_source_is_not_overridden():
+    catalog = source_catalog("scott.emp AT (VERSION => 2)")
+    assert "FROM scott.emp AS staff AT (VERSION => 2)" in expand("SELECT COUNT(*) FROM m.staff", catalog)
+    with pytest.raises(ValueError, match="already specifies a time travel clause"):
+        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 3)", catalog)
+
+
+@pytest.mark.parametrize("relation", ["m.staff", "v"])
+def test_time_travel_on_derived_table_is_rejected(relation):
+    catalog = source_catalog("SELECT deptno, sal FROM scott.emp")
+    catalog.add_view("v", "SELECT sal FROM m.staff")
+    with pytest.raises(ValueError, match="time travel on a derived table"):
+        expand(f"SELECT COUNT(*) FROM {relation} AT (VERSION => 2)", catalog)
+
+
+@pytest.mark.parametrize("source", ["range(10)", "read_parquet('staff.parquet')"])
+def test_time_travel_on_table_function_is_rejected(source):
+    with pytest.raises(ValueError, match="time travel on a table function"):
+        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 2)", source_catalog(source))
+
+
 @pytest.mark.parametrize(
     "source",
     [
