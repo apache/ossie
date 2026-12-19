@@ -87,6 +87,15 @@ SUM(x) OVER (ORDER BY x ROWS 1)
 # ANSI quoted identifiers are non-empty (expression_language.md)
 ""
 
+# NUMBER is digits, optional fraction, optional exponent with digits (OssieExpression.g4)
+1e
+1..2
+1.2.3
+.5.
+.5.5
+1.5.e3
+x.5
+
 # Constructs the grammar has no token or rule for
 x::int
 ?

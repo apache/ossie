@@ -1758,6 +1758,8 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         return None, None
 
     sqlglot_dialect = SQLGLOT_DIALECTS[dialect]
+    if dialect == PORTABLE_DIALECT:
+        expr = _split_glued_exponent_operators(expr)
 
     def statement_count_error(sql: str) -> str | None:
         """Reject a parseable string that holds more than one statement.
@@ -1966,6 +1968,84 @@ _NON_PORTABLE_NODES = (
     ("Escape", "LIKE ... ESCAPE"),
 )
 
+# OssieExpression.g4 NUMBER: digits, optional fraction, optional exponent with digits.
+_OSSIE_NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?)")
+_NAME_TOKEN = re.compile(r"[A-Za-z_][A-Za-z_0-9$]*")
+
+
+def _split_glued_exponent_operators(text: str) -> str:
+    """Insert a space when sqlglot glued ``+``/``-`` onto an unsigned exponent.
+
+    ``1e10+1`` tokenizes as one NUMBER and parses as a literal; the grammar
+    reads NUMBER then plus. ``1e+10+1`` already splits at the second sign.
+    A later glued sign (``1e10+1e10-1``) only shows up after the first split,
+    so the rewrite repeats until the text stops changing.
+    """
+    number_tt = getattr(TokenType, "NUMBER", None)
+    if number_tt is None:
+        return text
+    out = text
+    while True:
+        try:
+            tokens = sqlglot.tokenize(out)
+        except (TokenError, RecursionError):
+            return out
+        inserts: list[int] = []
+        for token in tokens:
+            if token.token_type != number_tt:
+                continue
+            matched = _OSSIE_NUMBER.match(token.text)
+            if matched is None or matched.end() == len(token.text):
+                continue
+            if token.text[matched.end() : matched.end() + 1] not in "+-":
+                continue
+            start = getattr(token, "start", None)
+            if not isinstance(start, int):
+                continue
+            inserts.append(start + matched.end())
+        if not inserts:
+            return out
+        for pos in reversed(inserts):
+            out = out[:pos] + " " + out[pos:]
+
+
+def _is_name_token(token: object | None) -> bool:
+    if token is None:
+        return False
+    if token.token_type in {getattr(TokenType, "NUMBER", None), getattr(TokenType, "DOT", None)}:
+        return False
+    return bool(_NAME_TOKEN.fullmatch(getattr(token, "text", "") or ""))
+
+
+def _malformed_numeric_literal_error(tokens: list, context: str) -> str | None:
+    """Reject a NUMBER the grammar would not, NUMBER '.' NUMBER, or a DOT mixing a number and a name."""
+    number_tt = getattr(TokenType, "NUMBER", None)
+    dot_tt = getattr(TokenType, "DOT", None)
+    if number_tt is None:
+        return None
+    error = f"[SQL] {context}: malformed numeric literal"
+    for index, token in enumerate(tokens):
+        if token.token_type != number_tt:
+            continue
+        spelling = token.text
+        if index >= 1 and dot_tt is not None and tokens[index - 1].token_type == dot_tt:
+            prev = tokens[index - 2] if index >= 2 else None
+            if prev is not None and prev.token_type == number_tt:
+                return error
+            if _is_name_token(prev):
+                return error
+            spelling = "." + token.text
+        if not _OSSIE_NUMBER.fullmatch(spelling):
+            return error
+        if (
+            dot_tt is not None
+            and index + 2 < len(tokens)
+            and tokens[index + 1].token_type == dot_tt
+            and (tokens[index + 2].token_type == number_tt or _is_name_token(tokens[index + 2]))
+        ):
+            return error
+    return None
+
 
 def _portable_sql_construct_error(tree: object, context: str, text: str | None = None) -> str | None:
     """Reject OSSIE_SQL_2026 constructs sqlglot parses that the language does not.
@@ -1998,6 +2078,14 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     naming). sqlglot parses ``""`` as an identifier whose name is the empty
     string; OssieExpression.g4 QUOTED_IDENTIFIER requires at least one
     character (or an escaped quote).
+
+    sqlglot's NUMBER token is wider than OssieExpression.g4 NUMBER: ``1e`` has
+    no digits after the exponent, and ``1..2`` / ``1.2.3`` are a number, a
+    dot, and a number. sqlglot also glues ``1e10+1`` into one NUMBER, so the
+    unsigned-exponent sign is split before parse. A leading ``.`` is part of
+    the fraction (``.5.`` / ``.5.5``), and a DOT may not mix a number with a
+    name (``1.5.e3``, ``x.5``). ``1.``, ``.5``, ``1e10`` and ``1e10+1`` stay
+    valid.
 
     Comparisons do not chain (core-spec/grammar/README.md): ``a = b = c`` needs
     parentheses. sqlglot parses that as a comparison of a comparison, and it
@@ -2037,6 +2125,9 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
+        number_error = _malformed_numeric_literal_error(tokens, context)
+        if number_error:
+            return number_error
 
     ident_cls = getattr(exp, "Identifier", None)
     if ident_cls is not None:
@@ -2389,8 +2480,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     an empty IN list, a nested alias, DISTINCT with no argument, a window
     function without an OVER clause, a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
-    or NOT in a value slot, an empty quoted identifier, and vendor syntax the
-    grammar has no rule for are errors.
+    or NOT in a value slot, an empty quoted identifier, a malformed numeric
+    literal, and vendor syntax the grammar has no rule for are errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
