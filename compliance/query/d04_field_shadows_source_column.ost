@@ -99,8 +99,8 @@ createView("staff_query",
 # Spec: 3.5, 7.3
 # ----------------------------------------------------------------------------
 # The view expander cannot read a dataset that has a field whose expression
-# is not its name, yet. The expansion below is written by hand, and the
-# expected result is the result of executing it.
+# is not its name, yet. The command is skipped and has no expected output:
+# until the fix of the issue removes the skip, this case checks only the view.
 skip("https://github.com/apache/ossie/issues/814");
 executeExpand(
   SELECT deptno,
@@ -110,26 +110,6 @@ executeExpand(
   WHERE comm = 0
   GROUP BY deptno
   ORDER BY deptno);
-> {_|
-SELECT
-  deptno,
-  COUNT(COALESCE(comm, 0)) AS comm_count,
-  COUNT(comm) AS source_comm_count
-FROM scott.emp AS staff
-WHERE
-  COALESCE(comm, 0) = 0
-GROUP BY
-  deptno
-ORDER BY
-  deptno
-|_} : string
-+--------+------------+-------------------+
-| deptno | comm_count | source_comm_count |
-+--------+------------+-------------------+
-|     10 |          3 |                 0 |
-|     20 |          5 |                 0 |
-|     30 |          3 |                 1 |
-+--------+------------+-------------------+
 
 executeExpand(
   SELECT deptno,

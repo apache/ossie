@@ -131,10 +131,10 @@ implementation cannot pass because its two results agree with each other.
 | D7 | A metric composes a measure of the source with `AGG(source.measure)` |
 | D8 | A query that is invalid over the dataset is invalid over the defining query |
 
-In D2 and D4, the command that reads the dataset is skipped until the view
-expander can read a field whose expression is not its name
-([#814](https://github.com/apache/ossie/issues/814)), and its expansion is
-written by hand.
+In D2 and D4, the command that reads the dataset is skipped, with no expected
+output, until the view expander can read a field whose expression is not its
+name ([#814](https://github.com/apache/ossie/issues/814)). Until then, those
+two cases check only the view.
 
 Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
