@@ -246,6 +246,11 @@ or `>`, and the lines of any raw string they contain. It is one of:
 * A value, if a function returns a value.
 * An error, if the command fails.
 
+An `INSERT`, `UPDATE`, `DELETE` or `MERGE` without `RETURNING` produces
+no output. With `RETURNING`, the returned rows are a table, even when
+the column is named `Count`; the implicit affected-row count is not a
+table.
+
 Expected output that contains more than one table, value or error
 does not match. An output line that does not follow a command or
 another output line makes the script malformed.
@@ -720,7 +725,10 @@ that are deterministic:
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
   as `scott_model.emp`. A query may also qualify the model schema with
-  the current DuckDB catalog, such as `memory.scott_model.emp`.
+  the current DuckDB catalog, such as `memory.scott_model.emp`. This
+  qualification applies to the table reference only. Column references
+  qualified by their schema and table, such as `scott_model.emp.empno`
+  or `memory.scott_model.emp.empno`, are not supported.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered
