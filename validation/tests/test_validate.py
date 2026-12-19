@@ -1418,6 +1418,14 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
         (
+            "SUM(x) OVER (ORDER BY a = rows BETWEEN t.preceding AND t.following)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            'SUM(x) OVER (PARTITION BY a = range BETWEEN t."preceding" AND t."following")',
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
             "SUM(x) OVER (ORDER BY a = t.range BETWEEN 1 AND 2 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
@@ -1520,6 +1528,8 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "chained-comparison-before-frame",
         "rows-operand-in-order-by",
         "range-operand-in-partition-by",
+        "qualified-frame-keywords-in-order-by",
+        "quoted-frame-keywords-in-partition-by",
         "range-operand-before-frame",
         "rows-as-identifier-in-chain",
         "chained-eq-in-argument",
