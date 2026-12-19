@@ -315,8 +315,12 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     # Keep the logical names separate from backing columns that measure
     # projection may introduce while expanding child queries.
     outputs = {id(query): _QueryOutput(_output_names(query)) for query in tree.find_all(exp.Query)}
-    for select in _selects_inner_first(tree):
-        outputs[id(select)].measures = _expand_select(select, catalog, _ctes_in_scope(select), outputs)
+    for query in _queries_inner_first(tree):
+        ctes = _ctes_in_scope(query)
+        if isinstance(query, exp.Pivot):
+            _expand_pivot(query.this, query, catalog, ctes, outputs)
+        else:
+            outputs[id(query)].measures = _expand_select(query, catalog, ctes, outputs)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
@@ -339,21 +343,21 @@ def _output_name(item: exp.Expression) -> str | None:
     return item.output_name if isinstance(item, (exp.Alias, exp.Column, exp.Star)) else None
 
 
-def _selects_inner_first(node: exp.Expression) -> list[exp.Select]:
-    """Return the SELECTs in ``node``, each after the SELECTs it reads.
+def _queries_inner_first(node: exp.Expression) -> list[exp.Select | exp.Pivot]:
+    """Visit each SELECT or standalone PIVOT/UNPIVOT after the queries it reads.
 
-    A SELECT comes after the SELECTs nested in it, and a CTE after the CTEs
-    defined before it in the same WITH, which it can read.
+    Visit CTEs first, in definition order. A pivot attached to a table
+    has no input of its own and is handled by the enclosing SELECT.
     """
-    out: list[exp.Select] = []
-    with_ = node.args.get("with_") if isinstance(node, exp.Query) else None
-    if with_ is not None:
+    out: list[exp.Select | exp.Pivot] = []
+    with_ = node.args.get("with_")
+    if isinstance(with_, exp.With):
         for cte in with_.expressions:
-            out += _selects_inner_first(cte)
+            out += _queries_inner_first(cte)
     for child in node.iter_expressions():
         if child is not with_:
-            out += _selects_inner_first(child)
-    if isinstance(node, exp.Select):
+            out += _queries_inner_first(child)
+    if isinstance(node, exp.Select) or (isinstance(node, exp.Pivot) and node.this is not None):
         out.append(node)
     return out
 
@@ -456,7 +460,7 @@ def _expand_select(
     for i, relation in enumerate(relations):
         if not (pivots := relation.args.get("pivots")):
             continue
-        relation = _expand_pivot(relation, catalog, ctes, outputs)
+        relation = _expand_pivot(relation, pivots[0], catalog, ctes, outputs)
         if not joins:
             return {}
         # Only the pivot's result and alias are visible to the join.
@@ -720,8 +724,16 @@ def _evaluate_measure(node: exp.Expression, ref: exp.Expression, alias: str, mea
     return node.replace(_substitute(node, expression))
 
 
+def _pivot_columns(pivot: exp.Pivot) -> Iterator[exp.Column]:
+    """Yield input column references, excluding the source query and INTO output names."""
+    for part in pivot.iter_expressions():
+        if part.arg_key not in ("this", "with_", "into"):
+            yield from part.find_all(exp.Column)
+
+
 def _expand_pivot(
     relation: exp.Expression,
+    first: exp.Pivot,
     catalog: Catalog,
     ctes: dict[str, exp.Expression],
     outputs: dict[int, _QueryOutput],
@@ -731,8 +743,6 @@ def _expand_pivot(
     if not measures:
         return _replace_dataset(relation, catalog)
 
-    pivots = relation.args["pivots"]
-    first = pivots[0]
     output, aliases = _query_output(relation, ctes, outputs)
     if aliases or (output and output.renamed_by_position):
         # A column list can rename a measure's inputs or a query's hidden columns.
@@ -744,7 +754,7 @@ def _expand_pivot(
     # Check before substitution so AGG(sum_sal) can use sal while AVG(sal) cannot.
     if hidden or unpivot:
         field_aliases = {name.lower() for name in aliases}
-        for column in first.find_all(exp.Column):
+        for column in _pivot_columns(first):
             name = column.name.lower()
             if unpivot and name in measures and name not in field_aliases:
                 raise ValueError(f"UNPIVOT over unevaluated measure {column.sql(dialect=Sql)}")
@@ -753,7 +763,11 @@ def _expand_pivot(
 
     unused = hidden.copy()
     alias = relation.alias_or_name.lower()
-    aggregates = [] if unpivot else first.expressions
+    # In the standalone form, expressions holds the ON keys, not the aggregates.
+    if first.this is not None:
+        aggregates = first.args.get("using") or []
+    else:
+        aggregates = [] if unpivot else first.expressions
     for aggregate in aggregates:
         for node in walk_in_scope(aggregate):
             if (ref := _measure_ref(node)) is not None:
@@ -767,6 +781,7 @@ def _expand_pivot(
 
     excluded = [exp.column(name, quoted=True) for name in sorted(unused)]
     query = exp.select(exp.Star(except_=excluded))
+    pivots = relation.args.get("pivots")
     relation.set("pivots", None)
     result = relation.replace(exp.Subquery(this=query, pivots=pivots))
     query.set("from_", exp.From(this=relation))
