@@ -2113,6 +2113,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
 
+    # sqlglot can parse an offset without its direction. In frameBound
+    # (OssieExpression.g4), only CURRENT ROW stands on its own.
+    for frame in tree.find_all(exp.WindowSpec):
+        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
+            return f"[SQL] {context}: a window frame must use ROWS or RANGE"
+        for key in ("start", "end"):
+            bound = frame.args.get(key)
+            if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
+                return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
+
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
     if _comparison_in_in_list(tree):
@@ -2375,8 +2385,9 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     dialects are opaque to the specification, where only a query written
     without its SELECT is reported, as a statement. OSSIE_SQL_2026 is also
     checked against the portable language (see `_portable_sql_construct_error`):
-    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
-    window function without an OVER clause, a call to the reserved METRIC
+    INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
+    an empty IN list, a nested alias, DISTINCT with no argument, a window
+    function without an OVER clause, a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
     or NOT in a value slot, an empty quoted identifier, and vendor syntax the
     grammar has no rule for are errors.

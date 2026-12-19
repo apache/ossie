@@ -71,6 +71,19 @@ x IS NOT DISTINCT FROM NOT a
 - NOT a
 + NOT a
 
+# Only ROWS and RANGE introduce portable window frames
+SUM(x) OVER (ORDER BY x GROUPS 2)
+SUM(x) OVER (ORDER BY x GROUPS BETWEEN 1 AND 2)
+SUM(x) OVER (ORDER BY x GROUPS 2 PRECEDING)
+
+# A window frame offset needs PRECEDING or FOLLOWING
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND t.following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN t.preceding AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 2)
+SUM(x) OVER (ORDER BY x ROWS UNBOUNDED)
+SUM(x) OVER (ORDER BY x ROWS 1)
+
 # ANSI quoted identifiers are non-empty (expression_language.md)
 ""
 

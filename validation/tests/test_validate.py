@@ -1680,6 +1680,47 @@ def test_accepts_a_portable_window_function_with_over(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS BETWEEN 1 PRECEDING AND t.following",
+        "RANGE BETWEEN t.preceding AND CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND following",
+        "ROWS BETWEEN UNBOUNDED AND CURRENT ROW",
+        'rows between 1 preceding and "following"',
+        "ROWS 2",
+    ],
+)
+def test_portable_window_frame_bound_needs_a_direction(frame: str) -> None:
+    expression = f"1 + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_frame_bound_check_is_portable_only() -> None:
+    expression = "SUM(x) OVER (ORDER BY x ROWS 2)"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("bounds", ["2", "BETWEEN 1 AND 2", "2 PRECEDING", "BETWEEN 1 PRECEDING AND CURRENT ROW"])
+def test_groups_is_not_a_portable_frame_unit(bounds: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY x GROUPS {bounds})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: a window frame must use ROWS or RANGE"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_groups_as_an_ordering_column_is_not_a_frame_unit() -> None:
+    expression = "SUM(x) OVER (ORDER BY groups ROWS 2 PRECEDING)"
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_window_function_without_over_is_left_to_other_dialects() -> None:
     # The rule is the portable language's; a vendor dialect keeps its own.
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
