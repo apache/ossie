@@ -987,6 +987,33 @@ def test_pivot_does_not_group_by_an_unused_measure_input(measure, staff_connecti
     assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(2, 1)]
 
 
+@pytest.mark.parametrize("star", ["SELECT * FROM v", "SELECT w.* FROM v AS w"])
+@pytest.mark.parametrize(
+    "view, columns, rows",
+    [
+        # A column without a known name.
+        ("SELECT deptno, deptno * 2, sum_sal FROM m.staff", ["(deptno * 2)"], [(20, 2, 0), (40, 0, 1)]),
+        # Two columns with the same name.
+        ("SELECT deptno, 1 AS k, 2 AS k, sum_sal FROM m.staff", ["k", "k_1"], [(1, 2, 2, 1)]),
+        # A star with REPLACE, whose names are not known either.
+        ("SELECT * REPLACE (deptno + 0 AS deptno) FROM (SELECT deptno, sum_sal FROM m.staff)", [], [(2, 1)]),
+    ],
+)
+def test_star_forwards_hidden_measure_inputs_it_cannot_name(star, view, columns, rows, staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", view)
+    # The star cannot list the columns of v, but it still forwards sal, which backs sum_sal.
+    cursor = staff_connection.execute(expand(f"SELECT * FROM ({star}) PIVOT (COUNT(*) FOR deptno IN (10, 20))", catalog))
+    assert [column[0] for column in cursor.description] == columns + ["10", "20"]
+    assert sorted(cursor.fetchall()) == rows
+
+    cursor = staff_connection.execute(expand(f"SELECT * FROM ({star}) UNPIVOT (val FOR kind IN (deptno))", catalog))
+    assert [column[0] for column in cursor.description] == columns + ["kind", "val"]
+
+    with pytest.raises(ValueError, match="unknown column sal"):
+        expand(f"SELECT * FROM ({star}) PIVOT (AVG(sal) FOR deptno IN (10, 20))", catalog)
+
+
 @pytest.mark.parametrize(
     "sql, error",
     [
