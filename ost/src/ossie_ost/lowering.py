@@ -618,6 +618,13 @@ class _Lowerer:
             _check_aggregate_nesting(trees[id(e)], str(r))
             if next(_aggregates(trees[id(e)]), None) is None:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
+            # Check after grain errors (row 12). Subqueries have their own scope.
+            for column in trees[id(e)].walk(prune=lambda n: isinstance(n, exp.Query)):
+                if not isinstance(column, exp.Column) or isinstance(column.parent, exp.Agg):
+                    continue
+                ref = self.model.resolve_column(column)
+                if ref is not None and ref.kind == "dataset_metric":
+                    raise ValueError(f"metric {r}: {ref} must be referenced through AGG")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
         """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
