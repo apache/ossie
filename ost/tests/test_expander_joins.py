@@ -22,6 +22,7 @@ import duckdb
 import pytest
 
 from ossie_ost.expander import Catalog, expand
+from ossie_ost.runner import Session
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -289,6 +290,87 @@ def test_measure_join_keeps_distinct_grouping_keys(alias, having, expected, cata
     )
 
     assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize(
+    ("projection", "key", "suffix"),
+    [
+        ("'all' AS job", "job", "ORDER BY total"),
+        ("'all' AS job", "(job, e.deptno)", "ORDER BY total"),
+        ("'all' AS job", "job", "HAVING AGG(e.sum_sal) > 10000"),
+        ("'all' AS label", "label", "ORDER BY total"),
+        ("e.job AS job", "job", "ORDER BY job"),
+        ("e.job AS sum_sal", "sum_sal", "ORDER BY total"),
+        ("e.job AS SUM_SAL", "sum_sal", "ORDER BY total"),
+        ("e.job AS emp_count", "emp_count", "ORDER BY total"),
+        ("-e.empno AS empno", "empno", "ORDER BY empno"),
+        ("-empno AS empno", "empno", "ORDER BY empno"),
+        ("(SELECT e.empno) AS empno", "empno", "ORDER BY empno"),
+        ("(SELECT MAX(e.empno) FROM scott.emp e) AS empno", "empno", "ORDER BY empno, total"),
+    ],
+)
+def test_measure_join_resolves_group_by_input_before_select_alias(projection, key, suffix, catalog, connection):
+    query = (
+        f"SELECT {projection}, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {key} {suffix}"
+    )
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.sum_sal)", "SUM(e.sal)")
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+@pytest.mark.parametrize("key", ["1", "'all'"])
+def test_measure_join_groups_by_position_or_expression_with_unknown_input(key, catalog, connection):
+    query = (
+        "SELECT 'all' AS label, AGG(e.sum_sal) FROM scott_model.emp e "
+        "JOIN (SELECT * FROM scott.dept) d ON e.deptno = d.deptno "
+        f"GROUP BY {key}"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [("all", 29025)]
+
+
+def test_measure_join_rejects_ambiguous_group_by_input_despite_select_alias(catalog, connection):
+    query = (
+        "SELECT 'all' AS deptno, AGG(e.sum_sal) FROM scott_model.emp e "
+        "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY deptno"
+    )
+    with pytest.raises(duckdb.BinderException, match="Ambiguous"):
+        connection.execute(expand(query, catalog))
+
+
+@pytest.mark.parametrize(
+    ("join", "projection"),
+    [
+        ("JOIN", "e.deptno"),
+        ("LEFT JOIN", "e.deptno"),
+        ("RIGHT JOIN", "d.deptno"),
+        ("FULL JOIN", "deptno"),
+    ],
+)
+def test_measure_join_group_by_using_column(join, projection, catalog, connection):
+    query = (
+        f"SELECT {projection} AS deptno, AGG(e.sum_sal) AS total FROM scott_model.emp e "
+        f"{join} scott_model.dept d USING (deptno) GROUP BY deptno ORDER BY 1"
+    )
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.sum_sal)", "SUM(e.sal)")
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+@pytest.mark.parametrize("alias", ["loc", "label"])
+@pytest.mark.parametrize("prefix", ["", "memory."])
+def test_session_binds_group_by_name_with_physical_join_input(alias, prefix):
+    session = Session(timeout=10, extra=None)
+    try:
+        session.connect("scott")
+        session.catalog.add_model("scott_model", (ROOT / "compliance/query/scott/scott_model.ossie.yaml").read_text())
+        query = (
+            f"SELECT 'all' AS {alias}, AGG(e.sum_sal) AS total FROM {prefix}scott_model.emp e "
+            f"JOIN scott.dept d ON e.deptno = d.deptno GROUP BY {alias} ORDER BY total"
+        )
+        reference = query.replace("scott_model.emp", "scott.emp").replace("AGG(e.sum_sal)", "SUM(e.sal)")
+        assert session.query(query) == session.query(reference)
+    finally:
+        session.close()
 
 
 def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
