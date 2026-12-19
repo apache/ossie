@@ -15,50 +15,73 @@
 # specific language governing permissions and limitations
 # under the License.
 
+# Labels pull requests by the files they change, using actions/labeler and
+# .github/labeler.yml.
+# Runs after PR Signal completes. workflow_run always runs from the default
+# branch. It checks out the default branch only, for .github/labeler.yml, and
+# never checks out or runs pull request code; it reads the pull request
+# number from the API. See
+# https://infra.apache.org/github-actions-workflow-run.html
 name: Auto Label PRs
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["PR Signal"]
+    types: [completed]
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+permissions: {}
+
+concurrency:
+  group: auto-label-prs-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
 
 jobs:
   label-by-files:
-    if: github.repository_owner == 'apache'
+    if: >-
+      github.repository_owner == 'apache' &&
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     steps:
+      # The default branch, never the pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          persist-credentials: false
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad head sha"; exit 1; }
+          PR=$(gh pr list -R "$REPO" --state open --search "$HEAD_SHA" \
+                 --json number,headRefOid \
+                 --jq ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number" | head -n1)
+          echo "number=$PR" >> "$GITHUB_OUTPUT"
+      - if: steps.pr.outputs.number != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
+            // Create missing labels up front so they get the project colour.
             const fs = require('fs');
-            const content = fs.readFileSync('.github/labeler.yml', 'utf8');
-            const labels = content.split('\n')
+            const { owner, repo } = context.repo;
+            const labels = fs.readFileSync('.github/labeler.yml', 'utf8').split('\n')
               .filter(line => /^\S.*:/.test(line) && !line.startsWith('#'))
               .map(line => line.split(':')[0].trim());
             for (const name of labels) {
               try {
-                await github.rest.issues.getLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name
-                });
+                await github.rest.issues.getLabel({ owner, repo, name });
               } catch (e) {
-                if (e.status === 404) {
-                  await github.rest.issues.createLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    name,
-                    color: '0e8a16'
-                  });
-                }
+                if (e.status !== 404) throw e;
+                await github.rest.issues.createLabel({ owner, repo, name, color: '0e8a16' });
               }
             }
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+      - if: steps.pr.outputs.number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ steps.pr.outputs.number }}
           sync-labels: true
