@@ -119,6 +119,7 @@ query, rather than a rule of the Relational Query Interface:
 [`distinct_join.ost`](distinct_join.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
 [`lag_lead.ost`](lag_lead.ost),
+[`log_atan2_argument_order.ost`](log_atan2_argument_order.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`ranking.ost`](ranking.ost), and
 [`sample_population.ost`](sample_population.ost). Their cases have no IDs.
