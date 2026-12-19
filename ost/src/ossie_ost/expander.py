@@ -1184,8 +1184,6 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures, result
     """
     output: Measures = {}
     items: list[exp.Expression] = []
-    # The SELECT list as the query wrote it, with None for each measure.
-    written: list[exp.Expression | None] = []
     star = False
     for item in select.expressions:
         inner = item.unalias()
@@ -1195,10 +1193,9 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures, result
             items.append(item)
         elif isinstance(inner, exp.Column) and inner.table.lower() in ("", alias) and inner.name.lower() in measures:
             output[item.alias_or_name.lower()] = measures[inner.name.lower()]
-            written.append(None)
         else:
             items.append(item)
-            written.append(item)
+    _renumber_order_positions(select, items, star)
     if star:
         select.set("expressions", items)
         return output
@@ -1237,32 +1234,44 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures, result
         output[name] = expression
     result.hidden = {item.alias_or_name.lower() for item in items[field_count:]}
     select.set("expressions", items or [exp.Star()])
-    _renumber_order_positions(select, written, items)
     return output
 
 
-def _renumber_order_positions(
-    select: exp.Select,
-    written: list[exp.Expression | None],
-    items: list[exp.Expression],
-) -> None:
+def _renumber_order_positions(select: exp.Select, items: list[exp.Expression], has_star: bool) -> None:
     """Point each ORDER BY position at the item it named in the SELECT list as written.
 
-    Projecting measures removes each measure from the SELECT list and
-    appends the columns that it needs, so the items after a measure move.
-    ``written`` is the list as the query wrote it, with None for each
-    measure, and ``items`` the list after projection. A position past the
-    list as written is an error: after projection it could name a
-    measure's input column. A position that names a measure is left as
-    it is.
+    ``items`` is the SELECT list with the measures removed, before their
+    input columns are appended. A position past the list as written
+    could otherwise name a measure's input column. A position that
+    names a measure is left as it is.
 
     DuckDB reads an integer as a position, even if it is negated or in
     parentheses, but not ``+2``, which the parser keeps as a unary plus.
     """
     order = select.args.get("order")
-    if order is None or all(item is not None for item in written):
+    written = select.expressions
+    if order is None or len(written) == len(items):
         return
-    positions = {id(item): i for i, item in enumerate(items, 1)}
+    positions = {}
+    for i, item in enumerate(items, 1):
+        # Stop at the first item that can expand to several columns.
+        if has_star:
+            value = item.unalias().unnest()
+            if isinstance(value, (exp.Star, exp.Column)) and value.is_star:
+                break
+            if any(isinstance(node, exp.Columns) for node in walk_in_scope(item)):
+                break
+            # UNNEST can expand a struct. A plain list literal yields one column.
+            func = value.expression if isinstance(value, exp.Dot) else value
+            if isinstance(func, exp.Explode):
+                args = [func.this, *func.expressions]
+            elif isinstance(func, exp.Anonymous) and func.name.lower() in ("unnest", "unlist"):
+                args = func.expressions
+            else:
+                args = None
+            if args is not None and (len(args) != 1 or not isinstance(args[0].unnest(), exp.Array)):
+                break
+        positions[id(item)] = i
     for ordered in order.expressions:
         key = ordered.this.unnest()
         sign = 1
@@ -1272,10 +1281,12 @@ def _renumber_order_positions(
             continue
         position = sign * int(key.name)
         if not 1 <= position <= len(written):
+            if has_star:
+                continue
             raise ValueError(f"ORDER BY position {position} is outside the SELECT list")
-        item = written[position - 1]
-        if item is not None and positions[id(item)] != position:
-            ordered.set("this", exp.Literal.number(positions[id(item)]))
+        new_position = positions.get(id(written[position - 1]))
+        if new_position is not None and new_position != position:
+            ordered.set("this", exp.Literal.number(new_position))
 
 
 def _substitute(node: exp.Expression, expression: exp.Expression) -> exp.Expression:
