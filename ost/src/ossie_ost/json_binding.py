@@ -23,19 +23,25 @@ import json
 import re
 from collections.abc import Sequence
 
-from sqlglot.dialects.duckdb import DuckDB
-
 from ossie_ost.lowering import Entry, LoweringError, Model, Query, normalize, normalize_name
 
 NUMERIC_FAMILIES = {"integer", "decimal", "real", "double"}
 JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 REGULAR = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
-RESERVED = DuckDB.generator_class.RESERVED_KEYWORDS
+# The keywords of Layer 1 (core-spec/grammar/OssieExpression.g4) that are not
+# a nonReservedWord, so that no identifier is spelled like them unquoted.
+RESERVED = frozenset(
+    {
+        "AND", "AS", "BETWEEN", "BY", "CASE", "CAST", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP",
+        "DISTINCT", "ELSE", "END", "EXTRACT", "FALSE", "FROM", "ILIKE", "IN", "IS", "LIKE", "NOT", "NULL",
+        "OR", "ORDER", "THEN", "TRUE", "TRY_CAST", "WHEN", "WHERE",
+    }
+)  # fmt: skip
 
 
 def _identifier(name: str) -> str:
-    """Write a name of the model as an identifier, quoting irregular and reserved names."""
-    if REGULAR.fullmatch(name) and name.lower() not in RESERVED:
+    """Write a name of the model as an identifier, in quotes if it is not regular or is reserved in Layer 1."""
+    if REGULAR.fullmatch(name) and name.upper() not in RESERVED:
         return name
     return '"' + name.replace('"', '""') + '"'
 
