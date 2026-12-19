@@ -43,6 +43,7 @@ from sqlglot import exp
 from ossie.models import (
     OssieCardinality,
     OssieDataset,
+    OssieDataType,
     OssieDialectExpression,
     OssieExpression,
     OssieMetric,
@@ -197,16 +198,104 @@ def _filter(text) -> exp.Expression:
     return _portable_aggregates(statements[0])
 
 
+_BOOLEAN_FUNCTIONS = frozenset({"ISNULL", "ISNOTNULL"})
+
+
 def _is_condition(node: exp.Expression) -> bool:
-    """Whether an expression can be a boolean condition, by its form."""
+    """Whether an expression can be a boolean condition, by its form.
+
+    A window is a condition so that row 8 reports it. ``CASE``, ``COALESCE``,
+    ``NULLIF``, ``IF`` and ``NVL2`` are conditions only when each result is.
+    A bare column is a condition by form; ``_check_filter`` rejects it when
+    the field's datatype is not Boolean.
+    """
     while isinstance(node, exp.Paren):
         node = node.this
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that row 8 reports it.
-    return isinstance(node, (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case, exp.Window)) or (
-        isinstance(node, exp.Func)
-    )
+    if isinstance(node, exp.Window):
+        return True
+    if isinstance(node, (exp.Predicate, exp.Boolean, exp.Null, exp.Column, exp.StartsWith, exp.Contains, exp.EndsWith)):
+        return True
+    if isinstance(node, exp.Anonymous) and node.name.upper() in _BOOLEAN_FUNCTIONS:
+        return True
+    if isinstance(node, exp.Not):
+        return node.this is not None and _is_condition(node.this)
+    if isinstance(node, exp.Connector):
+        return (
+            node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
+        )
+    if isinstance(node, exp.Case):
+        searched = node.this is None
+        for branch in node.args.get("ifs") or []:
+            if searched and (branch.this is None or not _is_condition(branch.this)):
+                return False
+            true = branch.args.get("true")
+            if true is None or not _is_condition(true):
+                return False
+        default = node.args.get("default")
+        return default is None or _is_condition(default)
+    if isinstance(node, exp.If):
+        parts = [node.this, node.args.get("true"), node.args.get("false")]
+        return all(part is not None and _is_condition(part) for part in parts)
+    if isinstance(node, exp.Nvl2):
+        true = node.args.get("true")
+        false = node.args.get("false")
+        return true is not None and false is not None and _is_condition(true) and _is_condition(false)
+    if isinstance(node, exp.Coalesce):
+        args = [node.this, *node.expressions]
+        return all(part is not None and _is_condition(part) for part in args)
+    if isinstance(node, exp.Nullif):
+        return (
+            node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
+        )
+    return False
+
+
+def _condition_columns(node: exp.Expression) -> list[exp.Column]:
+    """Columns used as a condition, not as an argument of a comparison."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.Column):
+        return [node]
+    if isinstance(node, exp.Not) and node.this is not None:
+        return _condition_columns(node.this)
+    if isinstance(node, exp.Connector) and node.this is not None and node.expression is not None:
+        return _condition_columns(node.this) + _condition_columns(node.expression)
+    if isinstance(node, exp.Case):
+        columns: list[exp.Column] = []
+        searched = node.this is None
+        for branch in node.args.get("ifs") or []:
+            if searched and branch.this is not None:
+                columns.extend(_condition_columns(branch.this))
+            true = branch.args.get("true")
+            if true is not None:
+                columns.extend(_condition_columns(true))
+        default = node.args.get("default")
+        if default is not None:
+            columns.extend(_condition_columns(default))
+        return columns
+    if isinstance(node, exp.If):
+        columns = []
+        for part in (node.this, node.args.get("true"), node.args.get("false")):
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Nvl2):
+        columns = []
+        for part in (node.args.get("true"), node.args.get("false")):
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Coalesce):
+        columns = []
+        for part in [node.this, *node.expressions]:
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Nullif) and node.this is not None and node.expression is not None:
+        return _condition_columns(node.this) + _condition_columns(node.expression)
+    return []
 
 
 def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
@@ -553,6 +642,14 @@ class _Lowerer:
         for _, r in columns:
             if r.kind != "field":
                 raise LoweringError("E_AGGREGATE_IN_WHERE", f"filter references metric {r}: {text}")
+        resolved = {id(c): r for c, r in columns}
+        for column in _condition_columns(f):
+            r = resolved.get(id(column))
+            if r is None or r.kind != "field" or r.dataset is None:
+                continue
+            field = next((item for item in r.dataset.fields or [] if normalize_name(item.name) == normalize_name(r.name)), None)
+            if field is None or field.datatype != OssieDataType.BOOLEAN:
+                raise _invalid(f"filter is not a boolean expression: {text}")
         if f.find(exp.Window):
             raise LoweringError("E_WINDOW_IN_WHERE", f"filter has a window function: {text}")
         datasets: dict[str, OssieDataset] = {}
