@@ -216,6 +216,11 @@ metrics:
     datatype: Integer
     expression:
       sql: "SUM(orders.amount) FILTER (WHERE returns.amount > 0)"
+  - name: small_revenue_of_returner
+    description: Rejected, a FILTER that reads orders and then returns, which orders does not reach
+    datatype: Integer
+    expression:
+      sql: "SUM(orders.amount) FILTER (WHERE orders.amount < 200 AND returns.customer_id = 'C1')"
   - name: visited_customer_count
     description: Rejected, a FILTER that reads visits, on the many side of customers_to_visits
     datatype: Integer

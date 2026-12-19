@@ -28,58 +28,73 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a37_filter_on_unmatched_row.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a37_filter_reads_dimension_dataset_by_group.ost
 # ============================================================================
 
-# The "stores" fixture has the tables and values of stores/stores.sql.
-connect("stores");
+# The "retail" fixture has the tables and values of retail/retail.sql.
+connect("retail");
 set("doubleDigits", 2);
 
-# The model is stores/stores_model.ossie.yaml.
-modelFile("stores_model", "stores/stores_model.ossie.yaml");
+# The model is retail/retail_model.ossie.yaml.
+modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a37. A FILTER that reads another dataset, on a home row whose join finds no match.
-# Question: What is the sales amount of EAST customers, and of sales with no region?
-# SS4 has a NULL customer_id, so its join to customers finds no match and
-# customers.region is NULL there. east_sales leaves SS4 out: SS1 + SS3 =
-# 150. sales_without_region keeps it, with SS5, whose customer C3 has a NULL
-# region: 25 + 40 = 65. Each metric has its own branch.
-# Spec: 3.4, 4, 5.2, 5.4, 5.5
+# a37. A metric whose FILTER reads another dataset, by a dimension of that dataset.
+# Question: What is the order amount of WEST customers, by region?
+# EAST has orders, none of them from a WEST customer, so its value is NULL,
+# the value of SUM over no rows, as for a FILTER on orders. The groups come
+# from a branch of orders without the predicate. NORTH has no orders, so no
+# row.
+# Spec: 4, 5.2, 5.4, 5.5
 # ----------------------------------------------------------------------------
-executeLower("stores_model", {
-  "metrics": ["east_sales", "sales_without_region"]
+executeLower("retail_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["west_revenue"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
--- store_sales.c1 is SUM(sales_amount)
--- store_sales.c2 is SUM(sales_amount)
-WITH b_store_sales_1 AS (
+-- orders.c1 is SUM(amount)
+WITH b_orders AS (
   SELECT
-    AGG(store_sales.c1) AS c1
-  FROM stores_model.store_sales
-  LEFT JOIN stores_model.customers
-    ON store_sales.customer_id = customers.customer_id
-  WHERE
-    customers.region = 'EAST'
-), b_store_sales_2 AS (
+    customers.region
+  FROM retail_model.orders
+  LEFT JOIN retail_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_orders_1 AS (
   SELECT
-    AGG(store_sales.c2) AS c2
-  FROM stores_model.store_sales
-  LEFT JOIN stores_model.customers
-    ON store_sales.customer_id = customers.customer_id
+    customers.region,
+    AGG(orders.c1) AS c1
+  FROM retail_model.orders
+  LEFT JOIN retail_model.customers
+    ON orders.customer_id = customers.customer_id
   WHERE
-    customers.region IS NULL
+    customers.region = 'WEST'
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_orders_1
 )
 SELECT
-  b_store_sales_1.c1 AS east_sales,
-  b_store_sales_2.c2 AS sales_without_region
-FROM b_store_sales_1
-CROSS JOIN b_store_sales_2
+  keys.region,
+  b_orders_1.c1 AS west_revenue
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_orders_1
+  ON b_orders_1.region IS NOT DISTINCT FROM keys.region
 |} : string
-+------------+----------------------+
-| east_sales | sales_without_region |
-+------------+----------------------+
-|        150 |                   65 |
-+------------+----------------------+
++--------+--------------+
+| region | west_revenue |
++--------+--------------+
+| EAST   |              |
+| WEST   |          300 |
++--------+--------------+
 
-# End a37_filter_on_unmatched_row.ost
+# End a37_filter_reads_dimension_dataset_by_group.ost

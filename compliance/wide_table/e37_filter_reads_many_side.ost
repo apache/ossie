@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case e33
+# Wide table compliance case e37
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -27,7 +27,7 @@
 # start of the error. README.md gives the rules for cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/e33_filter_reads_many_side.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/e37_filter_reads_many_side.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -38,7 +38,7 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# e33. A FILTER that reads a dataset on the many side of a relationship.
+# e37. A FILTER that reads a dataset on the many side of a relationship.
 # Question: What is visited_customer_count?
 # Its FILTER reads visits. customers_to_visits is OneToMany from customers,
 # so a step crosses it from visits to customers only, and customers does not
@@ -50,4 +50,4 @@ executeLower("retail_model", {
 });
 > error: E_AMBIGUOUS_MEASURE_GRAIN: in metric visited_customer_count, the FILTER of COUNT(customers.customer_id) FILTER(WHERE visits.visit_id IS NOT NULL) reads visits, which customers does not reach
 
-# End e33_filter_reads_many_side.ost
+# End e37_filter_reads_many_side.ost

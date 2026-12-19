@@ -65,14 +65,21 @@ the `history` data and test data that violates the declared cardinality
 (Section 4; Section 6, S2): with a dimension, with a filter, and with both.
 `a32` and `a33` use the `stores` data and test a filter on a row whose join
 found no match, or a NULL value (Section 3.4): a comparison removes the row,
-and `IS DISTINCT FROM` keeps it. `a34` to `a39` and `e32` to `e34` test a
+and `IS DISTINCT FROM` keeps it. `a36` to `a41` and `e36` to `e38` test a
 model-scoped metric whose `FILTER` reads a dataset that its home dataset
-reaches (Section 5.2; Section 5.4): without and with dimensions (`a34`,
-`a35`), a predicate that reads both datasets (`a36`), a home row whose join
-finds no match (`a37`), a dataset two steps away (`a38`), and data that
-violates the declared cardinality (`a39`). `e32` and `e33` read a dataset
+reaches (Section 5.2; Section 5.4): without and with dimensions (`a36`,
+`a37`), a predicate that reads both datasets (`a38`), a home row whose join
+finds no match (`a39`), a dataset on the one path from the home dataset
+(`a40`), and data that
+violates the declared cardinality (`a41`). `e36` and `e37` read a dataset
 that the home dataset does not reach, the second on the many side of a
-relationship, and `e34` a dataset that two paths lead to.
+relationship, and `e38` a dataset that two paths lead to. `e39` reads the
+home dataset first and the unreachable dataset second, so an implementation
+must check every dataset that the predicate reads, not only the first.
+`a40` is skipped until the view expander supports its lowering
+([#814](https://github.com/apache/ossie/issues/814)), so its result does not
+run; the expected 290 was checked by running the lowered query by hand on
+DuckDB.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -93,10 +100,10 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `a34` to `a36`, `e01` to `e09`, `e11` to `e21`, `e26` to `e33` |
-| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `a37`, `a38`, `e22`, `e23` |
-| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e34` |
-| [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31`, `a39` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `a36` to `a38`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31`, `e36`, `e37`, `e39` |
+| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `a39`, `a40`, `e22`, `e23` |
+| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e38` |
+| [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31`, `a41` |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
 and visit matches a customer, so no NULL groups arise from unmatched home rows.

@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a38
+# Wide table compliance case a39
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -28,7 +28,7 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a38_filter_reads_dataset_two_steps_away.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a39_filter_on_unmatched_row.ost
 # ============================================================================
 
 # The "stores" fixture has the tables and values of stores/stores.sql.
@@ -39,33 +39,47 @@ set("doubleDigits", 2);
 modelFile("stores_model", "stores/stores_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a38. A FILTER that reads a dataset on the one path from the home dataset.
-# Question: What is the sales amount in 2024?
-# store_sales reaches date_dim through sale_date_id only, in this model.
-# SS2, SS3, and SS5 are in 2024: 200 + 50 + 40. e34 is the same query on
-# stores_ambiguous_model.
-# Spec: 4, 5.2, 5.4
+# a39. A FILTER that reads another dataset, on a home row whose join finds no match.
+# Question: What is the sales amount of EAST customers, and of sales with no region?
+# SS4 has a NULL customer_id, so its join to customers finds no match and
+# customers.region is NULL there. east_sales leaves SS4 out: SS1 + SS3 =
+# 150. sales_without_region keeps it, with SS5, whose customer C3 has a NULL
+# region: 25 + 40 = 65. Each metric has its own branch.
+# Spec: 3.4, 4, 5.2, 5.4, 5.5
 # ----------------------------------------------------------------------------
-# The view expander cannot expand this lowering yet. The output is the
-# lowering and the expected result.
-skip("https://github.com/apache/ossie/issues/814");
 executeLower("stores_model", {
-  "metrics": ["sales_in_2024"]
+  "metrics": ["east_sales", "sales_without_region"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
 -- store_sales.c1 is SUM(sales_amount)
+-- store_sales.c2 is SUM(sales_amount)
+WITH b_store_sales_1 AS (
+  SELECT
+    AGG(store_sales.c1) AS c1
+  FROM stores_model.store_sales
+  LEFT JOIN stores_model.customers
+    ON store_sales.customer_id = customers.customer_id
+  WHERE
+    customers.region = 'EAST'
+), b_store_sales_2 AS (
+  SELECT
+    AGG(store_sales.c2) AS c2
+  FROM stores_model.store_sales
+  LEFT JOIN stores_model.customers
+    ON store_sales.customer_id = customers.customer_id
+  WHERE
+    customers.region IS NULL
+)
 SELECT
-  AGG(store_sales.c1) AS sales_in_2024
-FROM stores_model.store_sales
-LEFT JOIN stores_model.date_dim
-  ON store_sales.sale_date_id = date_dim.date_id
-WHERE
-  date_dim.year = 2024
+  b_store_sales_1.c1 AS east_sales,
+  b_store_sales_2.c2 AS sales_without_region
+FROM b_store_sales_1
+CROSS JOIN b_store_sales_2
 |} : string
-+---------------+
-| sales_in_2024 |
-+---------------+
-|           290 |
-+---------------+
++------------+----------------------+
+| east_sales | sales_without_region |
++------------+----------------------+
+|        150 |                   65 |
++------------+----------------------+
 
-# End a38_filter_reads_dataset_two_steps_away.ost
+# End a39_filter_on_unmatched_row.ost

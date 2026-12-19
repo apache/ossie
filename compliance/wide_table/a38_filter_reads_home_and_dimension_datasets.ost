@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a34
+# Wide table compliance case a38
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -28,7 +28,7 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a34_filter_reads_dimension_dataset.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a38_filter_reads_home_and_dimension_datasets.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -39,30 +39,29 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a34. A metric whose FILTER reads another dataset, without dimensions.
-# Question: What is the order amount of customers in the WEST region?
-# The FILTER of west_revenue reads customers, which orders reaches. The
-# component's branch joins customers and has the predicate in its WHERE
-# clause. Only O4 is from a WEST customer (C3).
+# a38. A FILTER that reads the home dataset and another dataset.
+# Question: What is the order amount of orders under 150 or of WEST customers?
+# The predicate keeps O1 (100) and O3 (50) for their amount, and O4 (300)
+# for its customer's region: 100 + 50 + 300.
 # Spec: 4, 5.2, 5.4
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
-  "metrics": ["west_revenue"]
+  "metrics": ["small_or_west_revenue"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
 -- orders.c1 is SUM(amount)
 SELECT
-  AGG(orders.c1) AS west_revenue
+  AGG(orders.c1) AS small_or_west_revenue
 FROM retail_model.orders
 LEFT JOIN retail_model.customers
   ON orders.customer_id = customers.customer_id
 WHERE
-  customers.region = 'WEST'
+  orders.amount < 150 OR customers.region = 'WEST'
 |} : string
-+--------------+
-| west_revenue |
-+--------------+
-|          300 |
-+--------------+
++-----------------------+
+| small_or_west_revenue |
++-----------------------+
+|                   450 |
++-----------------------+
 
-# End a34_filter_reads_dimension_dataset.ost
+# End a38_filter_reads_home_and_dimension_datasets.ost

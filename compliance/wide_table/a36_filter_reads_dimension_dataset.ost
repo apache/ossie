@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a35
+# Wide table compliance case a36
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -28,7 +28,7 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a35_filter_reads_dimension_dataset_by_group.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a36_filter_reads_dimension_dataset.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -39,62 +39,30 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a35. A metric whose FILTER reads another dataset, by a dimension of that dataset.
-# Question: What is the order amount of WEST customers, by region?
-# EAST has orders, none of them from a WEST customer, so its value is NULL,
-# the value of SUM over no rows, as for a FILTER on orders. The groups come
-# from a branch of orders without the predicate. NORTH has no orders, so no
-# row.
-# Spec: 4, 5.2, 5.4, 5.5
+# a36. A metric whose FILTER reads another dataset, without dimensions.
+# Question: What is the order amount of customers in the WEST region?
+# The FILTER of west_revenue reads customers, which orders reaches. The
+# component's branch joins customers and has the predicate in its WHERE
+# clause. Only O4 is from a WEST customer (C3).
+# Spec: 4, 5.2, 5.4
 # ----------------------------------------------------------------------------
 executeLower("retail_model", {
-  "dimensions": ["customers.region"],
   "metrics": ["west_revenue"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
 -- orders.c1 is SUM(amount)
-WITH b_orders AS (
-  SELECT
-    customers.region
-  FROM retail_model.orders
-  LEFT JOIN retail_model.customers
-    ON orders.customer_id = customers.customer_id
-  GROUP BY
-    customers.region
-), b_orders_1 AS (
-  SELECT
-    customers.region,
-    AGG(orders.c1) AS c1
-  FROM retail_model.orders
-  LEFT JOIN retail_model.customers
-    ON orders.customer_id = customers.customer_id
-  WHERE
-    customers.region = 'WEST'
-  GROUP BY
-    customers.region
-), keys AS (
-  SELECT
-    region
-  FROM b_orders
-  UNION
-  SELECT
-    region
-  FROM b_orders_1
-)
 SELECT
-  keys.region,
-  b_orders_1.c1 AS west_revenue
-FROM keys
-LEFT JOIN b_orders
-  ON b_orders.region IS NOT DISTINCT FROM keys.region
-LEFT JOIN b_orders_1
-  ON b_orders_1.region IS NOT DISTINCT FROM keys.region
+  AGG(orders.c1) AS west_revenue
+FROM retail_model.orders
+LEFT JOIN retail_model.customers
+  ON orders.customer_id = customers.customer_id
+WHERE
+  customers.region = 'WEST'
 |} : string
-+--------+--------------+
-| region | west_revenue |
-+--------+--------------+
-| EAST   |              |
-| WEST   |          300 |
-+--------+--------------+
++--------------+
+| west_revenue |
++--------------+
+|          300 |
++--------------+
 
-# End a35_filter_reads_dimension_dataset_by_group.ost
+# End a36_filter_reads_dimension_dataset.ost

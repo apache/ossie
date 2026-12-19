@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a39
+# Wide table compliance case a40
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -28,42 +28,46 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a39_cardinality_violated_by_metric_filter.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a40_filter_reads_dataset_on_one_path.ost
 # ============================================================================
 
-# The "history" fixture has the tables and values of history/history.sql.
-connect("history");
+# The "stores" fixture has the tables and values of stores/stores.sql.
+connect("stores");
 set("doubleDigits", 2);
 
-# The model is history/history_model.ossie.yaml.
-modelFile("history_model", "history/history_model.ossie.yaml");
+# The model is stores/stores_model.ossie.yaml.
+modelFile("stores_model", "stores/stores_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a39. Data that violates the declared cardinality, with a FILTER that reads customers.
-# Question: What is the order amount of customers in the SMB segment?
-# The same question as a30, asked by the metric's FILTER instead of the
-# query's filter. Both rows of C1 are SMB, so O1 and O2 match twice, and
-# count once. Only one row of C2 is SMB, which is enough for O3 to count.
-# The result is 100 + 100 + 50. A join without de-duplication gives 450.
-# Spec: 4, 5.2, 5.4, 6
+# a40. A FILTER that reads a dataset on the one path from the home dataset.
+# Question: What is the sales amount in 2024?
+# store_sales reaches date_dim through sale_date_id only, in this model.
+# SS2, SS3, and SS5 are in 2024: 200 + 50 + 40. e38 is the same query on
+# stores_ambiguous_model.
+# Spec: 4, 5.2, 5.4
 # ----------------------------------------------------------------------------
-executeLower("history_model", {
-  "metrics": ["smb_revenue"]
+# The view expander cannot expand this lowering yet (#814), so the case is
+# skipped and its result does not run. The output is the lowering and the
+# expected result, which was checked by running the lowered query by hand on
+# DuckDB.
+skip("https://github.com/apache/ossie/issues/814");
+executeLower("stores_model", {
+  "metrics": ["sales_in_2024"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
--- orders.c1 is SUM(amount)
+-- store_sales.c1 is SUM(sales_amount)
 SELECT
-  AGG(orders.c1) AS smb_revenue
-FROM history_model.orders
-LEFT JOIN history_model.customers
-  ON orders.customer_id = customers.customer_id
+  AGG(store_sales.c1) AS sales_in_2024
+FROM stores_model.store_sales
+LEFT JOIN stores_model.date_dim
+  ON store_sales.sale_date_id = date_dim.date_id
 WHERE
-  customers.segment = 'SMB'
+  date_dim.year = 2024
 |} : string
-+-------------+
-| smb_revenue |
-+-------------+
-|         250 |
-+-------------+
++---------------+
+| sales_in_2024 |
++---------------+
+|           290 |
++---------------+
 
-# End a39_cardinality_violated_by_metric_filter.ost
+# End a40_filter_reads_dataset_on_one_path.ost

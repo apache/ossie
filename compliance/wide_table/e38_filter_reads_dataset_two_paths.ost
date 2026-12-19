@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case e34
+# Wide table compliance case e38
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -27,7 +27,7 @@
 # start of the error. README.md gives the rules for cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/e34_filter_reads_dataset_two_paths.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/e38_filter_reads_dataset_two_paths.ost
 # ============================================================================
 
 # The "stores" fixture has the tables and values of stores/stores.sql.
@@ -38,11 +38,11 @@ set("doubleDigits", 2);
 modelFile("stores_ambiguous_model", "stores/stores_ambiguous_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# e34. A FILTER that reads a dataset that two paths lead to.
+# e38. A FILTER that reads a dataset that two paths lead to.
 # Question: What is the sales amount in 2024?
 # In this model store_sales reaches date_dim through sale_date_id and through
 # store.closing_date_id, so the branch of sales_in_2024 cannot choose a path.
-# a38 is the same query on stores_model.
+# a40 is the same query on stores_model.
 # Spec: 4, 5.2, 5.4, 8
 # ----------------------------------------------------------------------------
 executeLower("stores_ambiguous_model", {
@@ -50,4 +50,4 @@ executeLower("stores_ambiguous_model", {
 });
 > error: E_AMBIGUOUS_PATH: 2 paths lead from store_sales to date_dim
 
-# End e34_filter_reads_dataset_two_paths.ost
+# End e38_filter_reads_dataset_two_paths.ost

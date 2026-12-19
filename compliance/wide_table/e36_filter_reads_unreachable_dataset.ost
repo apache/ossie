@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case e32
+# Wide table compliance case e36
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -27,7 +27,7 @@
 # start of the error. README.md gives the rules for cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/e32_filter_reads_unreachable_dataset.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/e36_filter_reads_unreachable_dataset.ost
 # ============================================================================
 
 # The "retail" fixture has the tables and values of retail/retail.sql.
@@ -38,7 +38,7 @@ set("doubleDigits", 2);
 modelFile("retail_model", "retail/retail_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# e32. A FILTER that reads a dataset the home dataset does not reach.
+# e36. A FILTER that reads a dataset the home dataset does not reach.
 # Question: What is revenue_of_returners?
 # Its FILTER reads returns, and no path leads from orders to returns.
 # Spec: 4, 5.2, 8
@@ -48,4 +48,4 @@ executeLower("retail_model", {
 });
 > error: E_AMBIGUOUS_MEASURE_GRAIN: in metric revenue_of_returners, the FILTER of SUM(orders.amount) FILTER(WHERE returns.amount > 0) reads returns, which orders does not reach
 
-# End e32_filter_reads_unreachable_dataset.ost
+# End e36_filter_reads_unreachable_dataset.ost

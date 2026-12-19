@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a36
+# Wide table compliance case a41
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -28,40 +28,42 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a36_filter_reads_home_and_dimension_datasets.ost
+#   uv run --project ost ost -d compliance compliance/wide_table/a41_cardinality_violated_by_metric_filter.ost
 # ============================================================================
 
-# The "retail" fixture has the tables and values of retail/retail.sql.
-connect("retail");
+# The "history" fixture has the tables and values of history/history.sql.
+connect("history");
 set("doubleDigits", 2);
 
-# The model is retail/retail_model.ossie.yaml.
-modelFile("retail_model", "retail/retail_model.ossie.yaml");
+# The model is history/history_model.ossie.yaml.
+modelFile("history_model", "history/history_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a36. A FILTER that reads the home dataset and another dataset.
-# Question: What is the order amount of orders under 150 or of WEST customers?
-# The predicate keeps O1 (100) and O3 (50) for their amount, and O4 (300)
-# for its customer's region: 100 + 50 + 300.
-# Spec: 4, 5.2, 5.4
+# a41. Data that violates the declared cardinality, with a FILTER that reads customers.
+# Question: What is the order amount of customers in the SMB segment?
+# The same question as a30, asked by the metric's FILTER instead of the
+# query's filter. Both rows of C1 are SMB, so O1 and O2 match twice, and
+# count once. Only one row of C2 is SMB, which is enough for O3 to count.
+# The result is 100 + 100 + 50. A join without de-duplication gives 450.
+# Spec: 4, 5.2, 5.4, 6
 # ----------------------------------------------------------------------------
-executeLower("retail_model", {
-  "metrics": ["small_or_west_revenue"]
+executeLower("history_model", {
+  "metrics": ["smb_revenue"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
 -- orders.c1 is SUM(amount)
 SELECT
-  AGG(orders.c1) AS small_or_west_revenue
-FROM retail_model.orders
-LEFT JOIN retail_model.customers
+  AGG(orders.c1) AS smb_revenue
+FROM history_model.orders
+LEFT JOIN history_model.customers
   ON orders.customer_id = customers.customer_id
 WHERE
-  orders.amount < 150 OR customers.region = 'WEST'
+  customers.segment = 'SMB'
 |} : string
-+-----------------------+
-| small_or_west_revenue |
-+-----------------------+
-|                   450 |
-+-----------------------+
++-------------+
+| smb_revenue |
++-------------+
+|         250 |
++-------------+
 
-# End a36_filter_reads_home_and_dimension_datasets.ost
+# End a41_cardinality_violated_by_metric_filter.ost
