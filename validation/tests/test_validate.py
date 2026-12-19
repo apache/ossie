@@ -1766,13 +1766,35 @@ _NAMED_WINDOW_ERROR = (
         "SUM(x) OVER (w ORDER BY x)",
         "SUM(x) over (W order by x rows between 1 preceding and current row)",
         "1 + ROW_NUMBER() OVER (w)",
-        "AGG(orders.order_revenue) OVER w",
+        # The window is on SUM; AGG is only an argument or a sort key.
+        "SUM(AGG(orders.order_revenue)) OVER w",
+        "SUM(x) OVER (w ORDER BY AGG(orders.order_revenue))",
     ],
 )
 def test_named_window_reference_is_not_portable(expression: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
     assert error == _NAMED_WINDOW_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "modifier"),
+    [
+        ("AGG(orders.order_revenue) OVER w", "an OVER clause"),
+        ("agg(orders.order_revenue) OVER (w)", "an OVER clause"),
+        ("AGG(orders.order_revenue) OVER (w ORDER BY x)", "an OVER clause"),
+        ("(AGG(orders.order_revenue)) OVER w", "an OVER clause"),
+        ("1 + AGG(orders.order_revenue) OVER w", "an OVER clause"),
+        # As for an inline window, the innermost modifier is the one named.
+        ("AGG(orders.order_revenue) FILTER (WHERE x = 1) OVER w", "a FILTER (WHERE ...) clause"),
+        ("AGG(orders.order_revenue) IGNORE NULLS OVER w", "an IGNORE NULLS clause"),
+    ],
+)
+def test_named_window_on_agg_does_not_suggest_an_inline_window(expression: str, modifier: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == f"[SQL] ctx: AGG(orders.order_revenue) has {modifier}; AGG does not take one"
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
