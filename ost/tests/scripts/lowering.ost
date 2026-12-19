@@ -62,6 +62,21 @@ datasets:
       - name: total_revenue
         expression:
           sql: SUM(amount)
+      - name: discrete_median
+        expression:
+          sql: PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY amount)
+      - name: nested_amount
+        expression:
+          sql: SUM(COALESCE(MAX(amount), 0))
+      - name: window_total
+        expression:
+          sql: SUM(MAX(amount)) OVER ()
+      - name: filtered_window_total
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE TRUE) OVER ()
+      - name: nested_window_filter
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE MAX(amount) > 0) OVER ()
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
@@ -120,9 +135,50 @@ relationships:
     from_columns: [referrer_id]
     to_columns: [customer_id]
 metrics:
+  - name: approx_median
+    expression:
+      sql: APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: approx_large
+    expression:
+      sql: approx_percentile(orders.amount, 0.9) FILTER (WHERE orders.amount > 50)
+  - name: quoted_percentile
+    expression:
+      sql: '"approx_percentile"(orders.amount, 0.5)'
+  - name: qualified_percentile
+    expression:
+      sql: vendor.APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: vendor_percentile
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: APPROX_PERCENTILE(orders.amount, 0.5)
   - name: avg_order
     expression:
       sql: SUM(orders.amount) / NULLIF(COUNT(orders.order_id), 0)
+  - name: continuous_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount)
+  - name: large_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 50)
+  - name: nested_order
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY SUM(orders.amount))
+  - name: nested_argument
+    expression:
+      sql: SUM(SUM(orders.amount))
+  - name: nested_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE MAX(orders.amount) > 10)
+  - name: nested_filtered_median
+    expression:
+      sql: MAX(PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 0))
+  - name: nested_agg
+    expression:
+      sql: AGG(SUM(orders.amount))
+  - name: via_measure
+    expression:
+      sql: AGG(orders.nested_amount)
   - name: net_revenue
     expression:
       sql: AGG(orders.total_revenue) - COALESCE(AGG(returns.total_returns), 0)
@@ -290,6 +346,65 @@ LEFT JOIN b_returns
 | WEST   |          30 |
 +--------+-------------+
 
+# WITHIN GROUP supplies the measure's grain. Keep the FILTER with the
+# aggregate and replace the whole call with NULL for a missing branch.
+executeLower("shop_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["continuous_median", "large_median", "orders.discrete_median", "returns.return_count"]
+});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is QUANTILE_CONT(amount, 0.5 ORDER BY amount)
+-- orders.c2 is QUANTILE_CONT(amount, 0.5 ORDER BY amount) FILTER(WHERE amount > 50)
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    AGG(orders.c1) AS c1,
+    AGG(orders.c2) AS c2,
+    AGG(orders.discrete_median) AS discrete_median
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_returns AS (
+  SELECT
+    customers.region,
+    1 AS present,
+    AGG(returns.return_count) AS return_count
+  FROM shop_model.returns
+  LEFT JOIN shop_model.customers
+    ON returns.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_returns
+)
+SELECT
+  keys.region,
+  b_orders.c1 AS continuous_median,
+  b_orders.c2 AS large_median,
+  b_orders.discrete_median,
+  CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.return_count END AS return_count
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_returns
+  ON b_returns.region IS NOT DISTINCT FROM keys.region
+|} : string
++--------+-------------------+--------------+-----------------+--------------+
+| region | continuous_median | large_median | discrete_median | return_count |
++--------+-------------------+--------------+-----------------+--------------+
+| EAST   |              75.0 |        100.0 |              50 |            1 |
+| NORTH  |                   |              |                 |            1 |
+| WEST   |              30.0 |              |              30 |            0 |
++--------+-------------------+--------------+-----------------+--------------+
+
 # A missing branch row takes each component's empty-input value: 0 for
 # COUNT, and for COALESCE(SUM(amount), 0), its value over no rows.
 # WEST has no returns, so adjusted is 2 * (0 + 1), not 2 * 0 + 1.
@@ -375,6 +490,34 @@ lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": [1]});
 > error: E_INVALID_QUERY: a filter must be a string: 1
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount > 1"});
 > error: E_INVALID_QUERY: unsupported key "filter"
+
+# APPROX_PERCENTILE is a portable aggregate even though DuckDB has no
+# function of that name. Check the components without executing them.
+lower("shop_model", {"metrics": ["approx_median", "approx_large"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is APPROX_PERCENTILE(amount, 0.5)
+-- orders.c2 is APPROX_PERCENTILE(amount, 0.9) FILTER(WHERE amount > 50)
+SELECT
+  AGG(orders.c1) AS approx_median,
+  AGG(orders.c2) AS approx_large
+FROM shop_model.orders
+|} : string
+
+# The same name can denote a scalar function in a quoted or qualified call or a vendor expression.
+lower("shop_model", {"metrics": ["quoted_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric quoted_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["qualified_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric qualified_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["vendor_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric vendor_percentile has orders.amount outside every aggregate
+
+# An unwindowed aggregate in a filter takes precedence over a window.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["APPROX_PERCENTILE(orders.amount, 0.5) > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: APPROX_PERCENTILE(orders.amount, 0.5) > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["approx_percentile(orders.amount, 0.5) OVER () > 0"]});
+> error: E_WINDOW_IN_WHERE: filter has a window function: approx_percentile(orders.amount, 0.5) OVER () > 0
 
 # APPROX_COUNT_DISTINCT, like COUNT, is 0 over no rows.
 executeLower("shop_model", {
@@ -590,6 +733,45 @@ lower("shop_model", {
   "filters": ["orders.amount > 1"]
 });
 > error: E_PARTIAL_DIMENSION_REACHABILITY: metric tickets.ticket_count does not reach customers, the dataset of dimension customers.region
+
+# An aggregate cannot take another aggregate at the same query level.
+# Reject the model expression during lowering, before database binding.
+lower("shop_model", {"metrics": ["nested_order"]});
+> error: metric nested_order has a nested aggregate: SUM(orders.amount)
+executeLower("shop_model", {"metrics": ["nested_argument"]});
+> error: metric nested_argument has a nested aggregate: SUM(orders.amount)
+executeJson("shop_model", {"metrics": ["nested_filter"]});
+> error: metric nested_filter has a nested aggregate: MAX(orders.amount)
+lower("shop_model", {"metrics": ["nested_filtered_median"]});
+> error: metric nested_filtered_median has a nested aggregate: QUANTILE_DISC(orders.amount, 0.5 ORDER BY orders.amount) FILTER(WHERE orders.amount > 0)
+lower("shop_model", {"metrics": ["nested_agg"]});
+> error: metric nested_agg has a nested aggregate: SUM(orders.amount)
+
+# A measure has the same check when named directly or through AGG.
+lower("shop_model", {"metrics": ["orders.nested_amount"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+lower("shop_model", {"metrics": ["via_measure"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+
+# A window can sum grouped results, but its FILTER cannot contain an aggregate.
+executeLower("shop_model", {"metrics": ["orders.window_total", "orders.filtered_window_total"]});
+> {_|
+SELECT
+  AGG(orders.window_total) AS window_total,
+  AGG(orders.filtered_window_total) AS filtered_window_total
+FROM shop_model.orders
+|_} : string
++--------------+-----------------------+
+| window_total | filtered_window_total |
++--------------+-----------------------+
+|          100 |                   100 |
++--------------+-----------------------+
+lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
+> error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
+
+# A grain error in another metric still takes precedence (row 12).
+lower("shop_model", {"metrics": ["nested_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
 
 # A model-scoped metric without an aggregate has no component.
 lower("shop_model", {"metrics": ["one"]});
@@ -821,6 +1003,11 @@ metrics:
   - name: portable
     expression:
       sql: METRIC(SUM(orders.amount))
+  - name: separate_levels
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount + (SELECT MAX(1)))
   - name: through_view
     expression:
       nonportable_dialects:
@@ -851,6 +1038,19 @@ FROM vendor_model.orders
 +---------+
 |     360 |
 +---------+
+
+# A scalar subquery has its own query level. Add one to each of three orders.
+executeJson("vendor_model", {"metrics": ["separate_levels"]});
+> {_|
+{
+  "columns": [
+    {"name": "separate_levels", "expression": "separate_levels", "sql_name": "separate_levels"}
+  ],
+  "rows": [
+    {"separate_levels": 183}
+  ]
+}
+|_} : string
 
 # The JSON result binding goes through the same lowering and expansion.
 executeJson("vendor_model", {"metrics": ["outside"]});

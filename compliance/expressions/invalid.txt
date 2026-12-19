@@ -39,6 +39,54 @@ DATE_ADD(d, INTERVAL 7 DAY)
 SUM(DISTINCT)
 COUNT(DISTINCT)
 
+# A portable window frame ends at its last bound
+SUM(x) OVER (ORDER BY x ROWS 2 PRECEDING EXCLUDE CURRENT ROW)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES)
+SUM(x) OVER (ORDER BY x RANGE UNBOUNDED PRECEDING EXCLUDE NO OTHERS)
+
+# Comparisons do not chain (core-spec/grammar/README.md)
+a = b = c
+FALSE = NULL IS NULL
+FALSE = NULL IS NULL AND (NULL IS NULL)
+x NOT IN (1, 2) = TRUE
+x NOT BETWEEN 1 AND 2 = TRUE
+x IS NOT NULL = TRUE
+x = y NOT IN (1, 2)
+SUM(x) OVER (ORDER BY a = rows BETWEEN 1 AND 2)
+SUM(x) OVER (PARTITION BY a = range BETWEEN 1 AND 2)
+x IN (a = b)
+x IN (c, a = b)
+x NOT IN (a IS NULL)
+
+# NOT makes a boolean expression, which a value slot does not take
+x = NOT a
+x IN (NOT a)
+x BETWEEN NOT a AND b
+x LIKE NOT a
+x IS DISTINCT FROM NOT a
+x IS NOT DISTINCT FROM NOT a
+1 + NOT a
+2 % NOT flag
+- NOT a
++ NOT a
+
+# Only ROWS and RANGE introduce portable window frames
+SUM(x) OVER (ORDER BY x GROUPS 2)
+SUM(x) OVER (ORDER BY x GROUPS BETWEEN 1 AND 2)
+SUM(x) OVER (ORDER BY x GROUPS 2 PRECEDING)
+
+# A window frame offset needs PRECEDING or FOLLOWING
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND t.following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN t.preceding AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 2)
+SUM(x) OVER (ORDER BY x ROWS UNBOUNDED)
+SUM(x) OVER (ORDER BY x ROWS 1)
+
+# ANSI quoted identifiers are non-empty (expression_language.md)
+""
+
 # Constructs the grammar has no token or rule for
 x::int
 ?

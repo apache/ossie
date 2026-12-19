@@ -113,9 +113,15 @@ comment that describes their group.
 Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
 query, rather than a rule of the Relational Query Interface:
+[`commission_percentiles.ost`](commission_percentiles.ost),
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
-[`greatest_least_null.ost`](greatest_least_null.ost), and
-[`numeric_semantics.ost`](numeric_semantics.ost). Their cases have no IDs.
+[`decimal_division.ost`](decimal_division.ost),
+[`distinct_join.ost`](distinct_join.ost),
+[`greatest_least_null.ost`](greatest_least_null.ost),
+[`lag_lead.ost`](lag_lead.ost),
+[`numeric_semantics.ost`](numeric_semantics.ost),
+[`ranking.ost`](ranking.ost), and
+[`sample_population.ost`](sample_population.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
 section of `expression_language.md`, so the comment of a case has a title
 but no ID and no `Spec:` line. Such a script needs
@@ -173,8 +179,10 @@ return a scale of 2, which differs from the true value. To use `AVG`, cast its
 argument to an approximate type of the Ossie expression language, for example
 `AVG(CAST(sal AS DOUBLE))`. A quotient whose exact value has at most two
 decimal places, such as `30 / 20`, is allowed: true division keeps its
-fractional part, so it is `1.5` on every implementation. A case MUST NOT
-return NaN or an infinity.
+fractional part, so it is `1.5` on every implementation. For quotients with a
+`DECIMAL` dividend or a `DECIMAL` divisor, see
+[`decimal_division.ost`](decimal_division.ost). A case MUST NOT return NaN
+or an infinity.
 
 Comparing results
 -----------------
