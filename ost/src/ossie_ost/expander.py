@@ -359,7 +359,16 @@ def _selects_inner_first(node: exp.Expression) -> list[exp.Select]:
 
 
 def _replace_table(table: exp.Table, replacement: exp.Expression) -> exp.Expression:
-    """Keep clauses that apply to both a dataset source and an inlined view."""
+    """Preserve clauses on a table reference when expanding a dataset or view."""
+    if when := table.args.get("when"):
+        # DuckDB allows AT only on a table, and only once.
+        if not isinstance(replacement, exp.Table):
+            raise ValueError("view expander does not support time travel on a derived table: " + table.sql(dialect=Sql))
+        if isinstance(replacement.this, exp.Func):
+            raise ValueError("view expander does not support time travel on a table function: " + table.sql(dialect=Sql))
+        if replacement.args.get("when"):
+            raise ValueError(f"dataset {table.name} already specifies a time travel clause")
+        replacement.set("when", when)
     for key in ("pivots", "sample"):
         replacement.set(key, table.args.get(key))
     return table.replace(replacement)
