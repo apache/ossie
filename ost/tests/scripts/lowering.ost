@@ -796,6 +796,126 @@ lower("shop_model", {"metrics": ["bare_filter"]});
 lower("shop_model", {"metrics": ["bare_wrapped"]});
 > error: metric bare_wrapped: orders.total_revenue must be referenced through AGG
 
+# An unqualified name in a dataset metric is a field, not another metric
+# of the dataset. The source column fee is not declared as a field.
+create table shop.payments (payment_id varchar, amount integer, fee integer, paid_on date);
+insert into shop.payments values ('P1', 100, 3, '2026-01-01'), ('P2', 50, 2, '2026-01-02');
+
+modelInline("payment_model", {_|
+version: 0.3.0.dev0
+name: payment_model
+datasets:
+  - name: payments
+    source: shop.payments
+    primary_key: [payment_id]
+    fields:
+      - name: payment_id
+        expression:
+          sql: payment_id
+      - name: amount
+        expression:
+          sql: amount
+      - name: paid_on
+        expression:
+          sql: paid_on
+    metrics:
+      - name: total
+        expression:
+          sql: SUM(amount)
+      - name: fee
+        expression:
+          sql: SUM(fee)
+      - name: net
+        expression:
+          sql: SUM(amount - source.fee)
+      - name: bare_net
+        expression:
+          sql: SUM(amount - fee)
+      - name: bare_total
+        expression:
+          sql: SUM(total)
+      - name: bare_total_filter
+        expression:
+          sql: SUM(amount) FILTER (WHERE total > 0)
+      - name: bare_total_wrapped
+        expression:
+          sql: MAX(COALESCE(TOTAL, 0))
+      - name: total_in_subquery
+        expression:
+          sql: SUM(amount + (SELECT MAX(total) FROM (SELECT 1 AS total) AS t))
+      - name: day
+        expression:
+          sql: COUNT(DISTINCT paid_on)
+      - name: last_due
+        expression:
+          sql: MAX(DATEADD(day, 7, paid_on))
+metrics:
+  - name: via_bare_total
+    expression:
+      sql: AGG(payments.bare_total) + 1
+  - name: total_in_subquery
+    expression:
+      sql: SUM(payments.amount + (SELECT MAX(payments.total) FROM (SELECT 1 AS total) AS payments))
+|_});
+
+executeLower("payment_model", {"metrics": ["payments.bare_total"]});
+> error: metric payments.bare_total: total is a metric of payments, not a field
+lower("payment_model", {"metrics": ["payments.bare_total_filter"]});
+> error: metric payments.bare_total_filter: total is a metric of payments, not a field
+lower("payment_model", {"metrics": ["payments.bare_total_wrapped"]});
+> error: metric payments.bare_total_wrapped: total is a metric of payments, not a field
+lower("payment_model", {"metrics": ["via_bare_total"]});
+> error: metric payments.bare_total: total is a metric of payments, not a field
+
+# The name is the metric even if the source has a column of that name.
+# source.fee is the column, and a metric can have its column's name.
+lower("payment_model", {"metrics": ["payments.bare_net"]});
+> error: metric payments.bare_net: fee is a metric of payments, not a field
+executeJson("payment_model", {"metrics": ["payments.net", "payments.fee"]});
+> {_|
+{
+  "columns": [
+    {"name": "payments.net", "expression": "payments.net", "sql_name": "net"},
+    {"name": "payments.fee", "expression": "payments.fee", "sql_name": "fee"}
+  ],
+  "rows": [
+    {"payments.net": 145, "payments.fee": 5}
+  ]
+}
+|_} : string
+
+# The unit of DATEADD is not a reference to the metric day.
+lower("payment_model", {"metrics": ["payments.last_due"]});
+> {_|
+SELECT
+  AGG(payments.last_due) AS last_due
+FROM payment_model.payments
+|_} : string
+
+# A subquery has its own scope, in a dataset metric and in a model metric.
+executeJson("payment_model", {"metrics": ["payments.total_in_subquery"]});
+> {_|
+{
+  "columns": [
+    {"name": "payments.total_in_subquery", "expression": "payments.total_in_subquery", "sql_name": "total_in_subquery"}
+  ],
+  "rows": [
+    {"payments.total_in_subquery": 152}
+  ]
+}
+|_} : string
+executeJson("payment_model", {"metrics": ["total_in_subquery"]});
+> {_|
+{
+  "columns": [
+    {"name": "total_in_subquery", "expression": "total_in_subquery", "sql_name": "total_in_subquery"}
+  ],
+  "rows": [
+    {"total_in_subquery": 152}
+  ]
+}
+|_} : string
+
 # An aggregate cannot take another aggregate at the same query level.
 # Reject the model expression during lowering, before database binding.
 lower("shop_model", {"metrics": ["nested_order"]});
