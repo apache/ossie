@@ -1,0 +1,228 @@
+# yaml-language-server: $schema=../core-spec/ossie-schema.json
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+# Security-operations semantic model, first cut: three OCSF 1.8.0 event tables
+# (detection findings, authentication, network activity) as fact datasets,
+# MITRE ATT&CK as a dimension, and two metrics. The source names (moar.*) are
+# the tables of one lab deployment.
+
+version: "0.3.0.dev0"
+
+name: security_operations
+description: >
+  SOC metrics and dimensions over an OCSF 1.8.0 lakehouse, with MITRE ATT&CK
+  as a dimension dataset that detection findings join to.
+ai_context:
+  instructions: >
+    Use this model for security-operations analytics over OCSF event tables.
+    Technique means a MITRE ATT&CK technique id (T####, sub-techniques
+    T####.###). A finding's technique is its lead attribution only; findings
+    that list several techniques are counted once, under the first.
+  synonyms:
+    - "SOC metrics"
+    - "security operations analytics"
+  examples:
+    - "What share of alerts were closed as false positives this month?"
+    - "How many findings were attributed to each ATT&CK technique last week?"
+
+datasets:
+  - name: detection_finding
+    source: moar.ocsf.detection_finding
+    primary_key: [finding_uid]
+    description: >
+      OCSF Detection Finding (class_uid 2004) events, one row per finding.
+      Declared target table; not yet materialized in the MOAR lab.
+    ai_context:
+      synonyms: ["alerts", "detections", "findings"]
+    fields:
+      - name: finding_uid
+        expression:
+          sql: finding_info_uid
+        description: Unique finding identifier (OCSF finding_info.uid, flattened)
+        dimension:
+          is_time: false
+      - name: event_time
+        expression:
+          sql: time
+        dimension:
+          is_time: true
+        description: Finding creation time (OCSF time)
+      - name: first_seen_time
+        expression:
+          sql: first_seen_time
+        dimension:
+          is_time: true
+        description: >
+          Earliest observed activity behind the finding (OCSF
+          finding_info.first_seen_time, flattened)
+      - name: severity
+        expression:
+          sql: severity
+        description: OCSF severity label (sibling of severity_id)
+        dimension:
+          is_time: false
+      - name: status
+        expression:
+          sql: status
+        description: >
+          Finding lifecycle status label (New / In Progress / Suppressed /
+          Resolved, among others)
+        dimension:
+          is_time: false
+      - name: is_false_positive
+        expression:
+          sql: CASE WHEN verdict = 'False Positive' THEN 1 ELSE 0 END
+        description: >
+          1 when the analyst verdict label is False Positive. OCSF 1.8.0
+          carries analyst adjudication in verdict/verdict_id (disposition is a
+          different attribute, describing the action taken on the threat).
+          Uses the label column rather than a hard-coded verdict_id enum value,
+          so the definition survives enum additions across OCSF versions.
+      - name: technique_id
+        expression:
+          sql: attack_technique_uid
+        description: >
+          Primary ATT&CK technique attributed to the finding (OCSF
+          attacks[].technique.uid, flattened to the first-listed technique).
+          Flattening a repeated group to one value is grain-lossy by design;
+          multi-technique findings keep only their lead attribution here.
+        dimension:
+          is_time: false
+
+  - name: authentication
+    source: moar.ocsf.authentication
+    description: >
+      OCSF Authentication (class_uid 3002) events. Live Iceberg table in the
+      MOAR lab; three router implementations (Vector/VRL, Tenzir/TQL,
+      Fluent Bit/Lua) emit this contract from raw Okta System Log.
+    ai_context:
+      synonyms: ["logins", "auth events", "sign-ins"]
+    fields:
+      - name: event_time
+        expression:
+          sql: time
+        dimension:
+          is_time: true
+        description: Authentication event time (OCSF time)
+      - name: activity_id
+        expression:
+          sql: activity_id
+        description: OCSF activity (1 = Logon, 2 = Logoff)
+        dimension:
+          is_time: false
+      - name: status_id
+        expression:
+          sql: status_id
+        description: OCSF status (1 = Success, 2 = Failure)
+        dimension:
+          is_time: false
+      - name: user_name
+        expression:
+          sql: user_name
+        description: Authenticating user (OCSF user.name, flattened)
+        dimension:
+          is_time: false
+      - name: src_ip
+        expression:
+          sql: src_ip
+        description: Source endpoint IP (OCSF src_endpoint.ip, flattened)
+        dimension:
+          is_time: false
+
+  - name: network_activity
+    source: moar.ocsf.network_activity
+    description: >
+      OCSF Network Activity (class_uid 4001) events. Live Iceberg table in the
+      MOAR lab; primary verify and bench target across the lab's engines.
+    ai_context:
+      synonyms: ["flows", "network events", "connections"]
+    fields:
+      - name: event_time
+        expression:
+          sql: time
+        dimension:
+          is_time: true
+        description: Network event time (OCSF time)
+      - name: src_ip
+        expression:
+          sql: src_ip
+        description: Source endpoint IP (OCSF src_endpoint.ip, flattened)
+        dimension:
+          is_time: false
+      - name: dst_ip
+        expression:
+          sql: dst_ip
+        description: Destination endpoint IP (OCSF dst_endpoint.ip, flattened)
+        dimension:
+          is_time: false
+      - name: traffic_bytes
+        expression:
+          sql: traffic_bytes
+        description: Total bytes for the flow (OCSF traffic.bytes, flattened)
+        dimension:
+          is_time: false
+
+
+  - name: attack_technique
+    source: moar.ref.attack_techniques
+    primary_key: [technique_id]
+    description: >
+      MITRE ATT&CK technique reference dimension, one row per technique or
+      sub-technique. Declared target table; load it from the ATT&CK STIX
+      bundle of the version you run against.
+    ai_context:
+      synonyms: ["ATT&CK techniques", "offense techniques", "TTPs"]
+    fields:
+      - name: technique_id
+        expression:
+          sql: technique_id
+        description: ATT&CK technique id (T####, sub-techniques T####.###)
+        dimension:
+          is_time: false
+      - name: technique_name
+        expression:
+          sql: technique_name
+        description: ATT&CK technique name
+        dimension:
+          is_time: false
+
+
+relationships:
+  - name: finding_to_technique
+    from: detection_finding
+    to: attack_technique
+    from_columns: [technique_id]
+    to_columns: [technique_id]
+
+metrics:
+  - name: alert_volume
+    expression:
+      sql: COUNT(detection_finding.finding_uid)
+    description: Count of detection findings in the selected window.
+    ai_context:
+      synonyms: ["alert count", "finding count"]
+
+  - name: false_positive_rate
+    expression:
+      sql: CAST(SUM(detection_finding.is_false_positive) AS DOUBLE) / NULLIF(COUNT(detection_finding.finding_uid), 0)
+    description: >
+      Share of findings with analyst verdict False Positive. Denominator is
+      all findings in the window, including still-open ones; filter to
+      resolved status for a closed-case rate.
+    ai_context:
+      synonyms: ["FP rate"]

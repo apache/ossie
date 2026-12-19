@@ -1,0 +1,80 @@
+# yaml-language-server: $schema=../ontology/ontology.json
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+# Security-operations ontology, first cut: detection findings and the MITRE
+# ATT&CK techniques they are attributed to. Mapped onto the semantic model by
+# security_operations.mapping.yaml. Technique is a supertype with no
+# identify_by; each catalog's subtype supplies its own identifier.
+
+version: "0.3.0.dev0"
+name: security_operations_ontology
+description: >
+  Detection findings and the adversary techniques they indicate, with MITRE
+  ATT&CK as the first technique catalog.
+ai_context:
+  instructions: >
+    "Indicates" records the technique a detection attributed to a finding. It
+    is the detection's claim, not proof that the technique occurred.
+
+concepts:
+  - name: AttackTechniqueId
+    type: ValueType
+    extends: [String]
+    description: MITRE ATT&CK technique identifier (T####, sub-techniques T####.###)
+
+  - name: FindingId
+    type: ValueType
+    extends: [String]
+    description: OCSF Detection Finding identifier (finding_info.uid)
+
+  - name: Technique
+    type: EntityType
+    description: >
+      An adversary technique from any catalog. Technique declares no
+      identify_by: each subtype supplies its own identifier, so a role played
+      by Technique (such as DetectionFinding.indicates) is referenced through
+      the subtype's identifier. Later catalogs, such as MITRE ATLAS, can be
+      added as siblings of OffensiveTechnique without needing ATT&CK ids.
+
+  - name: OffensiveTechnique
+    type: EntityType
+    extends: [Technique]
+    description: A MITRE ATT&CK offense technique or sub-technique
+    identify_by: [id]
+    relationships:
+      - name: id
+        roles:
+          - concept: AttackTechniqueId
+        multiplicity: OneToOne
+        verbalizes: ["{OffensiveTechnique} is identified by {AttackTechniqueId}"]
+
+  - name: DetectionFinding
+    type: EntityType
+    description: An OCSF Detection Finding (class_uid 2004)
+    identify_by: [uid]
+    relationships:
+      - name: uid
+        roles:
+          - concept: FindingId
+        multiplicity: OneToOne
+        verbalizes: ["{DetectionFinding} is identified by {FindingId}"]
+      - name: indicates
+        roles:
+          - concept: Technique
+        multiplicity: ManyToOne
+        verbalizes: ["{DetectionFinding} indicates {Technique}"]
