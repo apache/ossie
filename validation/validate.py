@@ -2092,6 +2092,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if frame.args.get("exclude") is not None:
             return f"[SQL] {context}: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
 
+    # A window is written inline. An OSSIE_SQL_2026 expression has no WINDOW clause
+    # to define a name, so OVER w and OVER (w ...) name nothing (OssieExpression.g4,
+    # overClause). sqlglot keeps that name as the Window's alias.
+    for window in tree.find_all(exp.Window):
+        if window.args.get("alias") is not None:
+            return (
+                f"[SQL] {context}: a named window is not part of OSSIE_SQL_2026; "
+                f"write the window inline, as in OVER (PARTITION BY ...)"
+            )
+
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
         # expression_language.md, Metric Definition: METRIC marks an aggregate
@@ -2387,7 +2397,7 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     checked against the portable language (see `_portable_sql_construct_error`):
     INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
     an empty IN list, a nested alias, DISTINCT with no argument, a window
-    function without an OVER clause, a call to the reserved METRIC
+    function without an OVER clause, a named window (OVER w), a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
     or NOT in a value slot, an empty quoted identifier, and vendor syntax the
     grammar has no rule for are errors.
