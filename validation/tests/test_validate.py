@@ -1751,6 +1751,40 @@ def test_exclude_in_an_identifier_or_comment_is_not_a_frame_exclusion() -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
+_NAMED_WINDOW_ERROR = (
+    "[SQL] ctx: a named window is not part of OSSIE_SQL_2026; write the window inline, as in OVER (PARTITION BY ...)"
+)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "COUNT(*) OVER w",
+        "SUM(x) OVER W",
+        "SUM(x) OVER (w)",
+        "SUM(x) OVER (w ORDER BY x)",
+        "SUM(x) over (W order by x rows between 1 preceding and current row)",
+        "1 + ROW_NUMBER() OVER (w)",
+        "AGG(orders.order_revenue) OVER w",
+    ],
+)
+def test_named_window_reference_is_not_portable(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == _NAMED_WINDOW_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["COUNT(*) OVER w", "SUM(x) OVER (w)", "SUM(x) OVER (w ORDER BY x)"],
+)
+@pytest.mark.parametrize("dialect", ["POSTGRES", "DUCKDB", "DATABRICKS", "SNOWFLAKE", "BIGQUERY", "TSQL"])
+def test_named_window_reference_is_unchanged_in_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
 _METRIC_CALL_ERROR = (
     "METRIC is reserved for metric definition and cannot be called. A metrics entry already "
     "marks its expression as a measure: in a metric, remove the METRIC wrapper, as in "
@@ -6362,7 +6396,6 @@ def test_warns_on_a_bare_dataset_scoped_metric_reference() -> None:
             "AGG(orders.order_revenue) OVER (PARTITION BY orders.customer_id)",
             "has an OVER clause; AGG does not take one",
         ),
-        ("AGG(orders.order_revenue) OVER w", "has an OVER clause; AGG does not take one"),
         ("AGG(orders.order_revenue) IGNORE NULLS", "has an IGNORE NULLS clause; AGG does not take one"),
         # sqlglot parses a null treatment inside the parentheses as one after them.
         ("AGG(orders.order_revenue IGNORE NULLS)", "has an IGNORE NULLS clause; AGG does not take one"),
