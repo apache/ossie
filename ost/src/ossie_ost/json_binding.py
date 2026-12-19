@@ -25,17 +25,16 @@ from collections.abc import Sequence
 
 from sqlglot.dialects.duckdb import DuckDB
 
-from ossie_ost.lowering import Entry, LoweringError, Model, Query, normalize, normalize_name
+from ossie_ost.lowering import Entry, LoweringError, Model, Query, is_regular, normalize, normalize_name
 
 NUMERIC_FAMILIES = {"integer", "decimal", "real", "double"}
 JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
-REGULAR = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 RESERVED = DuckDB.generator_class.RESERVED_KEYWORDS
 
 
 def _identifier(name: str) -> str:
     """Write a name of the model as an identifier, quoting irregular and reserved names."""
-    if REGULAR.fullmatch(name) and name.lower() not in RESERVED:
+    if is_regular(name) and name.lower() not in RESERVED:
         return name
     return '"' + name.replace('"', '""') + '"'
 

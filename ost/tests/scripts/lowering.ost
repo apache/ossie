@@ -1100,4 +1100,103 @@ FROM vendor_model.orders
 executeLower("vendor_model", {"metrics": ["portable"]});
 > error: metric portable calls METRIC, which is reserved for metric definition: a metrics entry already marks its expression as a measure, so write the operand alone, as in SUM(amount) rather than METRIC(SUM(amount))
 
+# A regular identifier is a letter or _, then letters, combining marks,
+# decimal digits, _ or $, in any script (OssieExpression.g4 IDENTIFIER).
+# Such a name compares without regard to case, in a model as in a query,
+# and the JSON result binding writes it without quotes (Section 3.8.2).
+create table shop.clients (customer_id varchar, région varchar);
+insert into shop.clients values ('C1', 'EAST'), ('C2', 'WEST'), ('C3', 'NORTH');
+create table shop.commandes (order_id varchar, customer_id varchar, montant_payé integer);
+insert into shop.commandes values ('O1', 'C1', 100), ('O2', 'C1', 50), ('O3', 'C2', 30);
+
+modelInline("unicode_model", {_|
+version: 0.3.0.dev0
+name: unicode_model
+datasets:
+  - name: clients
+    source: shop.clients
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: région
+        expression:
+          sql: région
+  - name: commandes
+    source: shop.commandes
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: montant_payé
+        expression:
+          sql: montant_payé
+    metrics:
+      - name: total_payé
+        expression:
+          sql: SUM(montant_payé)
+relationships:
+  - name: commandes_to_clients
+    from: commandes
+    to: clients
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+metrics:
+  - name: total_doublé
+    expression:
+      sql: 2 * AGG(commandes.total_payé)
+|_});
+
+executeLower("unicode_model", {
+  "dimensions": [{"field": "CLIENTS.RÉGION", "alias": "zone_géo"}],
+  "metrics": ["commandes.Total_Payé", "total_doublé"]
+});
+> {_|
+SELECT
+  clients.région AS zone_géo,
+  AGG(commandes.total_payé) AS Total_Payé,
+  2 * AGG(commandes.total_payé) AS total_doublé
+FROM unicode_model.commandes
+LEFT JOIN unicode_model.clients
+  ON commandes.customer_id = clients.customer_id
+GROUP BY
+  clients.région
+|_} : string
++----------+------------+--------------+
+| zone_géo | Total_Payé | total_doublé |
++----------+------------+--------------+
+| EAST     |        150 |          300 |
+| WEST     |         30 |           60 |
++----------+------------+--------------+
+
+executeJson("unicode_model", {"dimensions": ["clients.Région"], "metrics": ["TOTAL_DOUBLÉ"]});
+> {_|
+{
+  "columns": [
+    {"name": "clients.région", "expression": "clients.région", "sql_name": "région"},
+    {"name": "total_doublé", "expression": "total_doublé", "sql_name": "total_doublé"}
+  ],
+  "rows": [
+    {"clients.région": "EAST", "total_doublé": 300},
+    {"clients.région": "WEST", "total_doublé": 60}
+  ]
+}
+|_} : string
+
+# A name that does not start with a letter or _, or that contains a
+# character outside those classes, must be quoted.
+lower("unicode_model", {"metrics": [{"metric": "commandes.total_payé", "alias": "٣a"}]});
+> error: E_INVALID_QUERY: alias must be an identifier: "\u0663a"
+lower("unicode_model", {"metrics": [{"metric": "commandes.total_payé", "alias": "\"٣a\""}]});
+> {_|
+SELECT
+  AGG(commandes.total_payé) AS "٣a"
+FROM unicode_model.commandes
+|_} : string
+
 # End lowering.ost
