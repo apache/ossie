@@ -179,3 +179,20 @@ relationships:
     to: date_dim
     from_columns: [return_date_id]
     to_columns: [date_id]
+
+metrics:
+  - name: east_sales
+    description: Sales amount of customers in the EAST region, a FILTER that reads customers
+    datatype: Integer
+    expression:
+      sql: "SUM(store_sales.sales_amount) FILTER (WHERE customers.region = 'EAST')"
+  - name: sales_without_region
+    description: Sales amount whose customer region is NULL, or that matches no customer
+    datatype: Integer
+    expression:
+      sql: "SUM(store_sales.sales_amount) FILTER (WHERE customers.region IS NULL)"
+  - name: sales_in_2024
+    description: Sales amount in 2024, a FILTER that reads date_dim
+    datatype: Integer
+    expression:
+      sql: "SUM(store_sales.sales_amount) FILTER (WHERE date_dim.year = 2024)"

@@ -1,0 +1,100 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Wide table compliance case a37
+#
+# A test case for core-spec/wide_table_semantics.md, the Wide Table Query
+# Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
+# executeLower is the query under test, in the JSON query representation of
+# Section 3.7.
+# executeLower lowers it to a Layer 2 query (Section 5), expands that query
+# with the view expander (apache/ossie#502), and executes the expansion. The
+# table that follows is the expected result. README.md gives the rules for
+# cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a37_filter_reads_dimension_dataset_by_group.ost
+# ============================================================================
+
+# The "retail" fixture has the tables and values of retail/retail.sql.
+connect("retail");
+set("doubleDigits", 2);
+
+# The model is retail/retail_model.ossie.yaml.
+modelFile("retail_model", "retail/retail_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# a37. A metric whose FILTER reads another dataset, by a dimension of that dataset.
+# Question: What is the order amount of WEST customers, by region?
+# EAST has orders, none of them from a WEST customer, so its value is NULL,
+# the value of SUM over no rows, as for a FILTER on orders. The groups come
+# from a branch of orders without the predicate. NORTH has no orders, so no
+# row.
+# Spec: 4, 5.2, 5.4, 5.5
+# ----------------------------------------------------------------------------
+executeLower("retail_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["west_revenue"]
+});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+WITH b_orders AS (
+  SELECT
+    customers.region
+  FROM retail_model.orders
+  LEFT JOIN retail_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_orders_1 AS (
+  SELECT
+    customers.region,
+    AGG(orders.c1) AS c1
+  FROM retail_model.orders
+  LEFT JOIN retail_model.customers
+    ON orders.customer_id = customers.customer_id
+  WHERE
+    customers.region = 'WEST'
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_orders_1
+)
+SELECT
+  keys.region,
+  b_orders_1.c1 AS west_revenue
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_orders_1
+  ON b_orders_1.region IS NOT DISTINCT FROM keys.region
+|} : string
++--------+--------------+
+| region | west_revenue |
++--------+--------------+
+| EAST   |              |
+| WEST   |          300 |
++--------+--------------+
+
+# End a37_filter_reads_dimension_dataset_by_group.ost

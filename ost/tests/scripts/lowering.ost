@@ -200,6 +200,15 @@ metrics:
   - name: east_revenue
     expression:
       sql: SUM(orders.amount) FILTER (WHERE customers.region = 'EAST')
+  - name: east_share
+    expression:
+      sql: CAST(SUM(orders.amount) FILTER (WHERE customers.region = 'EAST') AS DOUBLE) / SUM(orders.amount)
+  - name: small_or_west_revenue
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE orders.amount < 60 OR customers.region = 'WEST')
+  - name: revenue_of_returners
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE returns.amount > 0)
   - name: filtered_agg
     expression:
       sql: AGG(orders.total_revenue) FILTER (WHERE orders.amount > 50)
@@ -293,6 +302,168 @@ GROUP BY
 | EAST   |      75.0 |
 | WEST   |      30.0 |
 +--------+-----------+
+
+# A FILTER may read a dataset that the home dataset reaches (Section
+# 5.2). The component has a branch of its own, which joins that dataset
+# and has the predicate in its WHERE clause (Section 5.4). Without
+# dimensions it is the only branch.
+executeLower("shop_model", {"metrics": ["east_revenue"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  AGG(orders.c1) AS east_revenue
+FROM shop_model.orders
+LEFT JOIN shop_model.customers
+  ON orders.customer_id = customers.customer_id
+WHERE
+  customers.region = 'EAST'
+|} : string
++--------------+
+| east_revenue |
++--------------+
+|          150 |
++--------------+
+
+# With dimensions, the home dataset also has a branch without the
+# predicate, which gives the groups of all its rows: WEST has orders,
+# none in EAST, so its east_revenue is NULL, the value of SUM over no
+# rows. NORTH has no orders, so no row.
+executeLower("shop_model", {"dimensions": ["customers.region"], "metrics": ["east_revenue"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+WITH b_orders AS (
+  SELECT
+    customers.region
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_orders_1 AS (
+  SELECT
+    customers.region,
+    AGG(orders.c1) AS c1
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  WHERE
+    customers.region = 'EAST'
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_orders_1
+)
+SELECT
+  keys.region,
+  b_orders_1.c1 AS east_revenue
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_orders_1
+  ON b_orders_1.region IS NOT DISTINCT FROM keys.region
+|} : string
++--------+--------------+
+| region | east_revenue |
++--------+--------------+
+| EAST   |          150 |
+| WEST   |              |
++--------+--------------+
+
+# The predicate may read the home dataset too, and keeps its OR.
+executeLower("shop_model", {"metrics": ["small_or_west_revenue"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  AGG(orders.c1) AS small_or_west_revenue
+FROM shop_model.orders
+LEFT JOIN shop_model.customers
+  ON orders.customer_id = customers.customer_id
+WHERE
+  orders.amount < 60 OR customers.region = 'WEST'
+|} : string
++-----------------------+
+| small_or_west_revenue |
++-----------------------+
+|                    80 |
++-----------------------+
+
+# The query's filter and the predicate both apply, the predicate as one
+# condition: O2 only, not O3, whose amount fails the filter.
+executeLower("shop_model", {"metrics": ["small_or_west_revenue"], "filters": ["orders.amount > 40"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  AGG(orders.c1) AS small_or_west_revenue
+FROM shop_model.orders
+LEFT JOIN shop_model.customers
+  ON orders.customer_id = customers.customer_id
+WHERE
+  orders.amount > 40 AND (
+    orders.amount < 60 OR customers.region = 'WEST'
+  )
+|} : string
++-----------------------+
+| small_or_west_revenue |
++-----------------------+
+|                    50 |
++-----------------------+
+
+# A metric with a component with a predicate and one without: two
+# branches of orders, combined as in Section 5.5.
+executeLower("shop_model", {"dimensions": ["customers.region"], "metrics": ["east_share"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+-- orders.c2 is SUM(amount)
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    AGG(orders.c2) AS c2
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_orders_1 AS (
+  SELECT
+    customers.region,
+    AGG(orders.c1) AS c1
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  WHERE
+    customers.region = 'EAST'
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_orders_1
+)
+SELECT
+  keys.region,
+  CAST(b_orders_1.c1 AS DOUBLE) / b_orders.c2 AS east_share
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_orders_1
+  ON b_orders_1.region IS NOT DISTINCT FROM keys.region
+|} : string
++--------+------------+
+| region | east_share |
++--------+------------+
+| EAST   |        1.0 |
+| WEST   |            |
++--------+------------+
 
 # Components that are AGG(dataset.metric) need no new measure. The
 # metric's expression is evaluated after the branches are combined, so
@@ -690,8 +861,8 @@ lower("shop_model", {"metrics": ["order_less_return"]});
 > error: E_AMBIGUOUS_MEASURE_GRAIN: in metric order_less_return, the arguments of SUM(orders.amount - returns.amount) read datasets orders, returns
 lower("shop_model", {"metrics": ["row_count"]});
 > error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
-lower("shop_model", {"metrics": ["east_revenue"]});
-> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric east_revenue, the FILTER of SUM(orders.amount) FILTER(WHERE customers.region = 'EAST') reads a dataset other than orders
+lower("shop_model", {"metrics": ["revenue_of_returners"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric revenue_of_returners, the FILTER of SUM(orders.amount) FILTER(WHERE returns.amount > 0) reads returns, which orders does not reach
 lower("shop_model", {"dimensions": ["orders.order_id"], "metrics": ["returns.total_returns"]});
 > error: E_NO_PATH: metric returns.total_returns does not reach orders, the dataset of dimension orders.order_id, and nor does any other metric
 lower("shop_model", {"dimensions": ["customers.region"], "metrics": ["orders.total_revenue", "tickets.ticket_count"]});
@@ -899,11 +1070,16 @@ relationships:
   - {name: x_to_y, from: x, to: y, from_columns: [y_id], to_columns: [y_id]}
   - {name: y_to_x, from: y, to: x, from_columns: [x_id], to_columns: [x_id]}
   - {name: lines_to_d, from: Line-Items, to: d, from_columns: [d_id], to_columns: [d_id]}
+metrics:
+  - {name: a_count_one, expression: {sql: "COUNT(a.a_id) FILTER (WHERE d.name = 'one')"}}
 |_});
 
 lower("paths_model", {"dimensions": ["d.name"], "metrics": ["a.a_count"]});
 > error: E_AMBIGUOUS_PATH: 2 paths lead from a to d
 lower("paths_model", {"metrics": ["a.a_count"], "filters": ["d.name = 'one'"]});
+> error: E_AMBIGUOUS_PATH: 2 paths lead from a to d
+# A FILTER that reads d has the same two paths.
+lower("paths_model", {"metrics": ["a_count_one"]});
 > error: E_AMBIGUOUS_PATH: 2 paths lead from a to d
 lower("paths_model", {"dimensions": ["x.x_id", "y.y_id"]});
 > error: E_AMBIGUOUS_PATH: datasets x, y qualify as the anchor
