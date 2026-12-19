@@ -1752,8 +1752,7 @@ def test_exclude_in_an_identifier_or_comment_is_not_a_frame_exclusion() -> None:
 
 
 _NAMED_WINDOW_ERROR = (
-    "[SQL] ctx: a named window is not part of OSSIE_SQL_2026; "
-    "write the window inline, as in OVER (PARTITION BY ...)"
+    "[SQL] ctx: a named window is not part of OSSIE_SQL_2026; write the window inline, as in OVER (PARTITION BY ...)"
 )
 
 
