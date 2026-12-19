@@ -3768,7 +3768,10 @@ def validate_metric_aggregates(data: dict) -> list[str]:
 
     The expression is the operand of METRIC in the defining query of the
     dataset, which is an aggregate expression (relational_semantics.md,
-    Sections 3.5 and 5.1). AGG is an aggregate function (Section 6).
+    Sections 3.5 and 5.1). AGG is an aggregate function (Section 6). A
+    function that sqlglot does not know, such as LISTAGG, EVERY or a
+    user-defined aggregate, may be an aggregate, so an expression that calls
+    one without an OVER clause is not reported.
     """
     if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
         return []
@@ -3787,6 +3790,8 @@ def validate_metric_aggregates(data: dict) -> list[str]:
         context = expression.context(model_name)
         tree, _ = _parse_sql_expression(expression.text, expression.dialect, context)
         if tree is None or tree.find(exp.Agg) is not None or unwindowed_aggregates(tree, expression.text):
+            continue
+        if any(not _is_windowed(call) for call in tree.find_all(exp.Anonymous)):
             continue
         errors.append(
             f"[Scope] {context} has no aggregate function without an OVER clause. "

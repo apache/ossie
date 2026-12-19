@@ -6872,6 +6872,13 @@ def test_a_field_aggregate_fails_the_model() -> None:
         ("SUM(total_cents)", True),
         ("SUM(total_cents) / COUNT(*)", True),
         ("AGG(source.revenue)", True),
+        # A scalar function that the parser knows is not an aggregate.
+        ("ABS(total_cents)", False),
+        # A function that the parser does not know may be an aggregate.
+        ("EVERY(total_cents > 0)", True),
+        ("LISTAGG(total_cents, ',') WITHIN GROUP (ORDER BY total_cents)", True),
+        ("my_aggregate(total_cents)", True),
+        ("my_function(total_cents) OVER ()", False),
         # Only the portable expression is read.
         ({"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "total_cents"}]}, True),
     ],
