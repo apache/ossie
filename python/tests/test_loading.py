@@ -16,13 +16,15 @@
 # under the License.
 
 import json
+from datetime import date
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 import pytest
 import yaml
 from pydantic import ValidationError, ValidationInfo, model_validator
 
-from ossie import OssieSemanticModel
+from ossie import OssieMappingDocument, OssieOntologyModel, OssieSemanticModel
 
 _YAML_MODEL = """\
 version: 0.3.0.dev0
@@ -273,6 +275,17 @@ def test_a_leading_byte_order_mark_is_skipped(load, dump) -> None:
     assert json.loads(document.to_ossie_json()) == data
 
 
+def test_json_with_a_leading_byte_order_mark_preserves_decimal_values() -> None:
+    text = (
+        '\ufeff{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
+        '"ai_context":{"precise":1.0000000000000001}}'
+    )
+    model = OssieSemanticModel.from_ossie_json(text)
+    assert model.ai_context.precise == Decimal("1.0000000000000001")
+    with pytest.raises(json.JSONDecodeError):
+        OssieSemanticModel.from_ossie_json("\ufeff" + text)
+
+
 def test_json_entry_point_still_requires_json() -> None:
     with pytest.raises(json.JSONDecodeError):
         OssieSemanticModel.from_ossie_json(_YAML_MODEL)
@@ -298,6 +311,183 @@ def test_json_number_and_boolean_types_are_preserved() -> None:
     assert isinstance(document.ai_context.number, float)
     assert document.ai_context.flag is True
     assert document.ai_context.missing is None
+
+
+@pytest.mark.parametrize(
+    ("document_type", "document"),
+    [
+        (
+            OssieSemanticModel,
+            """{"version":"0.3.0.dev0","name":"sales","ai_context":{"precise":1.0000000000000001,"tiny":1e-400,"huge":1e400},"datasets":[{"name":"orders","source":"orders"}],"nonportable_extensions":[{"vendor_name":"TEST","data":{"normal":0.29,"large":9007199254740993.0}}]}""",
+        ),
+        (
+            OssieOntologyModel,
+            """{"version":"0.3.0.dev0","name":"events","annotations":{"precise":1.0000000000000001},"concepts":[{"name":"Event","type":"EntityType","annotations":{"tiny":1e-400}}]}""",
+        ),
+        (
+            OssieMappingDocument,
+            '{"version":"0.3.0.dev0","name":"sales_mapping",'
+            '"ontology_ref":{"name":"Sales"},"semantic_model_ref":{"name":"sales"},'
+            '"concept_mappings":[],"nonportable_extensions":[{"vendor_name":"TEST",'
+            '"data":{"precise":1.0000000000000001,"tiny":1e-400}}]}',
+        ),
+    ],
+    ids=["semantic-model", "ontology", "mapping"],
+)
+def test_json_open_objects_preserve_decimal_numbers(document_type, document: str) -> None:
+    """Open JSON objects retain exact numeric values after SDK loading and writing."""
+    round_tripped = document_type.from_ossie_json(document).to_ossie_json()
+
+    assert json.loads(round_tripped, parse_float=Decimal) == json.loads(document, parse_float=Decimal)
+
+
+@pytest.mark.parametrize("exponent", ["+1000000000000000000", "-10000000000000000000"])
+@pytest.mark.parametrize("loader", [OssieSemanticModel.from_ossie_json, OssieSemanticModel.from_ossie_yaml])
+@pytest.mark.parametrize("trap", [True, False])
+def test_out_of_range_decimal_is_rejected(loader, exponent: str, trap: bool) -> None:
+    # The same document is valid JSON and YAML. Underflow must not silently produce zero.
+    text = (
+        '{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
+        '"ai_context":{"value":1.0e' + exponent + '}}'
+    )
+    with localcontext() as context:
+        context.traps[InvalidOperation] = trap
+        with pytest.raises(ValueError, match="outside the supported decimal range"):
+            loader(text)
+
+
+@pytest.mark.parametrize("token", ["abc", "", "_"])
+def test_invalid_tagged_yaml_float_reports_invalid_syntax(token: str) -> None:
+    with pytest.raises(ValueError, match="could not convert string to float"):
+        OssieSemanticModel.from_ossie_yaml(f"value: !!float '{token}'")
+
+
+@pytest.mark.parametrize("token", ["nan", "Infinity", "-inf", "+NaN", " InFiNiTy ", ".nan", "-.inf"])
+def test_tagged_yaml_non_finite_float_reports_the_property(token: str) -> None:
+    with pytest.raises(ValueError) as error:
+        OssieSemanticModel.from_ossie_yaml(_YAML_MODEL + f"description: !!float '{token}'\n")
+    assert str(error.value) == "property holds a number JSON cannot represent, so it cannot round-trip: description"
+
+
+def test_tagged_yaml_float_with_whitespace_does_not_underflow_to_zero() -> None:
+    with pytest.raises(ValueError, match="outside the supported decimal range"):
+        OssieSemanticModel.from_ossie_yaml("value: !!float ' 1.0e-10000000000000000000 '")
+
+
+def test_yaml_export_preserves_a_decimal_and_a_numeric_looking_string() -> None:
+    document = OssieSemanticModel.from_ossie_json(
+        """{"version":"0.3.0.dev0","name":"1e3","datasets":[{"name":"orders","source":"orders"}],"ai_context":{"precise":1.0000000000000001}}"""
+    )
+    output = document.to_ossie_yaml()
+    root = yaml.compose(output)
+    assert isinstance(root, yaml.MappingNode)
+    name = next(value for key, value in root.value if key.value == "name")
+    assert name.value == "1e3"
+    assert name.tag == "tag:yaml.org,2002:str"
+    assert name.style in {"'", '"'}
+    ai_context = next(value for key, value in root.value if key.value == "ai_context")
+    assert isinstance(ai_context, yaml.MappingNode)
+    precise = next(value for key, value in ai_context.value if key.value == "precise")
+
+    assert precise.tag == "tag:yaml.org,2002:float"
+    assert precise.value == "1.0000000000000001"
+
+    reloaded = OssieSemanticModel.from_ossie_yaml(output)
+    assert reloaded.name == "1e3"
+    assert reloaded.ai_context.precise == Decimal("1.0000000000000001")
+
+
+def test_yaml_round_trip_preserves_decimal_and_enum() -> None:
+    document = OssieSemanticModel.from_ossie_yaml(
+        _YAML_MODEL
+        + "    fields: [{name: id, datatype: Integer, expression: {sql: id}}]\n"
+        + "ai_context: {precise: 1.0000000000000001}\n"
+    )
+
+    reloaded = OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml())
+
+    assert reloaded.datasets[0].fields[0].datatype.value == "Integer"
+    assert reloaded.ai_context.precise == Decimal("1.0000000000000001")
+
+
+def test_yaml_decimal_values_survive_export_and_reload() -> None:
+    text = _YAML_MODEL + (
+        "ai_context: {tiny: 1.0e-400, normal: 0.29}\n"
+        "nonportable_extensions: [{vendor_name: TEST, data: {large: 12345678901234567890.12345}}]\n"
+    )
+    original = OssieSemanticModel.from_ossie_yaml(text)
+    reloaded = OssieSemanticModel.from_ossie_yaml(original.to_ossie_yaml())
+    for document in (original, reloaded):
+        assert document.ai_context.tiny == Decimal("1e-400")
+        assert isinstance(document.ai_context.normal, float)
+        assert document.nonportable_extensions[0].data["large"] == Decimal("12345678901234567890.12345")
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), -float("inf")], ids=["nan", "inf", "-inf"])
+def test_nonfinite_float_writes_null_with_or_without_a_decimal(number: float) -> None:
+    for extras in ({}, {"precise": Decimal("1.0000000000000001")}):
+        document = OssieSemanticModel(
+            name="sales",
+            datasets=[{"name": "orders", "source": "orders"}],
+            ai_context={"nested": [number, 1.25], **extras},
+        )
+        expected = {"nested": [None, 1.25], **extras}
+        for reloaded in (
+            OssieSemanticModel.from_ossie_json(document.to_ossie_json()),
+            OssieSemanticModel.from_ossie_yaml(document.to_ossie_yaml()),
+        ):
+            assert reloaded.ai_context.model_dump(exclude_none=True) == expected
+
+
+def test_nonfinite_python_decimal_writes_valid_json() -> None:
+    document = OssieSemanticModel(
+        name="sales", datasets=[{"name": "orders", "source": "orders"}], ai_context={"number": Decimal("NaN")}
+    )
+    assert json.loads(document.to_ossie_json())["ai_context"]["number"] is None
+
+
+def test_json_decimal_round_trip_honors_json_formatting_options() -> None:
+    document = OssieSemanticModel.from_ossie_json(
+        """{"version":"0.3.0.dev0","name":"café","datasets":[{"name":"orders","source":"orders"}],"ai_context":{"precise":1.0000000000000001}}"""
+    )
+    output = document.to_ossie_json(indent=2, ensure_ascii=True)
+
+    assert "\n" in output
+    assert "caf\\u00e9" in output
+    assert json.loads(output, parse_float=Decimal)["ai_context"]["precise"] == Decimal("1.0000000000000001")
+
+
+def test_json_decimal_preserves_free_form_json_conversions() -> None:
+    document = OssieSemanticModel.model_validate(
+        {
+            "version": "0.3.0.dev0",
+            "name": "sales",
+            "datasets": [{"name": "orders", "source": "orders"}],
+            "ai_context": {
+                "precise": Decimal("1.0000000000000001"),
+                "when": date(2026, 1, 1),
+                "tags": {"a"},
+                "numbered": {1: "one"},
+            },
+        }
+    )
+
+    assert json.loads(document.to_ossie_json(), parse_float=Decimal)["ai_context"] == {
+        "precise": Decimal("1.0000000000000001"),
+        "when": "2026-01-01",
+        "tags": ["a"],
+        "numbered": {"1": "one"},
+    }
+
+
+def test_json_decimal_that_fits_a_float_stays_a_yaml_number() -> None:
+    document = OssieSemanticModel.from_ossie_json(
+        """{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],"ai_context":{"normal":0.29}}"""
+    )
+
+    assert document.ai_context.normal == 0.29
+    assert isinstance(document.ai_context.normal, float)
+    assert yaml.safe_load(document.to_ossie_yaml())["ai_context"]["normal"] == 0.29
 
 
 @pytest.mark.parametrize(
