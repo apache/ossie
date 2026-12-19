@@ -2094,9 +2094,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     # A window is written inline. An OSSIE_SQL_2026 expression has no WINDOW clause
     # to define a name, so OVER w and OVER (w ...) name nothing (OssieExpression.g4,
-    # overClause). sqlglot keeps that name as the Window's alias.
+    # overClause). sqlglot keeps that name as the Window's alias. AGG takes no OVER
+    # clause at all, so an AGG call gets that error: writing the window inline
+    # would not fix it.
+    agg_wrappers = (exp.Paren, exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
     for window in tree.find_all(exp.Window):
         if window.args.get("alias") is not None:
+            call = window.this
+            while isinstance(call, agg_wrappers):
+                call = call.this
+            if isinstance(call, exp.Agg) and (modifier := agg_call_modifier(call)):
+                return f"[SQL] {context}: AGG({call.this.sql()}) has {modifier}; AGG does not take one"
             return (
                 f"[SQL] {context}: a named window is not part of OSSIE_SQL_2026; "
                 f"write the window inline, as in OVER (PARTITION BY ...)"
