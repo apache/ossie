@@ -596,14 +596,14 @@ executeExpand(
 WITH joined AS (
   SELECT
     v.deptno AS deptno,
-    v.row_id AS v_k,
+    v."$row_id" AS v_k,
     v.sal AS v_sal
   FROM (
     SELECT
       empno,
       deptno,
       sal,
-      ROW_NUMBER() OVER () AS row_id
+      ROW_NUMBER() OVER () AS "$row_id"
     FROM scott.emp
   ) AS v
   JOIN scott.pet AS p

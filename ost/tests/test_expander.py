@@ -752,13 +752,21 @@ def test_a_join_does_not_repeat_the_rows_of_a_measure_that_a_view_defines(staff_
         "select a.deptno, agg(a.m), agg(a.n), agg(b.n) from v as a join v as b on a.deptno = b.deptno group by a.deptno",
         catalog,
     )
-    assert "ROW_NUMBER() OVER () AS row_id" in expanded
+    assert 'ROW_NUMBER() OVER () AS "$row_id"' in expanded
     assert sorted(staff_connection.execute(expanded).fetchall()) == [(10, 30, 2, 2), (20, 40, 1, 1)]
-    # The row id takes a name that the view does not use.
-    catalog.add_view("w", "select deptno as row_id, METRIC(SUM(sal)) as m from scott.emp")
-    expanded = expand("select a.row_id, agg(a.m) from w as a join w as b on a.row_id = b.row_id group by a.row_id", catalog)
-    assert "ROW_NUMBER() OVER () AS row_id_2" in expanded
-    assert sorted(staff_connection.execute(expanded).fetchall()) == [(10, 30), (20, 40)]
+
+
+@pytest.mark.parametrize("items", ["deptno AS row_id", "deptno AS ROW_ID", "*", 'deptno AS "$ROW_ID"'])
+def test_the_row_id_of_a_view_that_defines_a_measure_is_not_a_column_of_the_view(items, staff_connection):
+    # The view has a column named row_id, which a star hides, or a
+    # column with the name of the row id in another case. Two rows of
+    # the view have the same value in that column.
+    staff_connection.execute("CREATE TABLE staff AS SELECT deptno AS row_id, sal FROM scott.emp")
+    catalog = staff_catalog()
+    catalog.add_view("w", f"select {items}, METRIC(COUNT(*)) as n from {'staff' if items == '*' else 'scott.emp'}")
+    expanded = expand("select agg(a.n) from w as a join w as b on true", catalog)
+    assert ('AS "$row_id_2"' in expanded) == ("$" in items)
+    assert staff_connection.execute(expanded).fetchall() == [(3,)]
 
 
 def test_a_join_of_a_subquery_that_passes_a_measure_through_is_not_supported_yet():

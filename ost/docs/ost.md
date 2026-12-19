@@ -579,7 +579,7 @@ that are deterministic:
   `spine` has one row per group; and each `AGG(m)` becomes a
   correlated subquery that reduces the group's joined rows to one
   per row-identity key of *m*'s relation (its dataset's
-  `primary_key`, or a column `row_id` that the expansion adds to
+  `primary_key`, or a column `"$row_id"` that the expansion adds to
   number the rows of a relation that defines *m* with `METRIC()`),
   then applies *m*'s aggregate.
 

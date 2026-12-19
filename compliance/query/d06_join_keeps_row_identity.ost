@@ -170,14 +170,14 @@ executeExpand(
 WITH joined AS (
   SELECT
     s.deptno AS deptno,
-    s.row_id AS s_k,
+    s."$row_id" AS s_k,
     s.sal AS s_sal
   FROM (
     SELECT
       empno,
       deptno,
       sal,
-      ROW_NUMBER() OVER () AS row_id
+      ROW_NUMBER() OVER () AS "$row_id"
     FROM scott.emp
   ) AS s
   JOIN scott.pet AS p

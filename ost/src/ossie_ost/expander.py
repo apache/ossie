@@ -717,8 +717,12 @@ def _row_id(
         return None
     if output.row_id is None:
         select = output.defines
-        taken = [item.alias_or_name for item in select.expressions] + [name for name in output.columns if name]
-        output.row_id = find_new_name(taken, "row_id")
+        # DuckDB reads a name without regard to case, and reads a name that
+        # two columns have as the first of them. A star forwards columns
+        # whose names are not known here, so the name starts with a
+        # character that only a quoted name can start with.
+        taken = {name.lower() for name in [item.alias_or_name for item in select.expressions] + output.columns if name}
+        output.row_id = find_new_name(taken, "$row_id")
         select.append("expressions", exp.alias_(exp.Window(this=exp.RowNumber()), output.row_id))
     return output.row_id
 
