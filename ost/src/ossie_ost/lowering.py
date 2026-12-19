@@ -692,9 +692,34 @@ class _Lowerer:
 
     def _empty_of_metric(self, dataset: OssieDataset, metric: OssieMetric) -> exp.Expression | None:
         tree = _parse_expression(metric.expression)
-        _check_aggregate_nesting(tree, f"{dataset.name}.{metric.name}")
-        _check_window_names(tree, f"{dataset.name}.{metric.name}")
+        self._check_metric(dataset, metric, tree, set())
         return self._empty(tree, dataset)
+
+    def _check_metric(self, dataset: OssieDataset, metric: OssieMetric, tree: exp.Expression, seen: set[int]) -> None:
+        """Check a dataset metric, and each metric that it reads through AGG.
+
+        ``_empty`` replaces an aggregate whole, so it does not reach an AGG
+        in the argument of a windowed aggregate, as in ``SUM(AGG(m)) OVER ()``.
+        This walks the whole expression instead. Subqueries are left to the
+        database, as in ``_check_aggregate_nesting``. ``seen`` holds the
+        metrics already checked, so a metric that reads itself ends the walk.
+        """
+        seen.add(id(metric))
+        name = f"{dataset.name}.{metric.name}"
+        _check_aggregate_nesting(tree, name)
+        _check_window_names(tree, name)
+        for node in tree.walk(bfs=False, prune=lambda n: isinstance(n, exp.Query)):
+            if isinstance(node, exp.Agg):
+                r = self._agg_metric(node, dataset)
+                if r is not None and id(r.metric) not in seen:
+                    self._check_metric(r.dataset, r.metric, _parse_expression(r.metric.expression), seen)
+
+    def _agg_metric(self, call: exp.Agg, dataset: OssieDataset) -> Ref | None:
+        """Return the dataset metric that ``call``, in a metric of ``dataset``, reads, or None."""
+        r = self.model.resolve_column(call.this)
+        if r is None and isinstance(call.this, exp.Column) and not call.this.table:
+            r = self.model.resolve((dataset.name, call.this.name))
+        return r if r is not None and r.kind == "dataset_metric" else None
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:
         """Return the empty-input value of an aggregate expression, or None if it is NULL.
@@ -708,10 +733,8 @@ class _Lowerer:
                 return node
             call = node.this if isinstance(node, exp.Filter) else node
             if isinstance(call, exp.Agg):
-                r = self.model.resolve_column(call.this)
-                if r is None and isinstance(call.this, exp.Column) and not call.this.table:
-                    r = self.model.resolve((dataset.name, call.this.name))
-                if r is None or r.kind != "dataset_metric":
+                r = self._agg_metric(call, dataset)
+                if r is None:
                     raise ValueError(f"lowering does not support {call.sql(dialect=Sql)} yet")
                 value = self._empty_of_metric(r.dataset, r.metric)
                 return value.copy() if value is not None else exp.null()
