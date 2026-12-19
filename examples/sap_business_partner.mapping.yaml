@@ -81,18 +81,18 @@ concept_mappings:
             expression: "CUSTOMER_SALES_AREA.DIVISION"
     link_mappings:
       # The unary flag holds for exactly those sales-area records whose
-      # delivery block code is non-blank: a filtered referent expression,
-      # the same shape as `FLIGHT.id WHERE ( FLIGHT.cancelled == TRUE )`.
+      # delivery block code is non-blank: a conditional SQL expression that
+      # yields NULL for unblocked rows.
       - object_mapping:
           referent_mappings:
             - relationship: customer
               referent_mappings:
                 - relationship: BusinessPartner.nr
-                  expression: "CUSTOMER_SALES_AREA.BUSINESS_PARTNER WHERE ( CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' )"
+                  expression: "CASE WHEN CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' THEN CUSTOMER_SALES_AREA.BUSINESS_PARTNER END"
             - relationship: sales_org
-              expression: "CUSTOMER_SALES_AREA.SALES_ORG WHERE ( CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' )"
+              expression: "CASE WHEN CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' THEN CUSTOMER_SALES_AREA.SALES_ORG END"
             - relationship: channel
-              expression: "CUSTOMER_SALES_AREA.DISTR_CHANNEL WHERE ( CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' )"
+              expression: "CASE WHEN CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' THEN CUSTOMER_SALES_AREA.DISTR_CHANNEL END"
             - relationship: division
-              expression: "CUSTOMER_SALES_AREA.DIVISION WHERE ( CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' )"
+              expression: "CASE WHEN CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' THEN CUSTOMER_SALES_AREA.DIVISION END"
         relationship: delivery_blocked

@@ -758,16 +758,18 @@ def _cross_check(tmp_path, mapping_schema, mapping) -> list[str]:
     return _VALIDATE.validate_document(mapping, mapping_schema, tmp_path)
 
 
-def test_split_flights_mapping_cross_checks_against_its_documents(offline, mapping_schema):
-    mapping = yaml.safe_load((_REPO / "examples/flights.mapping.yaml").read_text())
+@pytest.mark.parametrize(
+    "mapping_file",
+    [
+        "examples/flights.mapping.yaml",
+        "examples/people.mapping.yaml",
+        "examples/sap_business_partner.mapping.yaml",
+    ],
+)
+def test_split_mapping_examples_cross_check_against_their_documents(offline, mapping_schema, mapping_file):
+    mapping = yaml.safe_load((_REPO / mapping_file).read_text())
 
-    diagnostics = _VALIDATE.validate_document(mapping, mapping_schema, _REPO / "examples")
-
-    # Two Flight link mappings filter with "FLIGHT.id WHERE ( ... == TRUE )", which is
-    # not a SQL expression, so their fields are skipped with a warning and nothing fails.
-    assert [type(d) for d in diagnostics] == [_VALIDATE.ValidationWarning] * 2
-    assert all("expression does not parse as a SQL expression" in d for d in diagnostics)
-    assert all("concept_mappings -> 8 -> link_mappings -> " in d for d in diagnostics)
+    assert _VALIDATE.validate_document(mapping, mapping_schema, _REPO / "examples") == []
 
 
 def test_mapping_cross_checks_accept_resolving_references(offline, mapping_schema, tmp_path):
