@@ -80,7 +80,7 @@ Changes that target `0.4.0`, the release after `0.3.0`.
 
 | Merged (UTC) | Area / source | Change and rationale | Impact on producers and consumers |
 | --- | --- | --- | --- |
-| 2027-01-09 | Relational interface [#1074](https://github.com/apache/ossie/pull/1074) | **A dataset has a defining query.** Section 3.5 defines the relation of a dataset as an unaggregated `SELECT` over the dataset's `source`, with a select item for each field and a `METRIC()` select item for each dataset-scoped metric ([dev@ discussion](https://lists.apache.org/thread/4ll71d1mo9qxfb3l5josykgd22g6m1sj)). | **Validation becomes stricter.** A dataset-scoped metric's portable expression must be an aggregate expression, so `sql: deptno` is rejected. Other documents need no change. A query over a dataset and the same query over its defining query must agree (conformance criterion C7). See [a dataset as a query](../core-spec/relational_semantics.md#35-a-dataset-as-a-query). |
+| 2027-01-09 | Relational interface [#1074](https://github.com/apache/ossie/pull/1074) | **A dataset has a defining query.** Section 3.5 defines the relation of a dataset as an unaggregated `SELECT` over the dataset's `source`, with a select item for each field and a `METRIC()` select item for each dataset-scoped metric ([dev@ discussion](https://lists.apache.org/thread/4ll71d1mo9qxfb3l5josykgd22g6m1sj)). | Additive; existing documents need no change. A query over a dataset and the same query over its defining query must agree (conformance criterion C7). See [a dataset as a query](../core-spec/relational_semantics.md#35-a-dataset-as-a-query). |
 
 ## Semi-automated discovery and upkeep
 

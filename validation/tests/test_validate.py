@@ -6862,39 +6862,6 @@ def test_a_field_aggregate_fails_the_model() -> None:
     assert not isinstance(findings[0], _VALIDATE.ValidationWarning)
 
 
-@pytest.mark.parametrize(
-    ("expression", "valid"),
-    [
-        ("total_cents", False),
-        ("total_cents * 2", False),
-        # A window function yields one value for each row.
-        ("SUM(total_cents) OVER ()", False),
-        ("SUM(total_cents)", True),
-        ("SUM(total_cents) / COUNT(*)", True),
-        ("AGG(source.revenue)", True),
-        # A scalar function that the parser knows is not an aggregate.
-        ("ABS(total_cents)", False),
-        # A function that the parser does not know may be an aggregate.
-        ("EVERY(total_cents > 0)", True),
-        ("LISTAGG(total_cents, ',') WITHIN GROUP (ORDER BY total_cents)", True),
-        ("my_aggregate(total_cents)", True),
-        ("my_function(total_cents) OVER ()", False),
-        # Only the portable expression is read.
-        ({"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "total_cents"}]}, True),
-    ],
-)
-def test_a_dataset_metric_without_an_aggregate_fails_the_model(expression: str | dict, valid: bool) -> None:
-    # relational_semantics.md, Section 3.5.
-    document = _renamed_model()
-    expression = {"sql": expression} if isinstance(expression, str) else expression
-    document["datasets"][0]["metrics"] = [{"name": "revenue", "expression": expression}]
-    findings = _VALIDATE.validate_metric_aggregates(document)
-
-    assert (findings == []) == valid, findings
-    assert findings == [finding for finding in _VALIDATE.validate_semantic_model(document) if "no aggregate" in finding]
-    assert all(finding.startswith("[Scope] Metric 'orders.revenue' in model 'm' (OSSIE_SQL_2026)") for finding in findings)
-
-
 def test_warns_on_metric_with_unqualified_field_reference() -> None:
     document = _renamed_model()
     document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(total_usd)"
