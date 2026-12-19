@@ -585,8 +585,9 @@ that are deterministic:
 
   The expander does not support, yet: a `METRIC()` item without an
   alias; `METRIC()` in a `SELECT` that joins relations; fields whose
-  expression is other than their name; in a join, measures that a
-  subquery passes through or derives, plain
+  expression is other than their name; in a join, a measure of a
+  dataset that has no `primary_key`, measures that a subquery passes
+  through or derives, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
   evaluating them.
