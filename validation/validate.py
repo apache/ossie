@@ -3763,6 +3763,39 @@ def validate_field_aggregates(data: dict) -> list[str]:
     return errors
 
 
+def validate_metric_aggregates(data: dict) -> list[str]:
+    """Report a dataset-scoped metric whose portable expression has no aggregate.
+
+    The expression is the operand of METRIC in the defining query of the
+    dataset, which is an aggregate expression (relational_semantics.md,
+    Sections 3.5 and 5.1). AGG is an aggregate function (Section 6).
+    """
+    if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
+        return []
+
+    model_name = data.get("name", "<unnamed>")
+    errors = []
+    for expression in iter_expressions(data):
+        if (
+            expression.kind != "dataset_metric"
+            or expression.dialect != PORTABLE_DIALECT
+            or not isinstance(expression.text, str)
+            or not expression.text
+            or expression.opaque
+        ):
+            continue
+        context = expression.context(model_name)
+        tree, _ = _parse_sql_expression(expression.text, expression.dialect, context)
+        if tree is None or tree.find(exp.Agg) is not None or unwindowed_aggregates(tree, expression.text):
+            continue
+        errors.append(
+            f"[Scope] {context} has no aggregate function without an OVER clause. "
+            f"A dataset-scoped metric expression is an aggregate expression: "
+            f"aggregate the rows, or define the expression as a field."
+        )
+    return errors
+
+
 def as_list(value: object) -> list:
     """Return the items of a list, or nothing for shapes that already failed the schema."""
     return value if isinstance(value, list) else []
@@ -3864,6 +3897,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_field_scoping(data))
     errors.extend(validate_agg_placement(data))
     errors.extend(validate_field_aggregates(data))
+    errors.extend(validate_metric_aggregates(data))
     errors.extend(validate_sql(data))
     errors.extend(validate_metric_agreement(data))
     errors.extend(validate_dataset_sources(data))

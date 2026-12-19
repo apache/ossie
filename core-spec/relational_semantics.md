@@ -268,6 +268,8 @@ following select items:
 - For each field: `<expression> AS <name>`.
 - For each dataset-scoped metric: `METRIC(<expression>) AS <name>`.
 
+A dataset-scoped metric's portable expression MUST be an aggregate expression (Section 5.1).
+
 Field and source references are expanded according to
 [Name Resolution](spec.md#name-resolution). No select item references another select item's alias.
 
