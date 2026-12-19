@@ -614,9 +614,14 @@ because the rules are fixed a converter can emit it:
 | `ACOS` | `ACOS(x)` | Arc cosine |
 | `ATAN` | `ATAN(x)` | Arc tangent |
 | `ATAN2` | `ATAN2(y, x)` | Arc tangent of y/x |
+| `SINH` | `SINH(x)` | Hyperbolic sine |
+| `COSH` | `COSH(x)` | Hyperbolic cosine |
+| `TANH` | `TANH(x)` | Hyperbolic tangent |
 | `RADIANS` | `RADIANS(degrees)` | Convert degrees to radians |
 | `DEGREES` | `DEGREES(radians)` | Convert radians to degrees |
 | `PI` | `PI()` | Value of π |
+
+Where an implementation supports `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `SINH`, `COSH`, and `TANH`, they follow SQL:2016 (ISO/IEC 9075-2:2016) optional feature T622, Trigonometric functions. `SINH(x)`, `COSH(x)`, and `TANH(x)` are the hyperbolic sine, cosine, and tangent of `x`, where `x` is a number, not an angle. A NULL argument gives a NULL result. `ATAN2` and the inverse hyperbolic functions are not part of T622. The result of an overflow (such as `COSH(1000)`) or of an argument outside a function's domain (such as `ASIN(2)`) is not specified yet; the T622 reference does not imply a particular error or value for these cases.
 
 ### Comparison Functions (REQUIRED)
 
@@ -876,4 +881,5 @@ tooling aid; where it and this document differ, this document is authoritative.
 ## References
 
 - [SQL:2003 Standard](https://www.iso.org/standard/34132.html) (ISO/IEC 9075-2:2003)  
+- [SQL:2016 Standard](https://www.iso.org/standard/63556.html) (ISO/IEC 9075-2:2016)  
 - [SQL:2023 Standard](https://www.iso.org/standard/76584.html) (ISO/IEC 9075-2:2023)  
