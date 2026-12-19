@@ -1,0 +1,61 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: "0.3.0.dev0"
+name: procurement_fulfillment_mapping
+description: >
+  Maps each order line and supplier by its own identifier. The two supplier
+  code fields populate the values used to derive PurchaseOrderLine.supplier.
+ontology_ref:
+  name: procurement
+  iri: ./procurement_fulfillment.ontology.yaml
+semantic_model_ref:
+  name: procurement_fulfillment
+  iri: ./procurement_fulfillment.semantic_model.yaml
+
+concept_mappings:
+  - concept: Supplier
+    object_mappings:
+      - expression: suppliers.supplier_id
+    link_mappings:
+      - object_mapping: {expression: suppliers.supplier_id}
+        children:
+          - relationship: code
+            object_mapping: {expression: suppliers.supplier_code}
+          - relationship: name
+            object_mapping: {expression: suppliers.supplier_name}
+
+  - concept: PurchaseOrderLine
+    object_mappings:
+      - expression: order_lines.line_id
+    link_mappings:
+      - object_mapping: {expression: order_lines.line_id}
+        children:
+          - relationship: supplier_code
+            object_mapping: {expression: order_lines.supplier_code}
+          - relationship: status
+            object_mapping: {expression: order_lines.status}
+          - relationship: planned_receipt_date
+            object_mapping: {expression: order_lines.planned_receipt_date}
+          - relationship: item_code
+            object_mapping: {expression: order_lines.item_code}
+          - relationship: ordered_quantity
+            object_mapping: {expression: order_lines.ordered_qty}
+          - relationship: accepted_quantity
+            object_mapping: {expression: order_lines.accepted_qty}
+          - relationship: needs_review
+            object_mapping: {expression: order_lines.needs_review}
