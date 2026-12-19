@@ -659,47 +659,205 @@ datasets:
 
 
 @pytest.mark.parametrize(
-    "sql",
+    "sql, expected",
     [
-        "select deptno, METRIC(SUM(sal)) as m from scott.emp",
-        # Function names are case insensitive, and the reservation covers
-        # every capitalization.
-        "select deptno, metric(sum(sal)) as m from scott.emp",
-        "select agg(METRIC(SUM(sal))) from scott.emp",
-        "select deptno, METRIC(SUM(sal)) as m from m.staff",
-        "with t as (select METRIC(SUM(sal)) as m from scott.emp) select agg(m) from t",
-        # Anywhere in the query, not only in its own select list.
-        "select 1 from (select METRIC(SUM(sal)) as m from scott.emp) t",
-        "select 1 from scott.emp union all select METRIC(SUM(sal)) from scott.emp",
-        "select deptno from scott.emp where METRIC(SUM(sal)) > 0",
+        (
+            "select deptno, agg(m) from (select deptno, METRIC(SUM(sal)) as m from scott.emp) t group by deptno",
+            [(10, 30), (20, 40)],
+        ),
+        # Function names are case insensitive.
+        ("select agg(m) from (select metric(sum(sal)) as m from scott.emp) t", [(70,)]),
+        ("with t as (select METRIC(SUM(sal)) as m from scott.emp) select agg(m) from t", [(70,)]),
+        # A WHERE clause of the SELECT that defines the measure restricts its rows.
+        ("select agg(m) from (select METRIC(COUNT(*)) as m from scott.emp where deptno = 10) t", [(2,)]),
+        # A query that never names the measure is unaffected by it.
+        ("select count(*) from (select deptno, METRIC(SUM(sal)) as m from scott.emp) t", [(3,)]),
+        # The operand reads the columns of the FROM clause, not the SELECT
+        # aliases: sal here is the column, although an item has its name.
+        ("select agg(m) from (select sal * 2 as sal, METRIC(SUM(sal)) as m from scott.emp) t", [(70,)]),
+        ("select sum(sal), agg(m) from (select sal * 2 as sal, METRIC(SUM(sal)) as m from scott.emp) t", [(140, 70)]),
+        # A qualifier of the relation is not in scope where the measure is evaluated.
+        ("select agg(m) from (select METRIC(SUM(e.sal)) as m from scott.emp as e) t", [(70,)]),
+        # Over a relation of a model, the operand reads the dataset's fields,
+        # and AGG reads its measures, which makes a derived measure
+        # (relational_semantics.md, Section 5.2).
+        ("select agg(m) from (select METRIC(MAX(sal)) as m from m.staff) t", [(40,)]),
+        ("select agg(m) from (select METRIC(AGG(sum_sal) - MAX(sal)) as m from m.staff) t", [(30,)]),
+        (
+            "select deptno, agg(m) from (select deptno, METRIC(AGG(sum_sal) * 2) as m from m.staff) t group by deptno",
+            [(10, 60), (20, 80)],
+        ),
     ],
 )
-def test_metric_in_a_query_is_rejected(sql):
-    # METRIC defines a measure (relational_semantics.md 5.1), which the
-    # expander does not support yet. It used to reach the expansion as
-    # written, and the database answered that it has no such function.
-    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
+def test_metric_defines_a_measure(sql, expected, staff_connection):
+    # relational_semantics.md, Section 5.1: METRIC(e) AS m, a complete
+    # select item of an unaggregated SELECT, defines the measure m.
+    # scott.emp here is (10, 10), (10, 20), (20, 40).
+    assert sorted(staff_connection.execute(expand(sql, staff_catalog())).fetchall()) == expected
+
+
+@pytest.mark.parametrize(
+    "sql, message",
+    [
+        # METRIC is a complete select item of an unaggregated SELECT.
+        ("select agg(METRIC(SUM(sal))) from scott.emp", "METRIC must be a complete select item"),
+        ("select METRIC(SUM(sal)) + 1 as m from scott.emp", "METRIC must be a complete select item"),
+        ("select deptno from scott.emp where METRIC(SUM(sal)) > 0", "METRIC must be a complete select item"),
+        ("select deptno, METRIC(SUM(sal)) as m from scott.emp group by deptno", "METRIC must be a complete select item"),
+        ("select METRIC(SUM(sal)) as m, count(*) as n from scott.emp", "METRIC must be a complete select item"),
+        ("select METRIC(SUM(sal)) as m, agg(sum_sal) as n from m.staff", "METRIC must be a complete select item"),
+        # Its operand is one aggregate expression, which does not contain METRIC.
+        ("select METRIC(sal) as m from scott.emp", "must be an aggregate expression"),
+        ("select METRIC(SUM(sal), 1) as m from scott.emp", "METRIC takes one aggregate expression"),
+        ("select METRIC(METRIC(SUM(sal))) as m from scott.emp", "METRIC must be a complete select item"),
+        ("select METRIC(AGG(nope)) as m from m.staff", "unknown measure nope"),
+        # The measure is unevaluated, as a measure of a model is.
+        ("select distinct METRIC(SUM(sal)) as m from scott.emp", "DISTINCT over unevaluated measure m"),
+        (
+            "select deptno, 0 as m from scott.emp union all select deptno, METRIC(SUM(sal)) as m from scott.emp",
+            "UNION ALL over unevaluated measure m",
+        ),
+        # Not supported yet.
+        ("select METRIC(SUM(sal)) from scott.emp", "METRIC select item without an alias"),
+        ("select METRIC(SUM(sal)) as m from scott.emp join scott.emp as e using (deptno)", "METRIC over a join"),
+        ("select METRIC(SUM(1)) as m", "METRIC over a join, or without a FROM clause"),
+        ("select METRIC(SUM(v)) as m from m.staff unpivot (v for k in (deptno, sal))", "METRIC over PIVOT or UNPIVOT"),
+    ],
+)
+def test_metric_out_of_place_is_rejected(sql, message):
+    with pytest.raises(ValueError, match=message):
         expand(sql, staff_catalog())
 
 
-@pytest.mark.parametrize("relation", ["v", "nested", "(select deptno from v) t", "v as renamed"])
-def test_metric_in_a_view_is_rejected_when_the_view_is_read(relation):
+@pytest.mark.parametrize("relation", ["v", "nested", "(select deptno, m from v) t", "v as renamed"])
+def test_a_view_defines_a_measure(relation, staff_connection):
     catalog = staff_catalog()
     catalog.add_view("v", "select deptno, METRIC(SUM(sal)) as m from scott.emp")
-    catalog.add_view("nested", "select deptno from v")
-    # The measure is unusable: AGG(m) reported that it could not be
-    # evaluated. Worse, a query that never names it expanded with METRIC
-    # inside the view's subquery, so one METRIC broke every query over it,
-    # and a view that reads that view carried it on.
-    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
-        expand(f"select deptno from {relation}", catalog)
+    catalog.add_view("nested", "select deptno, m from v")
+    expanded = expand(f"select deptno, agg(m) from {relation} group by deptno", catalog)
+    assert sorted(staff_connection.execute(expanded).fetchall()) == [(10, 30), (20, 40)]
+    # A query that never names the measure reads the view's other columns.
+    expanded = expand(f"select deptno from {relation}", catalog)
+    assert sorted(staff_connection.execute(expanded).fetchall()) == [(10,), (10,), (20,)]
+
+
+def test_a_join_does_not_repeat_the_rows_of_a_measure_that_a_view_defines(staff_connection):
+    # Each row of the view is a source row of the measure (Section 5.1).
+    # The view declares no key, so the expansion numbers its rows, the
+    # synthesized id of Section 3.2. The two rows of department 10 have
+    # the same deptno, and the self-join repeats each of them twice.
+    catalog = staff_catalog()
+    catalog.add_view("v", "select deptno, METRIC(SUM(sal)) as m, METRIC(COUNT(*)) as n from scott.emp")
+    expanded = expand(
+        "select a.deptno, agg(a.m), agg(a.n), agg(b.n) from v as a join v as b on a.deptno = b.deptno group by a.deptno",
+        catalog,
+    )
+    assert 'ROW_NUMBER() OVER () AS "$row_id"' in expanded
+    assert sorted(staff_connection.execute(expanded).fetchall()) == [(10, 30, 2, 2), (20, 40, 1, 1)]
+
+
+@pytest.mark.parametrize("items", ["deptno AS row_id", "deptno AS ROW_ID", "*", 'deptno AS "$ROW_ID"'])
+def test_the_row_id_of_a_view_that_defines_a_measure_is_not_a_column_of_the_view(items, staff_connection):
+    # The view has a column named row_id, which a star hides, or a
+    # column with the name of the row id in another case. Two rows of
+    # the view have the same value in that column.
+    staff_connection.execute("CREATE TABLE staff AS SELECT deptno AS row_id, sal FROM scott.emp")
+    catalog = staff_catalog()
+    catalog.add_view("w", f"select {items}, METRIC(COUNT(*)) as n from {'staff' if items == '*' else 'scott.emp'}")
+    expanded = expand("select agg(a.n) from w as a join w as b on true", catalog)
+    assert ('AS "$row_id_2"' in expanded) == ("$" in items)
+    assert staff_connection.execute(expanded).fetchall() == [(3,)]
+
+
+def test_a_join_of_a_subquery_that_passes_a_measure_through_is_not_supported_yet():
+    # The rows of the outer view are not the source rows of the measure.
+    catalog = staff_catalog()
+    catalog.add_view("v", "select deptno, METRIC(SUM(sal)) as m from scott.emp")
+    catalog.add_view("nested", "select deptno, m from v")
+    with pytest.raises(ValueError, match="does not support a join of a subquery with measures yet"):
+        expand("select a.deptno, agg(a.m) from nested as a join scott.emp as b on a.deptno = b.deptno group by a.deptno", catalog)
+
+
+def derived_catalog():
+    catalog = staff_catalog()
+    catalog.add_view("v", "select deptno, METRIC(SUM(sal)) as m from scott.emp")
+    catalog.add_model(
+        "d",
+        """
+version: 0.3.0.dev0
+name: d
+datasets:
+  - name: pay
+    source: v
+    fields:
+      - name: deptno
+        expression:
+          sql: deptno
+    metrics:
+      - name: total
+        expression:
+          sql: AGG(source.m)
+      - name: per_row
+        expression:
+          sql: AGG(source.m) / COUNT(*)
+      - name: unreadable
+        expression:
+          sql: METRIC(AGG(source.m))
+  - name: plain
+    source: scott.emp
+    metrics:
+      - name: total
+        expression:
+          sql: AGG(source.m)
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        ("select agg(total) from d.pay", [(70,)]),
+        ("select deptno, agg(total), agg(per_row) from d.pay group by deptno", [(10, 30, 15), (20, 40, 40)]),
+        ("select deptno, agg(p.total) from d.pay as p where deptno = 10 group by deptno", [(10, 30)]),
+        # A query that evaluates no metric reads the fields.
+        ("select deptno from d.pay", [(10,), (10,), (20,)]),
+        # A view may read the dataset.
+        ("select agg(total) from over_pay", [(70,)]),
+        # A clause of the reference to the dataset applies to the defining query.
+        ("select count(*) from d.pay tablesample reservoir (2 rows)", [(2,)]),
+        ("select * from d.pay pivot (agg(total) for deptno in (10, 20))", [(30, 40)]),
+    ],
+)
+def test_a_dataset_metric_evaluates_a_measure_of_the_source(sql, expected, staff_connection):
+    # core-spec/spec.md, Metric Scoping, rules 7 and 8: AGG(source.measure)
+    # composes a measure of the source, here the view v, into the metric.
+    # The expander reads such a dataset through its defining query
+    # (relational_semantics.md, Section 3.5).
+    catalog = derived_catalog()
+    catalog.add_view("over_pay", "select deptno, total from d.pay")
+    assert sorted(staff_connection.execute(expand(sql, catalog)).fetchall()) == expected
+
+
+def test_a_dataset_metric_cannot_evaluate_a_column_that_is_not_a_measure():
+    # Rule 9: the consumer rejects AGG on a column that is not a measure
+    # of the source. scott.emp has no measures.
+    with pytest.raises(ValueError, match="unknown measure m"):
+        expand("select agg(total) from d.plain", derived_catalog())
+
+
+def test_a_metric_that_cannot_be_read_leaves_a_derived_dataset_alone():
+    catalog = derived_catalog()
+    assert "SUM(sal)" in expand("select agg(total) from d.pay", catalog)
+    with pytest.raises(ValueError, match="unknown measure unreadable"):
+        expand("select agg(unreadable) from d.pay", catalog)
 
 
 def test_a_quoted_call_is_a_call_to_the_reserved_name():
     # Quoting the name does not make it another function, and the
     # diagnostic names the call as the query wrote it.
-    with pytest.raises(ValueError, match=r'does not support METRIC yet: "METRIC"\(SUM\(sal\)\)'):
-        expand('select "METRIC"(SUM(sal)) as m from scott.emp', staff_catalog())
+    with pytest.raises(ValueError, match=r'METRIC must be a complete select item.*: "METRIC"\(SUM\(sal\)\)'):
+        expand('select "METRIC"(SUM(sal)) + 1 as m from scott.emp', staff_catalog())
 
 
 @pytest.mark.parametrize(
@@ -721,7 +879,7 @@ def test_a_qualified_call_is_the_databases_function(sql, expected):
 
 def test_an_unqualified_table_function_of_that_name_is_still_rejected():
     # The name is reserved wherever a query writes it unqualified.
-    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
+    with pytest.raises(ValueError, match=r"METRIC must be a complete select item.*: METRIC\(5\)"):
         expand("select x from metric(5)", staff_catalog())
 
 
@@ -785,15 +943,17 @@ def test_the_last_entry_of_a_dialect_wins():
 
 
 @pytest.mark.parametrize("relation", ["v", "nested"])
-def test_a_view_is_checked_even_in_generated_sql(relation):
+def test_a_view_defines_a_measure_even_in_generated_sql(relation, staff_connection):
     # The lowering may read a view, through a subquery of a model-scoped
-    # metric. A view holds a query that a person wrote, so METRIC is
-    # reserved in it whatever wrote the query that reads it.
+    # metric. A view holds a query that a person wrote, so its METRIC
+    # call defines a measure whatever wrote the query that reads it, and
+    # although the database has a function of that name here.
+    staff_connection.execute("CREATE MACRO metric(x) AS x * 2")
     catalog = staff_catalog()
     catalog.add_view("v", "select METRIC(SUM(sal)) as m from scott.emp")
     catalog.add_view("nested", "select m from v")
-    with pytest.raises(ValueError, match="does not support METRIC yet: METRIC"):
-        expand(f"select 1 from {relation}", catalog, generated=True)
+    expanded = expand(f"select agg(m) from {relation}", catalog, generated=True)
+    assert staff_connection.execute(expanded).fetchall() == [(70,)]
 
 
 @pytest.mark.parametrize(
@@ -812,12 +972,14 @@ def test_generated_sql_keeps_its_own_calls(sql, expected):
     assert expected in expand(sql, catalog, generated=True)
 
 
-def test_a_view_that_calls_metric_is_defined_without_error():
+def test_a_view_that_misplaces_metric_is_defined_without_error():
     # As for a view that reads itself, the definition is kept and the error
     # belongs to the query that reads it.
     catalog = staff_catalog()
-    catalog.add_view("v", "select deptno, METRIC(SUM(sal)) as m from scott.emp")
+    catalog.add_view("v", "select deptno, METRIC(SUM(sal)) + 1 as m from scott.emp")
     assert "SELECT\n  deptno\n" in expand("select deptno from m.staff", catalog)
+    with pytest.raises(ValueError, match="METRIC must be a complete select item"):
+        expand("select deptno from v", catalog)
 
 
 def test_a_metric_expression_that_calls_metric_is_rejected():

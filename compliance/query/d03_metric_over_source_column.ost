@@ -1,0 +1,151 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query D3
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test. executeExpand expands it with
+# the view expander (apache/ossie#502) into an equivalent DuckDB query
+# over the source tables, and executes the expansion. The table that
+# follows is the expected result. README.md gives the rules for cases.
+#
+# Part D: a dataset as a query (README.md, "A dataset as a query").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/d03_metric_over_source_column.ost
+#
+# Expected-result format:
+#   * NULL is shown as an empty cell.
+#   * DOUBLE values are rounded to 2 decimal places.
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Dataset-scoped metrics: apache/ossie#591. METRIC(): apache/ossie#774
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# The dataset staff has no field for the source column comm. Its metrics
+# refer to that column as source.comm.
+modelInline("staff_model", {_|
+version: 0.3.0.dev0
+name: staff_model
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [empno]
+    fields:
+      - name: empno
+        expression:
+          sql: empno
+      - name: deptno
+        expression:
+          sql: deptno
+    metrics:
+      - name: total_comm
+        expression:
+          sql: SUM(source.comm)
+      - name: comm_count
+        expression:
+          sql: COUNT(source.comm)
+|_});
+
+# The defining query of staff, as a view. A source.column reference is a
+# reference to that column of the source. The view has no column comm.
+createView("staff_query",
+  SELECT
+    empno,
+    deptno,
+    METRIC(SUM(comm)) AS total_comm,
+    METRIC(COUNT(comm)) AS comm_count
+  FROM scott.emp);
+
+# ----------------------------------------------------------------------------
+# D3. A metric over a source column that no field exposes.
+# Question: What is the total commission of each department, and how many
+#   employees of each department have a commission?
+# A dataset-scoped metric can aggregate a column of the source that is not a
+# field. The relation does not have that column, but its measures read it.
+# Only department 30 has commissions: 300 + 500 + 1400 + 0 = 2200, for four
+# employees. SUM over the NULL commissions of departments 10 and 20 is NULL.
+# Spec: 3.5, 5.1, 6
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+    AGG(total_comm) AS total_comm,
+    AGG(comm_count) AS comm_count
+  FROM staff_model.staff
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(comm) AS total_comm,
+  COUNT(comm) AS comm_count
+FROM scott.emp AS staff
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+------------+------------+
+| deptno | total_comm | comm_count |
++--------+------------+------------+
+|     10 |            |          0 |
+|     20 |            |          0 |
+|     30 |    2200.00 |          4 |
++--------+------------+------------+
+
+executeExpand(
+  SELECT deptno,
+    AGG(total_comm) AS total_comm,
+    AGG(comm_count) AS comm_count
+  FROM staff_query
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(comm) AS total_comm,
+  COUNT(comm) AS comm_count
+FROM (
+  SELECT
+    empno,
+    deptno,
+    comm
+  FROM scott.emp
+) AS staff_query
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+------------+------------+
+| deptno | total_comm | comm_count |
++--------+------------+------------+
+|     10 |            |          0 |
+|     20 |            |          0 |
+|     30 |    2200.00 |          4 |
++--------+------------+------------+
+
+# End d03_metric_over_source_column.ost

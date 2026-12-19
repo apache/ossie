@@ -23,7 +23,8 @@ Query compliance tests
 
 Compliance tests for the
 [Relational Query Interface](../../core-spec/relational_semantics.md). All
-cases use the same SCOTT data and Ossie model.
+cases use the same SCOTT data. All cases use the same Ossie model, except
+the cases of Part D (see "A dataset as a query").
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are to be
 interpreted as described in BCP 14
@@ -109,6 +110,31 @@ datasets `pet` and `bonus` go in the script of the case they vary. B5a is in
 `b08_many_to_many_chasm_trap.ost`, and each of B9a to B13a in the script of
 B9 to B13. The scripts of B9 to B13 and of B14 to B17 also start with a
 comment that describes their group.
+
+A dataset as a query
+--------------------
+
+The cases of Part D (`d01` to `d08`) test Section 3.5. Each script defines
+one relation two times: as a dataset, with `modelInline`, and as a view that
+holds the defining query of that dataset, with `createView`. Each case runs
+the same query over each, and each run has its own expected result, so an
+implementation cannot pass because its two results agree with each other.
+
+| Case | What it shows |
+|------|---------------|
+| D1, D1a | The relation has one row for each row of the source, and `COUNT(*)` counts those rows |
+| D2 | A metric refers to a computed field; the defining query has the field's expression |
+| D3 | A metric aggregates a source column that no field exposes (`source.column`) |
+| D4 | A field has the name of a source column; each name binds without ambiguity |
+| D5 | The consuming query filters and groups a measure; the definition does not evaluate it |
+| D6 | A join that repeats rows does not repeat them in a measure, with or without a declared key |
+| D7 | A metric composes a measure of the source with `AGG(source.measure)` |
+| D8 | A query that is invalid over the dataset is invalid over the defining query |
+
+In D2 and D4, the command that reads the dataset is skipped until the view
+expander can read a field whose expression is not its name
+([#814](https://github.com/apache/ossie/issues/814)), and its expansion is
+written by hand.
 
 Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
@@ -239,8 +265,9 @@ Adding a case
 - Add a script `<case>.ost`. Name it with the lowercase case ID, with a
   two-digit number, and a short name that says what the case shows, for
   example `a09_rollup_not_average_of_averages`. Use the ID prefix `A` for one
-  relation, `B` for joins, and `E` for errors. Start it with the header and
-  the three setup commands of an existing script. For a rule of the
+  relation, `B` for joins, `D` for a dataset and its defining query (see "A
+  dataset as a query"), and `E` for errors. Start it with the header and the
+  three setup commands of an existing script. For a rule of the
   expression language, name the script after the rule instead, and start it
   like `numeric_semantics.ost` (see "Cases").
 - Do not change the values in `scott/scott.sql`: the expected results of all
