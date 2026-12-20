@@ -1070,6 +1070,27 @@ def test_simplified_pivot_in_subquery_has_its_own_columns(staff_connection):
     assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(30, 40)]
 
 
+@pytest.mark.parametrize(
+    "keys",
+    [
+        "SELECT DISTINCT d.deptno FROM scott.emp d "
+        "WHERE EXISTS (SELECT 1 FROM scott.emp e WHERE e.deptno = d.deptno AND e.sal > 30)",
+        "SELECT DISTINCT d.deptno FROM scott.emp d JOIN scott.emp e ON e.deptno = d.deptno WHERE e.sal > 30",
+    ],
+)
+def test_simplified_pivot_keeps_qualifiers_inside_in(keys, staff_connection):
+    # Only department 20 has a salary above 30. Losing the correlation would also include department 10.
+    sql = f"PIVOT m.staff AS s ON s.deptno IN ({keys}) USING AGG(s.sum_sal)"
+    cursor = staff_connection.execute(expand(sql, staff_catalog()))
+    assert [column[0] for column in cursor.description] == ["20"]
+    assert cursor.fetchall() == [(40,)]
+
+
+def test_simplified_pivot_unqualifies_its_own_columns(staff_connection):
+    sql = "PIVOT m.staff AS s ON s.deptno IN (10, 20) USING SUM(s.sal)"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(30, 40)]
+
+
 def test_simplified_pivot_does_not_group_by_an_unused_measure_input(staff_connection):
     catalog = staff_catalog()
     catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")

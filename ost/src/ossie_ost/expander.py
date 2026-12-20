@@ -66,6 +66,14 @@ def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
     return generator.extract_sql(expression)
 
 
+def _pivot_sql(generator: DuckDB.Generator, expression: exp.Pivot) -> str:
+    """DuckDB requires unqualified pivot columns. An IN subquery has its own scope."""
+    for column in _pivot_columns(expression):
+        for key in ("catalog", "db", "table"):
+            column.set(key, None)
+    return generator.pivot_sql(expression)
+
+
 def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> str:
     """Write the ``'dayofweek'`` part of ``DATE_PART`` as ``'isodow'``."""
     args: list[object] = expression.expressions
@@ -171,6 +179,7 @@ class Sql(DuckDB):
         TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
             **DuckDB.Generator.TRANSFORMS,
             exp.Extract: _extract_sql,
+            exp.Pivot: _pivot_sql,
             exp.Anonymous: _anonymous_sql,
             _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
             exp.Greatest: _null_if_any_argument_is_null,
