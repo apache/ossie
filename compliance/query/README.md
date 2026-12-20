@@ -122,6 +122,7 @@ query, rather than a rule of the Relational Query Interface:
 [`lag_lead.ost`](lag_lead.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`ranking.ost`](ranking.ost),
+[`trim_spaces.ost`](trim_spaces.ost),
 [`sample_population.ost`](sample_population.ost), and
 [`starts_with_ends_with.ost`](starts_with_ends_with.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
