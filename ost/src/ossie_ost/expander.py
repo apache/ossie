@@ -82,14 +82,6 @@ def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
     return generator.extract_sql(expression)
 
 
-def _pivot_sql(generator: DuckDB.Generator, expression: exp.Pivot) -> str:
-    """DuckDB requires unqualified pivot columns. An IN subquery has its own scope."""
-    for column in _pivot_columns(expression):
-        for key in ("catalog", "db", "table"):
-            column.set(key, None)
-    return generator.pivot_sql(expression)
-
-
 def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> str:
     """Write the ``'dayofweek'`` part of ``DATE_PART`` as ``'isodow'``."""
     args: list[object] = expression.expressions
@@ -195,7 +187,8 @@ class Sql(DuckDB):
         TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
             **DuckDB.Generator.TRANSFORMS,
             exp.Extract: _extract_sql,
-            exp.Pivot: _pivot_sql,
+            # sqlglot removes every qualifier in a pivot. _unqualify_pivots keeps those that do not name its input.
+            exp.Pivot: lambda generator, expression: generator.pivot_sql(expression),
             exp.Anonymous: _anonymous_sql,
             _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
             exp.Greatest: _null_if_any_argument_is_null,
@@ -460,9 +453,57 @@ def _is_cte(table: exp.Table) -> bool:
 
 def _parse(sql: str) -> exp.Expression:
     try:
-        return sqlglot.parse_one(sql, read=Sql)
+        return _unqualify_pivots(sqlglot.parse_one(sql, read=Sql))
     except sqlglot.errors.ParseError as e:
         raise ValueError(str(e).splitlines()[0]) from None
+
+
+def _unqualify_pivots(tree: exp.Expression) -> exp.Expression:
+    """Remove each qualifier in a pivot's clauses that names the pivot's input.
+
+    DuckDB requires unqualified columns there. Any other qualifier is a
+    struct column or a mistake. Without it, ``info.sal`` would read the
+    column ``sal``, so it stays, for DuckDB to accept or reject.
+    """
+    for pivot in tree.find_all(exp.Pivot):
+        names = set(_pivot_input_names(pivot))
+        for column in _pivot_columns(pivot):
+            if tuple(part.name.lower() for part in column.parts[:-1]) in names:
+                for key in ("catalog", "db", "table"):
+                    column.set(key, None)
+    return tree
+
+
+def _pivot_input_names(pivot: exp.Pivot) -> Iterator[tuple[str, ...]]:
+    """Yield the lowercase qualifiers that can name the input of ``pivot``."""
+    if pivot.this is not None:
+        yield from _qualifiers(pivot.this)
+        return
+    parent = pivot.parent
+    if isinstance(parent, exp.Join):
+        # The pivot reads the result of this join and of those before it.
+        select = parent.parent
+        if (from_ := select.args.get("from_")) is not None:
+            yield from _qualifiers(from_.this)
+        for join in select.args["joins"][: parent.index + 1]:
+            yield from _qualifiers(join.this)
+    else:
+        yield from _qualifiers(parent)
+
+
+def _qualifiers(relation: exp.Expression) -> Iterator[tuple[str, ...]]:
+    """Yield the lowercase qualifiers of the columns of ``relation``, and of the relations joined in it."""
+    for aliased in [relation, *(relation.args.get("pivots") or [])]:
+        if aliased.alias:
+            yield (aliased.alias.lower(),)
+    if not relation.alias:
+        if isinstance(relation, exp.Table):
+            parts = tuple(part.name.lower() for part in relation.parts)
+            yield from (parts[i:] for i in range(len(parts)))
+        elif isinstance(relation, exp.Subquery) and not isinstance(relation.this, exp.Query):
+            yield from _qualifiers(relation.this)
+    for join in relation.args.get("joins") or []:
+        yield from _qualifiers(join.this)
 
 
 def _expand_select(
@@ -1170,7 +1211,7 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     """
     tree = parse_error = None
     try:
-        tree = sqlglot.parse_one(dataset.source, read=Sql)
+        tree = _unqualify_pivots(sqlglot.parse_one(dataset.source, read=Sql))
     except sqlglot.errors.ParseError as e:
         parse_error = e
     if isinstance(tree, exp.Query):
