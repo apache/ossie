@@ -1,0 +1,150 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query D4
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test. executeExpand expands it with
+# the view expander (apache/ossie#502) into an equivalent DuckDB query
+# over the source tables, and executes the expansion. The table that
+# follows is the expected result. README.md gives the rules for cases.
+#
+# Part D: a dataset as a query (README.md, "A dataset as a query").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/d04_field_shadows_source_column.ost
+#
+# Expected-result format:
+#   * NULL is shown as an empty cell.
+#   * DOUBLE values are rounded to 2 decimal places.
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Dataset-scoped metrics: apache/ossie#591. METRIC(): apache/ossie#774
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# The dataset staff. The field comm has the name of the source column comm,
+# and a different value: it replaces a NULL commission with 0. In a metric,
+# comm is the field, and source.comm is the source column.
+modelInline("staff_model", {_|
+version: 0.3.0.dev0
+name: staff_model
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [empno]
+    fields:
+      - name: empno
+        expression:
+          sql: empno
+      - name: deptno
+        expression:
+          sql: deptno
+      - name: comm
+        expression:
+          sql: COALESCE(comm, 0)
+    metrics:
+      - name: comm_count
+        expression:
+          sql: COUNT(comm)
+      - name: source_comm_count
+        expression:
+          sql: COUNT(source.comm)
+|_});
+
+# The defining query of staff, as a view. Each name in it is a column of
+# the source: in the two operands, comm is the column of scott.emp, not
+# the select item with the alias comm.
+createView("staff_query",
+  SELECT
+    empno,
+    deptno,
+    COALESCE(comm, 0) AS comm,
+    METRIC(COUNT(COALESCE(comm, 0))) AS comm_count,
+    METRIC(COUNT(comm)) AS source_comm_count
+  FROM scott.emp);
+
+# ----------------------------------------------------------------------------
+# D4. A field that has the name of a source column.
+# Question: Of the employees whose commission is 0 or missing, how many are in
+#   each department, and how many of them have a recorded commission?
+# The names bind without ambiguity. In the query, comm is the field, so
+# WHERE comm = 0 keeps the 10 employees whose commission is NULL, and TURNER,
+# whose commission is 0. The metric comm_count counts the field, which is
+# never NULL, so it counts all rows of each group. The metric
+# source_comm_count counts the source column, which is not NULL only for
+# TURNER, of department 30.
+# Spec: 3.5, 7.3
+# ----------------------------------------------------------------------------
+# The view expander cannot read a dataset that has a field whose expression
+# is not its name, yet. The command is skipped and has no expected output:
+# until the fix of the issue removes the skip, this case checks only the view.
+skip("https://github.com/apache/ossie/issues/814");
+executeExpand(
+  SELECT deptno,
+    AGG(comm_count) AS comm_count,
+    AGG(source_comm_count) AS source_comm_count
+  FROM staff_model.staff
+  WHERE comm = 0
+  GROUP BY deptno
+  ORDER BY deptno);
+
+executeExpand(
+  SELECT deptno,
+    AGG(comm_count) AS comm_count,
+    AGG(source_comm_count) AS source_comm_count
+  FROM staff_query
+  WHERE comm = 0
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  COUNT(COALESCE("comm_count$comm", 0)) AS comm_count,
+  COUNT("comm_count$comm") AS source_comm_count
+FROM (
+  SELECT
+    empno,
+    deptno,
+    COALESCE(comm, 0) AS comm,
+    comm AS "comm_count$comm"
+  FROM scott.emp
+) AS staff_query
+WHERE
+  comm = 0
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+------------+-------------------+
+| deptno | comm_count | source_comm_count |
++--------+------------+-------------------+
+|     10 |          3 |                 0 |
+|     20 |          5 |                 0 |
+|     30 |          3 |                 1 |
++--------+------------+-------------------+
+
+# End d04_field_shadows_source_column.ost

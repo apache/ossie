@@ -74,6 +74,14 @@ the [current core specification](../core-spec/spec.md) and
 | 2026-12-13 | Core [#704](https://github.com/apache/ossie/pull/704) | **Structured table sources.** `source` may be `{kind: table, identifier: [...]}`: a list of name parts, outermost first, each one name as stored, so a name that contains `.` needs no delimiter or quoting rule. A string `source` still names a table or holds a query, with a consumer-specific meaning ([dev@ discussion](https://lists.apache.org/thread/zkxh5k42l39bg0clj6mff2mb1h12ml5o)). | Additive: existing string sources still validate and keep their meaning. Consumers reject a `kind` they do not support. Converters that assume a string `source` need updating ([ossie-converters#180](https://github.com/apache/ossie-converters/issues/180)). |
 | 2026-12-13 | Wide table interface [#778](https://github.com/apache/ossie/pull/778) | **JSON result binding.** Section 3.8.2 names each column by its alias or its whole reference in the model's spelling, such as `orders.total_amount`, so dataset-scoped metrics of the same name need no alias, and the column's reference can be read from its name ([dev@ discussion](https://lists.apache.org/thread/rfr5sgh9ycvl5d0zdtz75t4myrdlnwkr)). A result has `columns`, with each column's `name`, `expression` (in this version, its reference), and optional SQL result binding name, and `rows`, objects keyed by column name, which an engine may replace with another encoding such as Arrow. Names must be unique; otherwise the binding raises `E_NAME_COLLISION`, after the errors of Section 8. Builds on [#881](https://github.com/apache/ossie/pull/881). | Additive for the SQL result binding. Engines that offer JSON results use this shape. Two columns can have the same name only through aliases; rename one. |
 
+## `0.4.0` development history (unreleased)
+
+Changes that target `0.4.0`, the release after `0.3.0`.
+
+| Merged (UTC) | Area / source | Change and rationale | Impact on producers and consumers |
+| --- | --- | --- | --- |
+| 2027-01-09 | Relational interface [#1074](https://github.com/apache/ossie/pull/1074) | **A dataset has a defining query.** Section 3.5 defines the relation of a dataset as an unaggregated `SELECT` over the dataset's `source`, with a select item for each field and a `METRIC()` select item for each dataset-scoped metric ([dev@ discussion](https://lists.apache.org/thread/4ll71d1mo9qxfb3l5josykgd22g6m1sj)). | Additive; existing documents need no change. A query over a dataset and the same query over its defining query must agree (conformance criterion C7). See [a dataset as a query](../core-spec/relational_semantics.md#35-a-dataset-as-a-query). |
+
 ## Semi-automated discovery and upkeep
 
 The rows above are **curated highlights**, not an exhaustive release log. For

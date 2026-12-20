@@ -1,0 +1,229 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query D6
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test. executeExpand expands it with
+# the view expander (apache/ossie#502) into an equivalent DuckDB query
+# over the source tables, and executes the expansion. The table that
+# follows is the expected result. README.md gives the rules for cases.
+#
+# Part D: a dataset as a query (README.md, "A dataset as a query").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/d06_join_keeps_row_identity.ost
+#
+# Expected-result format:
+#   * NULL is shown as an empty cell.
+#   * DOUBLE values are rounded to 2 decimal places.
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Dataset-scoped metrics: apache/ossie#591. METRIC(): apache/ossie#774
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# The dataset staff. Its primary_key is the row identity of its measures
+# (Section 3.2).
+modelInline("staff_model", {_|
+version: 0.3.0.dev0
+name: staff_model
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [empno]
+    fields:
+      - name: empno
+        expression:
+          sql: empno
+      - name: deptno
+        expression:
+          sql: deptno
+      - name: sal
+        expression:
+          sql: sal
+    metrics:
+      - name: headcount
+        expression:
+          sql: COUNT(*)
+      - name: total_sal
+        expression:
+          sql: SUM(sal)
+|_});
+
+# The defining query of staff, as a view. The view declares no key. The
+# source rows of its measures are the rows of scott.emp, and each has its
+# own row identity (Section 5.1).
+createView("staff_query",
+  SELECT
+    empno,
+    deptno,
+    sal,
+    METRIC(COUNT(*)) AS headcount,
+    METRIC(SUM(sal)) AS total_sal
+  FROM scott.emp);
+
+# ----------------------------------------------------------------------------
+# D6. A join that repeats rows does not repeat them in a measure.
+# Question: Of the employees that own a pet, what are the headcount and the
+#   payroll of each department?
+# The join returns a row for each pet, so it repeats JONES, who has three
+# pets, three times. Each measure aggregates each of its source rows one
+# time (G2), with the primary_key of the dataset or without a declared key.
+# In department 20, JONES, ADAMS, SCOTT and FORD own pets:
+# 2975 + 1100 + 3000 + 3000 = 10075. A plain SUM over the joined rows gives
+# 16025, and a plain COUNT gives 6. In department 30, ALLEN owns a pet.
+# Spec: 3.2, 3.5, 7.6, 8.3
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT s.deptno,
+    AGG(s.headcount) AS headcount,
+    AGG(s.total_sal) AS total_sal
+  FROM staff_model.staff AS s
+  JOIN scott.pet AS p ON p.empno = s.empno
+  GROUP BY s.deptno
+  ORDER BY s.deptno);
+> {_|
+WITH joined AS (
+  SELECT
+    s.deptno AS deptno,
+    s.empno AS s_k,
+    s.sal AS s_sal
+  FROM scott.emp AS s
+  JOIN scott.pet AS p
+    ON p.empno = s.empno
+), spine AS (
+  SELECT DISTINCT
+    deptno
+  FROM joined
+)
+SELECT
+  g.deptno,
+  (
+    SELECT
+      COUNT(*)
+    FROM (
+      SELECT
+        j.s_k
+      FROM joined AS j
+      WHERE
+        j.s_k IS NOT NULL AND j.deptno IS NOT DISTINCT FROM g.deptno
+      GROUP BY
+        j.s_k
+    ) AS x
+  ) AS headcount,
+  (
+    SELECT
+      SUM(x.sal)
+    FROM (
+      SELECT
+        ANY_VALUE(j.s_sal) AS sal
+      FROM joined AS j
+      WHERE
+        j.s_k IS NOT NULL AND j.deptno IS NOT DISTINCT FROM g.deptno
+      GROUP BY
+        j.s_k
+    ) AS x
+  ) AS total_sal
+FROM spine AS g
+ORDER BY
+  g.deptno
+|_} : string
++--------+-----------+-----------+
+| deptno | headcount | total_sal |
++--------+-----------+-----------+
+|     20 |         4 |  10075.00 |
+|     30 |         1 |   1600.00 |
++--------+-----------+-----------+
+
+executeExpand(
+  SELECT s.deptno,
+    AGG(s.headcount) AS headcount,
+    AGG(s.total_sal) AS total_sal
+  FROM staff_query AS s
+  JOIN scott.pet AS p ON p.empno = s.empno
+  GROUP BY s.deptno
+  ORDER BY s.deptno);
+> {_|
+WITH joined AS (
+  SELECT
+    s.deptno AS deptno,
+    s."$row_id" AS s_k,
+    s.sal AS s_sal
+  FROM (
+    SELECT
+      empno,
+      deptno,
+      sal,
+      ROW_NUMBER() OVER () AS "$row_id"
+    FROM scott.emp
+  ) AS s
+  JOIN scott.pet AS p
+    ON p.empno = s.empno
+), spine AS (
+  SELECT DISTINCT
+    deptno
+  FROM joined
+)
+SELECT
+  g.deptno,
+  (
+    SELECT
+      COUNT(*)
+    FROM (
+      SELECT
+        j.s_k
+      FROM joined AS j
+      WHERE
+        j.s_k IS NOT NULL AND j.deptno IS NOT DISTINCT FROM g.deptno
+      GROUP BY
+        j.s_k
+    ) AS x
+  ) AS headcount,
+  (
+    SELECT
+      SUM(x.sal)
+    FROM (
+      SELECT
+        ANY_VALUE(j.s_sal) AS sal
+      FROM joined AS j
+      WHERE
+        j.s_k IS NOT NULL AND j.deptno IS NOT DISTINCT FROM g.deptno
+      GROUP BY
+        j.s_k
+    ) AS x
+  ) AS total_sal
+FROM spine AS g
+ORDER BY
+  g.deptno
+|_} : string
++--------+-----------+-----------+
+| deptno | headcount | total_sal |
++--------+-----------+-----------+
+|     20 |         4 |  10075.00 |
+|     30 |         1 |   1600.00 |
++--------+-----------+-----------+
+
+# End d06_join_keeps_row_identity.ost

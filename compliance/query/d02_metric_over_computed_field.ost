@@ -1,0 +1,140 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query D2
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test. executeExpand expands it with
+# the view expander (apache/ossie#502) into an equivalent DuckDB query
+# over the source tables, and executes the expansion. The table that
+# follows is the expected result. README.md gives the rules for cases.
+#
+# Part D: a dataset as a query (README.md, "A dataset as a query").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/d02_metric_over_computed_field.ost
+#
+# Expected-result format:
+#   * NULL is shown as an empty cell.
+#   * DOUBLE values are rounded to 2 decimal places.
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Dataset-scoped metrics: apache/ossie#591. METRIC(): apache/ossie#774
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# The dataset pay. The field annual_sal is computed from the source column
+# sal, and the metric total_annual_sal names that field.
+modelInline("pay_model", {_|
+version: 0.3.0.dev0
+name: pay_model
+datasets:
+  - name: pay
+    source: scott.emp
+    primary_key: [empno]
+    fields:
+      - name: empno
+        expression:
+          sql: empno
+      - name: deptno
+        expression:
+          sql: deptno
+      - name: annual_sal
+        expression:
+          sql: sal * 12
+    metrics:
+      - name: total_annual_sal
+        expression:
+          sql: SUM(annual_sal)
+|_});
+
+# The defining query of pay, as a view. In the operand of METRIC(), the
+# reference to the field annual_sal becomes the expression of the field:
+# a select item does not read the alias of another select item.
+createView("pay_query",
+  SELECT
+    empno,
+    deptno,
+    sal * 12 AS annual_sal,
+    METRIC(SUM(sal * 12)) AS total_annual_sal
+  FROM scott.emp);
+
+# ----------------------------------------------------------------------------
+# D2. A metric over a computed field.
+# Question: What are the largest annual salary and the total annual salary
+#   of each department?
+# A dataset-scoped metric refers to a field by its name. In the defining
+# query, the reference is the expression of the field. The query reads the
+# field annual_sal with an ordinary aggregate and the metric with AGG().
+# Department 10 has the monthly salaries 2450, 5000 and 1300: the largest
+# annual salary is 5000 * 12 = 60000, and the total is 8750 * 12 = 105000.
+# Spec: 3.5, 6
+# ----------------------------------------------------------------------------
+# The view expander cannot read a dataset that has a field whose expression
+# is not its name, yet. The command is skipped and has no expected output:
+# until the fix of the issue removes the skip, this case checks only the view.
+skip("https://github.com/apache/ossie/issues/814");
+executeExpand(
+  SELECT deptno,
+    MAX(annual_sal) AS max_annual_sal,
+    AGG(total_annual_sal) AS total_annual_sal
+  FROM pay_model.pay
+  GROUP BY deptno
+  ORDER BY deptno);
+
+executeExpand(
+  SELECT deptno,
+    MAX(annual_sal) AS max_annual_sal,
+    AGG(total_annual_sal) AS total_annual_sal
+  FROM pay_query
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  MAX(annual_sal) AS max_annual_sal,
+  SUM(sal * 12) AS total_annual_sal
+FROM (
+  SELECT
+    empno,
+    deptno,
+    sal * 12 AS annual_sal,
+    sal
+  FROM scott.emp
+) AS pay_query
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+----------------+------------------+
+| deptno | max_annual_sal | total_annual_sal |
++--------+----------------+------------------+
+|     10 |       60000.00 |        105000.00 |
+|     20 |       36000.00 |        130500.00 |
+|     30 |       34200.00 |        112800.00 |
++--------+----------------+------------------+
+
+# End d02_metric_over_computed_field.ost

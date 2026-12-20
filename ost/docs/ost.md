@@ -566,6 +566,15 @@ that are deterministic:
   `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
   carries an unevaluated measure is likewise an error.
 
+  A `METRIC()` select item defines a measure, as Sections 5.1 and 5.2
+  of the Relational Query Interface specification specify, in the
+  query, in a subquery or CTE, or in the query of a view. The expander
+  passes that measure through as it passes through a measure of a
+  model, and rejects `METRIC()` where Section 5.1 does not allow it. A
+  dataset whose metric evaluates a measure of its `source` with
+  `AGG(source.measure)` is expanded as its defining query
+  (Section 3.5).
+
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
   Query Interface specification, so that a join that repeats a row of
@@ -574,18 +583,20 @@ that are deterministic:
   `spine` has one row per group; and each `AGG(m)` becomes a
   correlated subquery that reduces the group's joined rows to one
   per row-identity key of *m*'s relation (its dataset's
-  `primary_key`), then applies *m*'s aggregate.
+  `primary_key`, or a column `"$row_id"` that the expansion adds to
+  number the rows of a relation that defines *m* with `METRIC()`),
+  then applies *m*'s aggregate.
 
-  The expander does not support, yet: `METRIC()`, the construct that
-  defines a measure in a query; fields whose expression is
-  other than their name; in a join, measures of a subquery, plain
+  The expander does not support, yet: a `METRIC()` item without an
+  alias; `METRIC()` in a `SELECT` that joins relations; fields whose
+  expression is other than their name; in a join, a measure of a
+  dataset that has no `primary_key`, measures that a subquery passes
+  through or derives, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
-  evaluating them. A query that reads a view whose query calls
-  `METRIC()` is rejected with it, however deeply the views nest.
+  evaluating them.
   `expand` and `executeExpand` expand the query they are given,
-  whatever it reads, so they report this error for a query over
-  tables alone; a SQL command is expanded only if it reads a model
+  whatever it reads; a SQL command is expanded only if it reads a model
   or a view, so one that calls `METRIC()` over tables alone is
   executed as written, and the database answers it.
 
@@ -637,10 +648,10 @@ that are deterministic:
   `sql` calls `METRIC` is rejected in either scope, as an
   `OSSIE_SQL_2026` expression that must not, and so is a filter that
   calls it, with `E_INVALID_QUERY`: a filter is a Layer 1 expression
-  written by the caller, not by the lowering. A view whose query calls
-  `METRIC()` is rejected as ever, including a view that the lowering
-  reads through a subquery of a metric: a view holds a query that a
-  person wrote.
+  written by the caller, not by the lowering. In the query of a view,
+  `METRIC()` defines a measure as ever, including a view that the
+  lowering reads through a subquery of a metric: a view holds a query
+  that a person wrote.
 
   If *query* raises an error of Section 8, the result is an error
   whose message starts with its code, such as

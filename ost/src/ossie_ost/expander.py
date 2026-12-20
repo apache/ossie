@@ -30,7 +30,9 @@ expression of ``m``'s metric. On one relation, no join repeats rows,
 so that is the reference evaluation strategy of spec Section 9. A
 subquery or CTE that does not evaluate a measure passes it through,
 projecting the columns that the measure's expression needs. A view
-is replaced with its query, as a subquery.
+is replaced with its query, as a subquery. A ``METRIC(e) AS m`` item
+of an unaggregated SELECT over one relation defines the measure ``m``
+(spec Section 5), and is passed through in the same way.
 """
 
 from __future__ import annotations
@@ -293,6 +295,12 @@ class _QueryOutput:
     # Lowercase names of columns added only to evaluate measures.
     hidden: set[str] = field(default_factory=set)
     renamed_by_position: bool = False
+    # The SELECT that defines ``measures`` with METRIC, if one does. The
+    # rows of that SELECT are the source rows of those measures.
+    defines: exp.Select | None = None
+    # The column of ``defines`` that identifies each of its rows, once a
+    # join has needed it (see _row_id).
+    row_id: str | None = None
 
 
 def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
@@ -304,21 +312,21 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     ``generated`` marks SQL that the lowering wrote rather than a person:
     a model-scoped metric of a vendor dialect reaches it as written, so
     METRIC is not reserved in it. A view it reads is still a query that a
-    person wrote, and is checked as ``_replace_views`` inlines it.
+    person wrote, and its METRIC calls are marked as ``_replace_views``
+    inlines it.
     """
     tree = _parse(sql)
-    _replace_views(tree, catalog, [])
-    # The query, and each view it reads, are Layer 2 queries, which reserve
-    # METRIC. This runs before a dataset's source is read, and before a
-    # metric expression is substituted: a source query and a vendor
-    # dialect's expression are read by the consumer
-    # (core-spec/spec.md, Source), which does not reserve the name, so
-    # either may call a function of it, and the expansion passes the call
-    # through to the database.
+    # The query, and each view it reads, are Layer 2 queries, in which an
+    # unqualified METRIC call defines a measure. This runs before a
+    # dataset's source is read, and before a metric expression is
+    # substituted: a source query and a vendor dialect's expression are
+    # read by the consumer (core-spec/spec.md, Source), which does not
+    # reserve the name, so either may call a function of it, and the
+    # expansion passes the call through to the database.
     if not generated:
-        for node in tree.walk():
-            if is_metric_construct(node):
-                raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
+        _mark_metric_definitions(tree)
+    _replace_derived_datasets(tree, catalog)
+    _replace_views(tree, catalog, [])
     # Expand each SELECT after the SELECTs within it, so that the
     # measures of its subqueries and CTEs are known.
     # Keep the logical names separate from backing columns that measure
@@ -333,6 +341,9 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
         else:
             outputs[id(query)].measures = _expand_select(query, catalog, ctes, outputs)
     for node in tree.walk():
+        # A definition that no SELECT consumed, such as a table function.
+        if node.meta.get(_DEFINITION):
+            raise ValueError(_PLACEMENT + node.sql(dialect=Sql))
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
     return tree.sql(dialect=Sql, pretty=True)
@@ -393,9 +404,10 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
     """Replace each view that ``tree`` reads with its query, recursively.
 
     ``path`` lists the views being expanded, outermost first. Raises
-    ValueError if a view reads itself, directly or through other views,
-    or if a view's query calls METRIC: a view holds a query that a person
-    wrote, whatever the query that reads the view was written by.
+    ValueError if a view reads itself, directly or through other views.
+    Marks each METRIC call of a view's query as a metric definition: a
+    view holds a query that a person wrote, whatever the query that reads
+    the view was written by.
     """
     for table in list(tree.find_all(exp.Table)):
         view = catalog.view(table)
@@ -405,12 +417,62 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
         if name in path:
             raise ValueError(f"view {name} reads itself")
         query = _parse(view)
-        for node in query.walk():
-            if is_metric_construct(node):
-                raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
+        _mark_metric_definitions(query)
+        _replace_derived_datasets(query, catalog)
         _replace_views(query, catalog, path + [name])
         alias = table.args.get("alias") or exp.TableAlias(this=table.this.copy())
         _replace_table(table, exp.Subquery(this=query, alias=alias))
+
+
+def _replace_derived_datasets(tree: exp.Expression, catalog: Catalog) -> None:
+    """Replace each dataset that reads a measure of its source with its defining query.
+
+    A dataset-scoped metric may evaluate a measure of the dataset's
+    ``source`` with ``AGG(source.measure)`` (core-spec/spec.md, Metric
+    Scoping, rule 7). The expression of such a metric is not an aggregate
+    over the columns of the source, so the expander cannot substitute it
+    for ``AGG(m)``. Instead, this writes the dataset as its defining query
+    (relational_semantics.md, Section 3.5): a subquery over the source
+    with an item for each field and a ``METRIC(g) AS m`` item for each
+    metric. The expander then expands that subquery as any query that
+    defines measures, after the view that is its source.
+
+    Other datasets are not replaced: ``_replace_dataset`` reads them
+    from their source table directly, which gives the same result.
+    """
+    for table in list(tree.find_all(exp.Table)):
+        dataset = catalog.dataset(table)
+        if dataset is None:
+            continue
+        metrics = {m.name: _metric(m.expression, m.name) for m in dataset.metrics or []}
+        if not any(
+            _measure_ref(part) is not None
+            for metric in metrics.values()
+            if not isinstance(metric, ValueError)
+            for part in metric.walk()
+        ):
+            continue
+        items: list[exp.Expression] = []
+        for declared in dataset.fields or []:
+            if expression_text(declared.expression).lower() != declared.name.lower():
+                raise ValueError(f"view expander does not support field expressions yet: {declared.name}")
+            items.append(exp.column(declared.name))
+        for name, metric in metrics.items():
+            # A query that does not evaluate a metric that cannot be read
+            # is unaffected by it.
+            if isinstance(metric, ValueError):
+                continue
+            definition = exp.Anonymous(this="METRIC", expressions=[metric])
+            definition.meta[_DEFINITION] = True
+            items.append(exp.alias_(definition, name))
+        # The source keeps its own name in the defining query. The name of
+        # the dataset is the alias of the subquery.
+        source = _dataset_source(dataset, None)
+        if isinstance(source, exp.Table):
+            source.set("alias", None)
+        query = exp.Select(expressions=items).from_(source)
+        alias = table.args.get("alias") or exp.TableAlias(this=exp.to_identifier(dataset.name))
+        _replace_table(table, exp.Subquery(this=query, alias=alias.copy()))
 
 
 def _ctes_in_scope(node: exp.Expression) -> dict[str, exp.Expression]:
@@ -467,6 +529,9 @@ def _expand_select(
     joins = select.args.get("joins") or []
     relations = [from_.this] if from_ else []
     relations += [join.this for join in joins]
+    definitions = _metric_definitions(select)
+    if definitions:
+        return _define_measures(select, relations, definitions, catalog, ctes, outputs)
 
     for i, relation in enumerate(relations):
         if not (pivots := relation.args.get("pivots")):
@@ -500,7 +565,24 @@ def _expand_select(
         for node, ref in calls:
             _evaluate_measure(node, ref, alias, measures)
         return {}
+    return _pass_measures_through(select, relation, alias, measures, {}, ctes, outputs)
 
+
+def _pass_measures_through(
+    select: exp.Select,
+    relation: exp.Expression,
+    alias: str,
+    measures: Measures,
+    defined: dict[int, exp.Expression],
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> Measures:
+    """Project the measures of an unaggregated SELECT, and return them.
+
+    ``measures`` are those of ``relation``, the one relation that the
+    SELECT reads, and ``defined`` those that the SELECT defines with
+    METRIC (see ``_define_measures``).
+    """
     source, aliases = _query_output(relation, ctes, outputs)
     result = outputs[id(select)]
     if aliases:
@@ -509,12 +591,164 @@ def _expand_select(
         result.renamed_by_position = source.renamed_by_position
         _expand_shadowed_star(select, relation, source, result)
 
-    output = _project_measures(select, alias, measures, result)
+    output = _project_measures(select, alias, measures, defined, result)
     if output and select.args.get("distinct"):
         raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
     if output and (set_op := _enclosing_set_operator(select)) is not None:
         raise ValueError(f"{_set_operator_label(set_op)} over unevaluated measure " + ", ".join(output))
     return output
+
+
+# Marks, in the meta of a METRIC call, that the call defines a measure.
+_DEFINITION = "metric_definition"
+
+_PLACEMENT = "METRIC must be a complete select item of an unaggregated SELECT: "
+
+
+def _mark_metric_definitions(tree: exp.Expression) -> None:
+    """Mark each unqualified METRIC call in a Layer 2 query as a metric definition."""
+    for node in tree.walk():
+        if is_metric_construct(node):
+            node.meta[_DEFINITION] = True
+
+
+def _in_definition(node: exp.Expression, select: exp.Select) -> bool:
+    """Return whether ``node`` is in the operand of a metric definition of ``select``."""
+    parent = node.parent
+    while parent is not None and parent is not select:
+        if parent.meta.get(_DEFINITION):
+            return True
+        parent = parent.parent
+    return False
+
+
+def _metric_definitions(select: exp.Select) -> dict[int, exp.Expression]:
+    """Return the metric definitions of a SELECT: each ``METRIC(e) AS m`` item, and its call.
+
+    The result maps the ``id`` of each such select item to its METRIC
+    call. Raises ValueError for a definition that is not where
+    relational_semantics.md, Section 5.1 allows it: it must be a
+    complete select item of an unaggregated SELECT, with one operand
+    that is an aggregate expression and does not contain METRIC.
+    """
+    definitions: dict[int, exp.Expression] = {}
+    for node in select.walk():
+        if not node.meta.get(_DEFINITION) or node.find_ancestor(exp.Select) is not select:
+            continue
+        text = node.sql(dialect=Sql)
+        item = node.parent if isinstance(node.parent, exp.Alias) else node
+        if not any(item is other for other in select.expressions):
+            raise ValueError(_PLACEMENT + text)
+        if item is node:
+            raise ValueError("view expander does not support a METRIC select item without an alias yet: " + text)
+        if len(node.expressions) != 1:
+            raise ValueError("METRIC takes one aggregate expression: " + text)
+        operand = node.expressions[0]
+        if not any(isinstance(part, exp.AggFunc) or _measure_ref(part) is not None for part in operand.walk()):
+            raise ValueError("the operand of METRIC must be an aggregate expression: " + text)
+        definitions[id(item)] = node
+    if not definitions:
+        return definitions
+    # METRIC keeps the aggregates in its operand unevaluated, so they do
+    # not make the SELECT aggregated. Any other aggregate does.
+    aggregated = select.args.get("group") is not None or select.args.get("having") is not None
+    for node in select.walk():
+        if aggregated:
+            break
+        aggregated = (
+            (isinstance(node, exp.AggFunc) or _measure_ref(node) is not None)
+            and node.find_ancestor(exp.Select) is select
+            and not isinstance(node.parent, exp.Window)
+            and not _in_definition(node, select)
+        )
+    if aggregated:
+        raise ValueError(_PLACEMENT + next(iter(definitions.values())).sql(dialect=Sql))
+    return definitions
+
+
+def _define_measures(
+    select: exp.Select,
+    relations: list[exp.Expression],
+    definitions: dict[int, exp.Expression],
+    catalog: Catalog,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> Measures:
+    """Expand an unaggregated SELECT that defines measures with METRIC.
+
+    Each ``METRIC(e) AS m`` item defines the measure ``m``, whose
+    expression is ``e`` over the columns of the relation that the SELECT
+    reads (relational_semantics.md, Section 5.1). An ``AGG(n)`` in ``e``
+    reads the measure ``n`` of that relation, which makes ``m`` a derived
+    measure (Section 5.2): the expression of ``n`` takes its place, so
+    ``n`` is evaluated when ``m`` is. The SELECT then passes ``m``
+    through, as it passes through a measure of its relation.
+    """
+    if len(relations) != 1:
+        raise ValueError("view expander does not support METRIC over a join, or without a FROM clause, yet")
+    relation = relations[0]
+    if relation.args.get("pivots"):
+        raise ValueError("view expander does not support METRIC over PIVOT or UNPIVOT yet")
+    measures = _measures(relation, catalog, ctes, outputs)
+    alias = relation.alias_or_name.lower()
+    _replace_dataset(relation, catalog)
+    defined: dict[int, exp.Expression] = {}
+    for item, node in definitions.items():
+        # A copy that has only the operand, so that an AGG(n) that is the
+        # whole operand has a parent to be replaced in.
+        holder = exp.Paren(this=node.expressions[0].copy())
+        for call in [part for part in holder.walk() if _measure_ref(part) is not None]:
+            ref = _measure_ref(call)
+            expression = None
+            if isinstance(ref, exp.Column) and ref.table.lower() in ("", alias):
+                expression = measures.get(ref.name.lower())
+            if expression is None:
+                raise ValueError(f"unknown measure {ref.sql(dialect=Sql)}")
+            if isinstance(expression, ValueError):
+                raise expression
+            call.replace(_substitute(call, expression))
+        # The measure is read through the output of this SELECT, where the
+        # alias of the relation is not in scope.
+        for column in holder.find_all(exp.Column):
+            if column.table.lower() == alias:
+                column.set("table", None)
+        defined[item] = holder.this
+    output = _pass_measures_through(select, relation, alias, measures, defined, ctes, outputs)
+    # A measure of the relation that this SELECT passes through, or
+    # derives a measure from, keeps its own source rows, which this SELECT
+    # cannot identify.
+    if not measures:
+        outputs[id(select)].defines = select
+    return output
+
+
+def _row_id(
+    relation: exp.Expression,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> str | None:
+    """Return the column that identifies each source row of the measures of a subquery or CTE.
+
+    The measures must be defined by the SELECT of ``relation`` itself,
+    with METRIC over a relation without measures, so that their source
+    rows are the rows of that SELECT (relational_semantics.md, Sections
+    3.2 and 5.1). The SELECT declares no key, so this adds a column that
+    numbers its rows, the synthesized id of Section 3.2. Returns None if
+    another SELECT defines the measures.
+    """
+    output, _ = _query_output(relation, ctes, outputs)
+    if output is None or output.defines is None:
+        return None
+    if output.row_id is None:
+        select = output.defines
+        # DuckDB reads a name without regard to case, and reads a name that
+        # two columns have as the first of them. A star forwards columns
+        # whose names are not known here, so the name starts with a
+        # character that only a quoted name can start with.
+        taken = {name.lower() for name in [item.alias_or_name for item in select.expressions] + output.columns if name}
+        output.row_id = find_new_name(taken, "$row_id")
+        select.append("expressions", exp.alias_(exp.Window(this=exp.RowNumber()), output.row_id))
+    return output.row_id
 
 
 def _enclosing_set_operator(select: exp.Select) -> exp.Union | exp.Intersect | exp.Except | None:
@@ -850,7 +1084,8 @@ def _expand_join(
     A CTE ``joined`` is the FROM, JOIN and WHERE clauses of the query.
     It projects the grouping keys, and for each relation whose measures
     the query evaluates, the row-identity key (the dataset's primary
-    key) and the columns that the measures need. A CTE ``spine`` has
+    key, or the row id of a SELECT that defines the measures with
+    METRIC) and the columns that the measures need. A CTE ``spine`` has
     one row per group. Each ``AGG(m)`` becomes a correlated subquery
     that reduces the joined rows of its group to one row per key of
     ``m``'s relation, removing those where the key is NULL (rows that
@@ -859,12 +1094,14 @@ def _expand_join(
     # The relations, by alias, and the datasets of those that are
     # relations of a model.
     datasets: dict[str, OssieDataset | None] = {}
+    by_alias: dict[str, exp.Expression] = {}
     measures: dict[str, Measures] = {}
     for relation in relations:
         alias = relation.alias_or_name.lower()
         if alias in datasets:
             raise ValueError(f"duplicate relation {alias}")
         datasets[alias] = catalog.dataset(relation) if isinstance(relation, exp.Table) else None
+        by_alias[alias] = relation
         measures[alias] = _measures(relation, catalog, ctes, outputs)
 
     # Resolve each AGG(m) to its relation and expression.
@@ -887,10 +1124,17 @@ def _expand_join(
             raise expression
         dataset = datasets[alias]
         if dataset is None:
-            raise ValueError("view expander does not support a join of a subquery with measures yet")
-        if not dataset.primary_key:
+            # A subquery, a CTE or a view that defines the measure with
+            # METRIC: its rows are the measure's source rows.
+            row_id = _row_id(by_alias[alias], ctes, outputs)
+            if row_id is None:
+                raise ValueError("view expander does not support a join of a subquery with measures yet")
+            key = [row_id]
+        elif not dataset.primary_key:
             raise ValueError(f"dataset {dataset.name} has no primary key")
-        calls.append((node, alias, dataset, expression))
+        else:
+            key = dataset.primary_key
+        calls.append((node, alias, key, expression))
 
     # The grouping keys, and their names in "joined".
     group = select.args.get("group")
@@ -963,11 +1207,11 @@ def _expand_join(
         return projected[key]
 
     subqueries = []
-    for node, alias, dataset, expression in calls:
-        if len(dataset.primary_key) == 1:
-            k = [project(alias, dataset.primary_key[0], f"{alias}_k")]
+    for node, alias, key, expression in calls:
+        if len(key) == 1:
+            k = [project(alias, key[0], f"{alias}_k")]
         else:
-            k = [project(alias, c) for c in dataset.primary_key]
+            k = [project(alias, c) for c in key]
         expression = expression.copy()
         columns = {}
         for column in expression.find_all(exp.Column):
@@ -1202,11 +1446,19 @@ def _expand_shadowed_star(
     select.set("expressions", items)
 
 
-def _project_measures(select: exp.Select, alias: str, measures: Measures, result: _QueryOutput) -> Measures:
+def _project_measures(
+    select: exp.Select,
+    alias: str,
+    measures: Measures,
+    defined: dict[int, exp.Expression],
+    result: _QueryOutput,
+) -> Measures:
     """Return the measures that an unaggregated SELECT projects.
 
     Replaces each measure in the SELECT list with the columns that it
-    needs, and renumbers ORDER BY positions to match.
+    needs, and renumbers ORDER BY positions to match. ``defined`` maps
+    the ``id`` of each select item that defines a measure with METRIC to
+    the measure's expression.
 
     ``*`` projects every measure, and every column, so the measures'
     expressions are unchanged.
@@ -1220,6 +1472,9 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures, result
             star = True
             output.update(measures)
             items.append(item)
+        elif id(item) in defined:
+            output[item.alias.lower()] = defined[id(item)]
+            written.append(None)
         elif isinstance(inner, exp.Column) and inner.table.lower() in ("", alias) and inner.name.lower() in measures:
             output[item.alias_or_name.lower()] = measures[inner.name.lower()]
         else:
@@ -1371,8 +1626,8 @@ def _metric(expression: OssieExpression, name: str) -> exp.Expression | ValueErr
 def is_metric_call(node: exp.Expression) -> bool:
     """Return whether ``node`` is a call to METRIC, qualified or not.
 
-    METRIC defines a measure (relational_semantics.md 5.1), which the
-    expander does not support yet. sqlglot reads an unknown function as
+    METRIC defines a measure (relational_semantics.md 5.1). sqlglot
+    reads an unknown function as
     Anonymous, whatever its arity, and keeps the name as written, which
     the reservation covers in every capitalization. Only the name of a
     call is reserved, so a field, metric or column may still be named
