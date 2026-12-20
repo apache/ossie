@@ -600,6 +600,13 @@ def _binds_column(scope: Scope, column: exp.Column) -> bool:
             query = source.expression
             names = _output_names(query) if isinstance(query, exp.Query) else query.named_selects
             names = source.outer_columns + names[len(source.outer_columns) :]
+            if column.table:
+                # A struct named emp can bind emp.deptno, but COUNT(*) AS emp cannot.
+                names = [
+                    name
+                    for name, item in zip(names, query.selects, strict=False)
+                    if isinstance(item.unalias().unnest(), exp.Struct)
+                ]
             if (column.table or column.name).lower() in {name.lower() for name in names if name is not None}:
                 return True
     return False
@@ -978,12 +985,19 @@ def _expand_join(
     scope = build_scope(select)
     assert scope is not None
     scopes = {id(child.expression): child for child in scope.traverse()}
+    outer_keys: dict[int, str] = {}
 
-    def may_bind_locally(column: exp.Column) -> bool:
-        child = scopes.get(id(column.find_ancestor(exp.Select)))
+    def may_bind_locally(column: exp.Column, *, at: exp.Expression | None = None) -> bool:
+        child = scopes.get(id((at or column).parent_select))
         while child is not None and child is not scope:
             # A physical table or SELECT * may expose columns unknown to the expander.
             if (not column.table and child.references) or _binds_column(child, column):
+                return True
+            # A local column d may be a struct. Keep the outer d in scope so
+            # DuckDB can resolve d.deptno without us inferring the column type.
+            if column.table and _binds_column(child, exp.column(column.table)):
+                if at is None and column in keys:
+                    outer_keys[id(column)] = names[keys.index(column)]
                 return True
             child = child.parent
         return False
@@ -1002,10 +1016,11 @@ def _expand_join(
             return node
         for key, name in zip(keys, names, strict=True):
             if node == key and not any(may_bind_locally(column) for column in node.find_all(exp.Column)):
-                # A subquery's g.deptno may refer to a local struct named g.
-                if node.parent_select is select or (isinstance(node, exp.Column) and node.table.lower() == spine_alias):
-                    return exp.column(name, spine_alias)
-                return exp.column(name, correlation_alias)
+                ref = exp.column(name, spine_alias)
+                if spine_alias != correlation_alias and may_bind_locally(ref, at=node):
+                    ref = exp.column(name, correlation_alias)
+                    outer_keys[id(ref)] = name
+                return ref
             normalized = comparison_keys[id(key)]
             if type(node) is type(normalized) and node.find_ancestor(exp.Select) is select and comparison_key(node) == normalized:
                 return exp.column(name, spine_alias)
@@ -1024,14 +1039,26 @@ def _expand_join(
             if new is not child:
                 child.replace(new)
 
-    # Bind the outer group before the subquery introduces its own g.
-    # SELECT g.* contributes one row, and q.* keeps only the subquery's columns.
-    if spine_alias != correlation_alias:
-        for child in scope.subquery_scopes:
-            query = child.expression
-            if any(column.table == correlation_alias for column in query.find_all(exp.Column)):
-                row = exp.select(f"{spine_alias}.*").subquery(correlation_alias)
-                query.replace(exp.select("q.*").from_(row).join(query.subquery("q"), join_type="CROSS"))
+    # Bind each outer key under the name used in the subquery.
+    for child in scope.subquery_scopes:
+        query = child.expression
+        rows: dict[str, dict[str, str]] = {}
+        for column in query.find_all(exp.Column):
+            if name := outer_keys.get(id(column)):
+                rows.setdefault(column.table.lower(), {})[column.name] = name
+        # Wrap the spine alias first so the other rows still read the original spine.
+        for alias in sorted(rows, key=lambda alias: alias != spine_alias):
+            items = [exp.alias_(exp.column(name, spine_alias), field) for field, name in rows[alias].items()]
+            row = exp.select(*items).subquery(alias)
+            if isinstance(array := query.parent, exp.Array):
+                # Keep ORDER BY on the query that builds the array.
+                wrapper = exp.select(array.copy()).from_(row)
+                array.replace(wrapper.subquery(copy=False))
+            else:
+                q = find_new_name({alias}, "q")
+                wrapper = exp.select(f"{q}.*").from_(row).join(query.subquery(q), join_type="CROSS")
+                query.replace(wrapper)
+            query = wrapper
 
     for node, subquery in subqueries:
         node.replace(subquery)

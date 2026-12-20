@@ -185,6 +185,10 @@ def test_correlated_measure_in_subquery_stays_unsupported(subquery, catalog):
             [(10, 8750)],
         ),
         (
+            "EXISTS (WITH t AS (SELECT COUNT(*) AS e FROM scott.emp) SELECT 1 FROM t WHERE e.deptno = 10)",
+            [(10, 8750)],
+        ),
+        (
             "EXISTS (SELECT 1 FROM scott.emp e UNPIVOT (v FOR kind IN (sal)) AS p WHERE p.deptno = e.deptno AND p.deptno = 10)",
             [(10, 8750)],
         ),
@@ -217,6 +221,20 @@ def test_measure_join_avoids_subquery_aliases(source, catalog, connection):
     )
 
     assert connection.execute(expand(query, catalog)).fetchall() == [(10, 3, 3), (20, 5, 5), (30, 6, 6)]
+
+
+@pytest.mark.parametrize("alias", ["t", "g"])
+def test_measure_join_preserves_array_order(alias, catalog, connection):
+    # Small arrays can stay sorted even when a join follows the ORDER BY.
+    query = f"""
+        SELECT e.deptno, AGG(e.emp_count),
+               ARRAY(SELECT deptno FROM range(130000) {alias}(deptno)
+                     WHERE deptno % 3 = e.deptno % 3 ORDER BY deptno)
+        FROM scott_model.dept g JOIN scott_model.emp e ON e.deptno = g.deptno
+        GROUP BY e.deptno ORDER BY 1
+    """
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.emp_count)", "COUNT(*)")
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
 
 @pytest.mark.parametrize("predicate", ["g.dname = 'SALES'", "(SELECT g.deptno) = 30", "struct_extract(g, 'deptno') = 30"])
@@ -279,15 +297,34 @@ def test_measure_join_correlates_group_key_in_window_order(catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == [("RESEARCH", 5)]
 
 
-def test_measure_join_keeps_local_struct_in_qualify_subquery(catalog, connection):
-    query = """
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(SELECT {'deptno': 20} AS d) t",
+        "(SELECT ({'deptno': 20}) AS d) t",
+        "(VALUES ({'deptno': 20})) t(d)",
+        "(WITH t AS (SELECT {'deptno': 20} AS x) SELECT x AS d FROM t) s",
+    ],
+)
+def test_measure_join_keeps_local_struct_in_qualify_subquery(source, catalog, connection):
+    query = f"""
         SELECT d.deptno, AGG(e.emp_count), ROW_NUMBER() OVER (ORDER BY d.deptno) AS rn
         FROM scott_model.dept d JOIN scott_model.emp e USING (deptno)
         GROUP BY d.deptno
-        QUALIFY (SELECT d.deptno FROM (SELECT {'deptno': 20} AS d) t) = 20
+        QUALIFY (SELECT d.deptno FROM {source}) = 20
         ORDER BY 1
     """
     assert connection.execute(expand(query, catalog)).fetchall() == [(10, 3, 1), (20, 5, 2), (30, 6, 3)]
+
+
+def test_measure_join_distinguishes_same_named_keys_in_subquery(catalog, connection):
+    query = """
+        SELECT e.deptno, g.deptno, AGG(e.emp_count)
+        FROM scott_model.dept g JOIN scott_model.emp e ON TRUE
+        GROUP BY e.deptno, g.deptno
+        HAVING EXISTS (SELECT 1 FROM (SELECT 1 AS g) t WHERE e.deptno = 10 AND g.deptno = 20)
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, 20, 3)]
 
 
 @pytest.mark.parametrize(
