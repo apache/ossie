@@ -51,6 +51,22 @@ from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSeman
 # expression has no sql, in order of preference.
 DIALECTS = (OssieDialect.ANSI_SQL,)
 
+# Aggregates that skip NULL, so that CASE WHEN can replace their FILTER.
+_SKIPS_NULLS = (
+    exp.ApproxDistinct,
+    exp.Avg,
+    exp.Count,
+    exp.Max,
+    exp.Median,
+    exp.Min,
+    exp.Stddev,
+    exp.StddevPop,
+    exp.StddevSamp,
+    exp.Sum,
+    exp.Variance,
+    exp.VariancePop,
+)
+
 
 def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
     """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``.
@@ -735,6 +751,29 @@ def _evaluate_measure(node: exp.Expression, ref: exp.Expression, alias: str, mea
     return node.replace(_substitute(node, expression))
 
 
+def _replace_filters(measure: exp.Expression) -> None:
+    """Write each FILTER of an evaluated measure as CASE WHEN, because DuckDB ignores FILTER in a pivot.
+
+    ``SUM(sal) FILTER (WHERE p)`` becomes ``SUM(CASE WHEN p THEN sal END)``,
+    and a FILTER on the ``AGG(m)`` that the measure replaced is rewritten
+    too. Raises ValueError for an aggregate that could count the NULLs of
+    the rows that the filter removes, such as LIST.
+    """
+    if isinstance(measure.parent, exp.Filter) and measure.arg_key == "this":
+        measure = measure.parent
+    for node in list(measure.find_all(exp.Filter)):
+        aggregate = node.this
+        value = aggregate.this
+        if isinstance(value, exp.Distinct) and len(value.expressions) == 1:
+            value = value.expressions[0]
+        extra = any(arg for key, arg in aggregate.args.items() if key != "this" and not isinstance(arg, bool))
+        if not isinstance(aggregate, _SKIPS_NULLS) or extra or isinstance(value, (exp.Distinct, exp.Order)):
+            raise ValueError("view expander does not support this FILTER in a pivot yet: " + node.sql(dialect=Sql))
+        result = exp.Literal.number(1) if isinstance(value, exp.Star) else value.copy()
+        value.replace(exp.Case(ifs=[exp.If(this=node.expression.this, true=result)]))
+        node.replace(aggregate)
+
+
 def _pivot_columns(pivot: exp.Pivot) -> Iterator[exp.Column]:
     """Yield input column references, excluding the source query and INTO output names."""
     for part in pivot.iter_expressions():
@@ -787,6 +826,7 @@ def _expand_pivot(
             if (ref := _measure_ref(node)) is not None:
                 expression = _evaluate_measure(node, ref, alias, measures)
                 unused.difference_update(c.name.lower() for c in expression.find_all(exp.Column))
+                _replace_filters(expression)
 
     # PIVOT groups by every unused column. UNPIVOT passes them through.
     # Neither should see inputs added for measures it doesn't evaluate.

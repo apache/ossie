@@ -1205,6 +1205,69 @@ def test_simplified_pivot_input_can_be_correlated_with_the_outer_grouping_key(st
     assert sorted(staff_connection.execute(expand(sql, keyed_staff_catalog())).fetchall()) == [(10, 30, 30), (20, 40, None)]
 
 
+def filtered_catalog(metric):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    metrics:
+      - name: high
+        expression:
+          sql: {metric}
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "PIVOT m.staff ON deptno IN (10, 20) USING {}",
+        "SELECT * FROM m.staff PIVOT ({} FOR deptno IN (10, 20))",
+        "PIVOT (SELECT deptno, high FROM m.staff) ON deptno IN (10, 20) USING {}",
+    ],
+)
+@pytest.mark.parametrize(
+    "aggregate, expected",
+    [
+        ("SUM(sal)", (None, 40)),
+        ("AVG(sal)", (None, 40)),
+        ("MAX(sal)", (None, 40)),
+        ("COUNT(*)", (0, 1)),
+        ("COUNT(sal)", (0, 1)),
+        ("COUNT(DISTINCT sal)", (0, 1)),
+    ],
+)
+def test_pivot_applies_the_filter_of_a_measure(sql, aggregate, expected, staff_connection):
+    # DuckDB ignores FILTER in a pivot. No salary in department 10 is above 25.
+    catalog = filtered_catalog(f"{aggregate} FILTER (WHERE sal > 25)")
+    assert staff_connection.execute(expand(sql.format("AGG(high)"), catalog)).fetchall() == [expected]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "PIVOT m.staff ON deptno IN (10, 20) USING AGG(sum_sal) FILTER (WHERE sal > 25)",
+        "SELECT * FROM m.staff PIVOT (AGG(sum_sal) FILTER (WHERE sal > 25) FOR deptno IN (10, 20))",
+    ],
+)
+def test_pivot_applies_a_filter_on_agg(sql, staff_connection):
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(None, 40)]
+
+
+@pytest.mark.parametrize("aggregate", ["LIST(sal)", "SUM(sal ORDER BY sal)", "COUNT(deptno, sal)", "ARG_MAX(deptno, sal)"])
+def test_pivot_rejects_a_filter_it_cannot_rewrite(aggregate):
+    # LIST would keep a NULL for each row that the filter removes.
+    catalog = filtered_catalog(f"{aggregate} FILTER (WHERE sal > 25)")
+    with pytest.raises(ValueError, match="does not support this FILTER in a pivot yet"):
+        expand("PIVOT m.staff ON deptno USING AGG(high)", catalog)
+
+
 def test_pivot_on_query_source(staff_connection):
     catalog = source_catalog("SELECT deptno, sal FROM scott.emp WHERE sal > 10")
     sql = "SELECT * FROM m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20))"
