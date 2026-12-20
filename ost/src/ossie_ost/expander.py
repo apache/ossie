@@ -996,14 +996,25 @@ def _expand_join(
     scope = build_scope(select)
     assert scope is not None
     scopes = {id(child.expression): child for child in scope.traverse()}
+    # sqlglot does not enter a standalone pivot, so add the queries that it reads.
+    for pivot in select.find_all(exp.Pivot):
+        for query in pivot.find_all(exp.Select):
+            if id(query) not in scopes:
+                inner_scope = build_scope(query)
+                assert inner_scope is not None
+                scopes.update({id(child.expression): child for child in inner_scope.traverse()})
 
     def may_bind_locally(column: exp.Column) -> bool:
-        child = scopes.get(id(column.find_ancestor(exp.Select)))
+        owner = column.find_ancestor(exp.Select, exp.Pivot)
+        if isinstance(owner, exp.Pivot):
+            # A pivot's own clauses read only its input.
+            return True
+        child = scopes.get(id(owner))
         while child is not None and child is not scope:
             # A physical table or SELECT * may expose columns unknown to the expander.
             if (not column.table and child.references) or _binds_column(child, column):
                 return True
-            child = child.parent
+            child = child.parent or scopes.get(id(child.expression.find_ancestor(exp.Select)))
         return False
 
     def comparison_key(expression: exp.Expression) -> exp.Expression:

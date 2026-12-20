@@ -1074,8 +1074,7 @@ def test_simplified_pivot_in_a_cte_counts_rows_independently_of_the_outer_measur
     assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(4, 70)]
 
 
-@pytest.mark.parametrize("cte", [False, True])
-def test_simplified_pivot_joined_to_its_dataset(cte, staff_connection):
+def keyed_staff_catalog():
     catalog = Catalog()
     catalog.add_model(
         "m",
@@ -1092,10 +1091,15 @@ datasets:
           sql: SUM(sal)
 """,
     )
+    return catalog
+
+
+@pytest.mark.parametrize("cte", [False, True])
+def test_simplified_pivot_joined_to_its_dataset(cte, staff_connection):
     pivot = "PIVOT m.staff ON deptno IN (10, 20) USING AGG(sum_sal)"
     prefix, relation = (f"WITH p AS ({pivot}) ", "p") if cte else ("", f"({pivot}) p")
     sql = f'{prefix}SELECT s.deptno, AGG(s.sum_sal) FROM m.staff s JOIN {relation} ON p."10" < 100 GROUP BY s.deptno'
-    assert sorted(staff_connection.execute(expand(sql, catalog)).fetchall()) == [(10, 30), (20, 40)]
+    assert sorted(staff_connection.execute(expand(sql, keyed_staff_catalog())).fetchall()) == [(10, 30), (20, 40)]
 
 
 def test_simplified_unpivot_on_columns_beside_a_join(staff_connection):
@@ -1171,6 +1175,34 @@ def test_simplified_unpivot_hides_measure_inputs_but_allows_their_names_in_into(
     cursor = staff_connection.execute(expand(sql, catalog))
     assert [column[0] for column in cursor.description] == ["sal", "sum_sal"]
     assert sorted(cursor.fetchall()) == [("deptno", 10), ("deptno", 10), ("deptno", 20)]
+
+
+@pytest.mark.parametrize(
+    "pivot",
+    [
+        "PIVOT m.staff s ON (s.deptno * 10) IN (100) USING AGG(s.sum_sal)",
+        "PIVOT scott.emp s ON (s.deptno * 10) IN (100) USING SUM(s.sal)",
+        "PIVOT (SELECT s.deptno * 10 AS k, s.sal FROM scott.emp s) ON k IN (100) USING SUM(sal)",
+        "PIVOT (SELECT deptno * 10 AS k, sal FROM scott.emp) "
+        "ON k IN (SELECT s.deptno * 10 FROM scott.emp s WHERE s.sal < 20) USING SUM(sal)",
+    ],
+)
+def test_simplified_pivot_does_not_read_the_outer_grouping_key(pivot, staff_connection):
+    # The pivot repeats the alias and the grouping key of the outer query, but reads its own input.
+    sql = f"""
+        SELECT s.deptno * 10, AGG(s.sum_sal), (WITH p AS ({pivot}) SELECT SUM("100") FROM p)
+        FROM m.staff s JOIN scott.emp e ON s.sal = e.sal GROUP BY s.deptno * 10
+    """
+    assert sorted(staff_connection.execute(expand(sql, keyed_staff_catalog())).fetchall()) == [(100, 30, 30), (200, 40, 30)]
+
+
+def test_simplified_pivot_input_can_be_correlated_with_the_outer_grouping_key(staff_connection):
+    pivot = "PIVOT (SELECT x.deptno, x.sal FROM scott.emp x WHERE x.deptno = s.deptno) ON deptno IN (10) USING SUM(sal)"
+    sql = f"""
+        SELECT s.deptno, AGG(s.sum_sal), (WITH p AS ({pivot}) SELECT SUM("10") FROM p)
+        FROM m.staff s JOIN scott.emp e ON s.sal = e.sal GROUP BY s.deptno
+    """
+    assert sorted(staff_connection.execute(expand(sql, keyed_staff_catalog())).fetchall()) == [(10, 30, 30), (20, 40, None)]
 
 
 def test_pivot_on_query_source(staff_connection):
