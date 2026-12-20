@@ -246,6 +246,21 @@ datasets:
         ("sum_both, sum_sal, -deptno AS d", "m.staff", "3"),
         # A star that an alias of a hidden measure input expands.
         ("t.*, -deptno AS sal", "(SELECT deptno, sum_sal FROM m.staff) t", "3"),
+        # An unexpanded star does not affect the positions before it.
+        ("sum_sal AS pay, -deptno AS d, *", "m.staff", "2"),
+        ("staff_count AS n, sum_sal AS pay, -deptno AS d, t.*", "m.staff t", "(3)"),
+        ("COUNT(*) OVER () AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("UNNEST(([deptno])) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("main.unnest([deptno]) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("UNLIST([deptno]) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("(SELECT * FROM (VALUES (0)) v) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        # The first item expands to three columns, all before the measure.
+        ("(t.*), sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("* LIKE '%', sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("* GLOB '*', sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("UNNEST({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
+        ("main.unnest({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
+        ("UNLIST({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
     ],
 )
 def test_order_by_position_names_the_item_as_written(items, relation, order, staff_connection):
@@ -259,6 +274,13 @@ def test_order_by_position_keeps_its_direction_and_null_order():
     query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY 3 DESC NULLS FIRST, 1"
 
     assert "ORDER BY 2 DESC NULLS FIRST, 1" in " ".join(expand(query, _positions_catalog()).split())
+
+
+@pytest.mark.parametrize("tail", ["t.*, deptno AS d", "COLUMNS('deptno|sal'), deptno AS d, t.*"])
+def test_order_by_positions_from_the_first_unexpanded_star_are_left_alone(tail):
+    query = f"SELECT sum_sal AS pay, sal AS salary, {tail} FROM m.staff t ORDER BY 2 DESC, 3, 4"
+
+    assert "ORDER BY 1 DESC, 3, 4" in " ".join(expand(query, _positions_catalog()).split())
 
 
 def test_order_by_unary_plus_is_not_a_position():
