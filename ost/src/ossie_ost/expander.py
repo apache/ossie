@@ -51,6 +51,22 @@ from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSeman
 # expression has no sql, in order of preference.
 DIALECTS = (OssieDialect.ANSI_SQL,)
 
+# Aggregates that skip NULL, so that CASE WHEN can replace their FILTER.
+_SKIPS_NULLS = (
+    exp.ApproxDistinct,
+    exp.Avg,
+    exp.Count,
+    exp.Max,
+    exp.Median,
+    exp.Min,
+    exp.Stddev,
+    exp.StddevPop,
+    exp.StddevSamp,
+    exp.Sum,
+    exp.Variance,
+    exp.VariancePop,
+)
+
 
 def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
     """Write the ``DAYOFWEEK`` part of ``EXTRACT`` as ``ISODOW``.
@@ -64,14 +80,6 @@ def _extract_sql(generator: DuckDB.Generator, expression: exp.Extract) -> str:
     if map_date_part(expression.this, generator.dialect).name.upper() == "DAYOFWEEK":
         return f"EXTRACT(DOW FROM {generator.sql(expression, 'expression')})"
     return generator.extract_sql(expression)
-
-
-def _pivot_sql(generator: DuckDB.Generator, expression: exp.Pivot) -> str:
-    """DuckDB requires unqualified pivot columns. An IN subquery has its own scope."""
-    for column in _pivot_columns(expression):
-        for key in ("catalog", "db", "table"):
-            column.set(key, None)
-    return generator.pivot_sql(expression)
 
 
 def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> str:
@@ -179,7 +187,8 @@ class Sql(DuckDB):
         TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
             **DuckDB.Generator.TRANSFORMS,
             exp.Extract: _extract_sql,
-            exp.Pivot: _pivot_sql,
+            # sqlglot removes every qualifier in a pivot. _unqualify_pivots keeps those that do not name its input.
+            exp.Pivot: lambda generator, expression: generator.pivot_sql(expression),
             exp.Anonymous: _anonymous_sql,
             _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
             exp.Greatest: _null_if_any_argument_is_null,
@@ -444,9 +453,57 @@ def _is_cte(table: exp.Table) -> bool:
 
 def _parse(sql: str) -> exp.Expression:
     try:
-        return sqlglot.parse_one(sql, read=Sql)
+        return _unqualify_pivots(sqlglot.parse_one(sql, read=Sql))
     except sqlglot.errors.ParseError as e:
         raise ValueError(str(e).splitlines()[0]) from None
+
+
+def _unqualify_pivots(tree: exp.Expression) -> exp.Expression:
+    """Remove each qualifier in a pivot's clauses that names the pivot's input.
+
+    DuckDB requires unqualified columns there. Any other qualifier is a
+    struct column or a mistake. Without it, ``info.sal`` would read the
+    column ``sal``, so it stays, for DuckDB to accept or reject.
+    """
+    for pivot in tree.find_all(exp.Pivot):
+        names = set(_pivot_input_names(pivot))
+        for column in _pivot_columns(pivot):
+            if tuple(part.name.lower() for part in column.parts[:-1]) in names:
+                for key in ("catalog", "db", "table"):
+                    column.set(key, None)
+    return tree
+
+
+def _pivot_input_names(pivot: exp.Pivot) -> Iterator[tuple[str, ...]]:
+    """Yield the lowercase qualifiers that can name the input of ``pivot``."""
+    if pivot.this is not None:
+        yield from _qualifiers(pivot.this)
+        return
+    parent = pivot.parent
+    if isinstance(parent, exp.Join):
+        # The pivot reads the result of this join and of those before it.
+        select = parent.parent
+        if (from_ := select.args.get("from_")) is not None:
+            yield from _qualifiers(from_.this)
+        for join in select.args["joins"][: parent.index + 1]:
+            yield from _qualifiers(join.this)
+    else:
+        yield from _qualifiers(parent)
+
+
+def _qualifiers(relation: exp.Expression) -> Iterator[tuple[str, ...]]:
+    """Yield the lowercase qualifiers of the columns of ``relation``, and of the relations joined in it."""
+    for aliased in [relation, *(relation.args.get("pivots") or [])]:
+        if aliased.alias:
+            yield (aliased.alias.lower(),)
+    if not relation.alias:
+        if isinstance(relation, exp.Table):
+            parts = tuple(part.name.lower() for part in relation.parts)
+            yield from (parts[i:] for i in range(len(parts)))
+        elif isinstance(relation, exp.Subquery) and not isinstance(relation.this, exp.Query):
+            yield from _qualifiers(relation.this)
+    for join in relation.args.get("joins") or []:
+        yield from _qualifiers(join.this)
 
 
 def _expand_select(
@@ -735,6 +792,29 @@ def _evaluate_measure(node: exp.Expression, ref: exp.Expression, alias: str, mea
     return node.replace(_substitute(node, expression))
 
 
+def _replace_filters(measure: exp.Expression) -> None:
+    """Write each FILTER of an evaluated measure as CASE WHEN, because DuckDB ignores FILTER in a pivot.
+
+    ``SUM(sal) FILTER (WHERE p)`` becomes ``SUM(CASE WHEN p THEN sal END)``,
+    and a FILTER on the ``AGG(m)`` that the measure replaced is rewritten
+    too. Raises ValueError for an aggregate that could count the NULLs of
+    the rows that the filter removes, such as LIST.
+    """
+    if isinstance(measure.parent, exp.Filter) and measure.arg_key == "this":
+        measure = measure.parent
+    for node in list(measure.find_all(exp.Filter)):
+        aggregate = node.this
+        value = aggregate.this
+        if isinstance(value, exp.Distinct) and len(value.expressions) == 1:
+            value = value.expressions[0]
+        extra = any(arg for key, arg in aggregate.args.items() if key != "this" and not isinstance(arg, bool))
+        if not isinstance(aggregate, _SKIPS_NULLS) or extra or isinstance(value, (exp.Distinct, exp.Order)):
+            raise ValueError("view expander does not support this FILTER in a pivot yet: " + node.sql(dialect=Sql))
+        result = exp.Literal.number(1) if isinstance(value, exp.Star) else value.copy()
+        value.replace(exp.Case(ifs=[exp.If(this=node.expression.this, true=result)]))
+        node.replace(aggregate)
+
+
 def _pivot_columns(pivot: exp.Pivot) -> Iterator[exp.Column]:
     """Yield input column references, excluding the source query and INTO output names."""
     for part in pivot.iter_expressions():
@@ -787,6 +867,7 @@ def _expand_pivot(
             if (ref := _measure_ref(node)) is not None:
                 expression = _evaluate_measure(node, ref, alias, measures)
                 unused.difference_update(c.name.lower() for c in expression.find_all(exp.Column))
+                _replace_filters(expression)
 
     # PIVOT groups by every unused column. UNPIVOT passes them through.
     # Neither should see inputs added for measures it doesn't evaluate.
@@ -996,14 +1077,25 @@ def _expand_join(
     scope = build_scope(select)
     assert scope is not None
     scopes = {id(child.expression): child for child in scope.traverse()}
+    # sqlglot does not enter a standalone pivot, so add the queries that it reads.
+    for pivot in select.find_all(exp.Pivot):
+        for query in pivot.find_all(exp.Select):
+            if id(query) not in scopes:
+                inner_scope = build_scope(query)
+                assert inner_scope is not None
+                scopes.update({id(child.expression): child for child in inner_scope.traverse()})
 
     def may_bind_locally(column: exp.Column) -> bool:
-        child = scopes.get(id(column.find_ancestor(exp.Select)))
+        owner = column.find_ancestor(exp.Select, exp.Pivot)
+        if isinstance(owner, exp.Pivot):
+            # A pivot's own clauses read only its input.
+            return True
+        child = scopes.get(id(owner))
         while child is not None and child is not scope:
             # A physical table or SELECT * may expose columns unknown to the expander.
             if (not column.table and child.references) or _binds_column(child, column):
                 return True
-            child = child.parent
+            child = child.parent or scopes.get(id(child.expression.find_ancestor(exp.Select)))
         return False
 
     def comparison_key(expression: exp.Expression) -> exp.Expression:
@@ -1119,7 +1211,7 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     """
     tree = parse_error = None
     try:
-        tree = sqlglot.parse_one(dataset.source, read=Sql)
+        tree = _unqualify_pivots(sqlglot.parse_one(dataset.source, read=Sql))
     except sqlglot.errors.ParseError as e:
         parse_error = e
     if isinstance(tree, exp.Query):
