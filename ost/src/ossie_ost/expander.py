@@ -1256,12 +1256,13 @@ def _renumber_order_positions(select: exp.Select, items: list[exp.Expression], h
     for i, item in enumerate(items, 1):
         # Stop at the first item that can expand to several columns.
         if has_star:
-            value = item.unalias().unnest()
-            if isinstance(value, (exp.Star, exp.Column)) and value.is_star:
-                break
-            if any(isinstance(node, exp.Columns) for node in walk_in_scope(item)):
+            if any(
+                isinstance(node, exp.Columns) or (isinstance(node, exp.Star) and not isinstance(node.parent, exp.Count))
+                for node in walk_in_scope(item)
+            ):
                 break
             # UNNEST can expand a struct. A plain list literal yields one column.
+            value = item.unalias().unnest()
             func = value.expression if isinstance(value, exp.Dot) else value
             if isinstance(func, exp.Explode):
                 args = [func.this, *func.expressions]

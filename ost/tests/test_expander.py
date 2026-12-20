@@ -249,12 +249,15 @@ datasets:
         # An unexpanded star does not affect the positions before it.
         ("sum_sal AS pay, -deptno AS d, *", "m.staff", "2"),
         ("staff_count AS n, sum_sal AS pay, -deptno AS d, t.*", "m.staff t", "(3)"),
+        ("COUNT(*) OVER () AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
         ("UNNEST(([deptno])) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
         ("main.unnest([deptno]) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
         ("UNLIST([deptno]) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
         ("(SELECT * FROM (VALUES (0)) v) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
         # The first item expands to three columns, all before the measure.
         ("(t.*), sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("* LIKE '%', sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("* GLOB '*', sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
         ("UNNEST({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
         ("main.unnest({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
         ("UNLIST({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
