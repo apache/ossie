@@ -557,7 +557,7 @@ def _uses_measures(
     if (
         any(True for _ in _measure_calls(select))
         or any(isinstance(item, exp.Star) for item in select.expressions)
-        or any(node.find_ancestor(exp.Select) is select for node in select.find_all(exp.Columns))
+        or any(node.find_ancestor(exp.Select, exp.Pivot) is select for node in select.find_all(exp.Columns))
     ):
         return True
     rows = {relation.alias_or_name.lower() for relation, _ in inputs}
@@ -719,7 +719,7 @@ def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Exp
     """Yield each ``AGG(m)`` in a SELECT, but not in its subqueries, and its argument ``m``."""
     for node in select.walk():
         ref = _measure_ref(node)
-        if ref is not None and node.find_ancestor(exp.Select) is select:
+        if ref is not None and node.find_ancestor(exp.Select, exp.Pivot) is select:
             yield node, ref
 
 
@@ -931,7 +931,7 @@ def _expand_join(
         taken.add(name.lower())
 
     for node in select.find_all(exp.AggFunc):
-        if isinstance(node, exp.Agg) or node.find_ancestor(exp.Select) is not select:
+        if isinstance(node, exp.Agg) or node.find_ancestor(exp.Select, exp.Pivot) is not select:
             continue
         if not _is_measure_aggregate(node, keys, key_names):
             raise ValueError("view expander does not support plain aggregates in a join yet: " + node.sql(dialect=Sql))

@@ -1052,6 +1052,67 @@ def test_simplified_pivot_after_unpivot_counts_rows_but_cannot_evaluate_a_measur
         expand(sql.format("AGG(sum_sal)"), catalog)
 
 
+def test_simplified_pivot_in_a_cte_cannot_evaluate_a_measure_after_an_attached_pivot():
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    pivot = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING AGG(sum_sal) GROUP BY kind"
+    sql = f'WITH p AS ({pivot}) SELECT (SELECT SUM("10") FROM p), AGG(sum_sal) FROM m.staff'
+    with pytest.raises(ValueError, match=r"cannot evaluate AGG\(sum_sal\)"):
+        expand(sql, catalog)
+
+
+def test_simplified_pivot_key_cannot_use_the_outer_measure():
+    pivot = "PIVOT m.staff ON AGG(sum_sal) USING COUNT(*)"
+    sql = f"WITH p AS ({pivot}) SELECT (SELECT COUNT(*) FROM p), AGG(sum_sal) FROM m.staff"
+    with pytest.raises(ValueError, match=r"cannot evaluate AGG\(sum_sal\)"):
+        expand(sql, staff_catalog())
+
+
+def test_simplified_pivot_in_a_cte_counts_rows_independently_of_the_outer_measure(staff_connection):
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    pivot = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING COUNT(*) GROUP BY kind"
+    sql = f'WITH p AS ({pivot}) SELECT (SELECT SUM("10") FROM p), AGG(sum_sal) FROM m.staff'
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(4, 70)]
+
+
+@pytest.mark.parametrize("cte", [False, True])
+def test_simplified_pivot_joined_to_its_dataset(cte, staff_connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [sal]
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+""",
+    )
+    pivot = "PIVOT m.staff ON deptno IN (10, 20) USING AGG(sum_sal)"
+    prefix, relation = (f"WITH p AS ({pivot}) ", "p") if cte else ("", f"({pivot}) p")
+    sql = f'{prefix}SELECT s.deptno, AGG(s.sum_sal) FROM m.staff s JOIN {relation} ON p."10" < 100 GROUP BY s.deptno'
+    assert sorted(staff_connection.execute(expand(sql, catalog)).fetchall()) == [(10, 30), (20, 40)]
+
+
+def test_simplified_unpivot_on_columns_beside_a_join(staff_connection):
+    pivot = "UNPIVOT m.staff ON COLUMNS('sal') INTO NAME kind VALUE val"
+    sql = f"WITH p AS ({pivot}) SELECT s.sal, (SELECT COUNT(*) FROM p) FROM m.staff s JOIN scott.emp e ON s.sal = e.sal"
+    assert sorted(staff_connection.execute(expand(sql, staff_catalog())).fetchall()) == [(10, 3), (20, 3), (40, 3)]
+
+
+def test_simplified_unpivot_output_can_shadow_an_outer_measure(staff_connection):
+    pivot = "UNPIVOT m.staff ON COLUMNS('sal') INTO NAME kind VALUE sum_sal"
+    sql = f"""
+        WITH p AS ({pivot}), totals AS (SELECT MAX(sum_sal) AS highest FROM p)
+        SELECT (SELECT highest FROM totals), AGG(sum_sal) FROM m.staff
+    """
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(40, 70)]
+
+
 def test_simplified_pivot_can_read_a_measure_evaluated_by_an_attached_pivot(staff_connection):
     sql = 'PIVOT m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20)) ON "10" IN (30) USING SUM("20")'
     assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(40,)]
