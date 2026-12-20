@@ -575,3 +575,10 @@ def test_compliance_skips_name_an_issue():
     reasons = [(p.name, r) for p in scripts for r in skip.findall(p.read_text())]
     bad = [(name, r) for name, r in reasons if not re.fullmatch(r"https://github\.com/apache/ossie/issues/\d+", r)]
     assert not bad
+
+
+def test_count_skipped_commands():
+    assert run('skip(" ");\nplus(1, 2);\n').skipped == 0
+    assert run('skip("last");\n').skipped == 0
+    assert run('skip("first");\nskip("second");\nplus(1, 2);\n').skipped == 1
+    assert run('ost({|skip("nested");\nplus(1, 2);\n|});\n').skipped == 1
