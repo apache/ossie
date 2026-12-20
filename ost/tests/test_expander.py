@@ -989,6 +989,190 @@ def test_pivot(source, staff_connection):
     assert staff_connection.execute(expand(f"SELECT * FROM {source}", catalog)).fetchall() == [(30, 40)]
 
 
+def test_simplified_pivot_on_dataset(staff_connection):
+    staff_connection.execute("ALTER TABLE scott.emp ADD COLUMN job VARCHAR DEFAULT 'CLERK'")
+    catalog = staff_catalog()
+    pivot = "PIVOT {} ON deptno IN (10, 20) USING SUM(sal) GROUP BY job"
+    standard = "SELECT * FROM m.staff PIVOT (SUM(sal) FOR deptno IN (10, 20))"
+    expected = staff_connection.execute(pivot.format("scott.emp")).fetchall()
+    assert expected == [("CLERK", 30, 40)]
+    assert staff_connection.execute(expand(standard, catalog)).fetchall() == expected
+    assert staff_connection.execute(expand(pivot.format("m.staff"), catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "PIVOT m.staff AS s ON deptno USING AGG(s.sum_sal) AS total",
+        "SELECT * FROM (PIVOT m.staff ON deptno IN (10, 20) USING SUM(sal))",
+        "WITH p AS (PIVOT m.staff ON deptno USING AGG(sum_sal)) SELECT * FROM p",
+        "WITH t AS (SELECT deptno, sum_sal FROM m.staff) PIVOT t ON deptno USING AGG(sum_sal)",
+    ],
+)
+def test_simplified_pivot_on_query_source(sql, staff_connection):
+    catalog = source_catalog("SELECT deptno, sal FROM scott.emp WHERE sal > 10")
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(20, 40)]
+
+
+@pytest.mark.parametrize(
+    "source, totals, salaries",
+    [
+        (
+            "SELECT e.deptno, e.sal FROM scott.emp e "
+            "WHERE e.sal = (SELECT MAX(x.sal) FROM scott.emp x WHERE x.deptno = e.deptno)",
+            (20, 40),
+            [(10, "sal", 20), (20, "sal", 40)],
+        ),
+        (
+            "SELECT e.deptno, e.sal FROM scott.emp e JOIN scott.dept d ON e.deptno = d.deptno",
+            (30, 40),
+            [(10, "sal", 10), (10, "sal", 20), (20, "sal", 40)],
+        ),
+    ],
+)
+@pytest.mark.parametrize("unpivot", [False, True])
+def test_simplified_pivot_keeps_qualifiers_in_the_source(source, totals, salaries, unpivot, staff_connection):
+    staff_connection.execute("CREATE TABLE scott.dept AS SELECT * FROM (VALUES (10), (20)) t(deptno)")
+    if unpivot:
+        sql = "UNPIVOT m.staff ON sal INTO NAME kind VALUE val"
+        expected = salaries
+    else:
+        sql = "PIVOT m.staff ON deptno IN (10, 20) USING AGG(sum_sal)"
+        expected = [totals]
+    assert sorted(staff_connection.execute(expand(sql, source_catalog(source))).fetchall()) == expected
+
+
+def test_simplified_pivot_after_unpivot_counts_rows_but_cannot_evaluate_a_measure(staff_connection):
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    sql = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING {} GROUP BY kind"
+    # Each input row now contributes two rows. Only the new rows can be counted.
+    rows = staff_connection.execute(expand(sql.format("COUNT(*)"), catalog)).fetchall()
+    assert sorted(rows) == [("bonus", 2, 1), ("wage", 2, 1)]
+    with pytest.raises(ValueError, match="cannot evaluate AGG"):
+        expand(sql.format("AGG(sum_sal)"), catalog)
+
+
+def test_simplified_pivot_in_a_cte_cannot_evaluate_a_measure_after_an_attached_pivot():
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    pivot = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING AGG(sum_sal) GROUP BY kind"
+    sql = f'WITH p AS ({pivot}) SELECT (SELECT SUM("10") FROM p), AGG(sum_sal) FROM m.staff'
+    with pytest.raises(ValueError, match=r"cannot evaluate AGG\(sum_sal\)"):
+        expand(sql, catalog)
+
+
+def test_simplified_pivot_key_cannot_use_the_outer_measure():
+    pivot = "PIVOT m.staff ON AGG(sum_sal) USING COUNT(*)"
+    sql = f"WITH p AS ({pivot}) SELECT (SELECT COUNT(*) FROM p), AGG(sum_sal) FROM m.staff"
+    with pytest.raises(ValueError, match=r"cannot evaluate AGG\(sum_sal\)"):
+        expand(sql, staff_catalog())
+
+
+def test_simplified_pivot_in_a_cte_counts_rows_independently_of_the_outer_measure(staff_connection):
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    pivot = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING COUNT(*) GROUP BY kind"
+    sql = f'WITH p AS ({pivot}) SELECT (SELECT SUM("10") FROM p), AGG(sum_sal) FROM m.staff'
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(4, 70)]
+
+
+@pytest.mark.parametrize("cte", [False, True])
+def test_simplified_pivot_joined_to_its_dataset(cte, staff_connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [sal]
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+""",
+    )
+    pivot = "PIVOT m.staff ON deptno IN (10, 20) USING AGG(sum_sal)"
+    prefix, relation = (f"WITH p AS ({pivot}) ", "p") if cte else ("", f"({pivot}) p")
+    sql = f'{prefix}SELECT s.deptno, AGG(s.sum_sal) FROM m.staff s JOIN {relation} ON p."10" < 100 GROUP BY s.deptno'
+    assert sorted(staff_connection.execute(expand(sql, catalog)).fetchall()) == [(10, 30), (20, 40)]
+
+
+def test_simplified_unpivot_on_columns_beside_a_join(staff_connection):
+    pivot = "UNPIVOT m.staff ON COLUMNS('sal') INTO NAME kind VALUE val"
+    sql = f"WITH p AS ({pivot}) SELECT s.sal, (SELECT COUNT(*) FROM p) FROM m.staff s JOIN scott.emp e ON s.sal = e.sal"
+    assert sorted(staff_connection.execute(expand(sql, staff_catalog())).fetchall()) == [(10, 3), (20, 3), (40, 3)]
+
+
+def test_simplified_unpivot_output_can_shadow_an_outer_measure(staff_connection):
+    pivot = "UNPIVOT m.staff ON COLUMNS('sal') INTO NAME kind VALUE sum_sal"
+    sql = f"""
+        WITH p AS ({pivot}), totals AS (SELECT MAX(sum_sal) AS highest FROM p)
+        SELECT (SELECT highest FROM totals), AGG(sum_sal) FROM m.staff
+    """
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(40, 70)]
+
+
+def test_simplified_pivot_can_read_a_measure_evaluated_by_an_attached_pivot(staff_connection):
+    sql = 'PIVOT m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20)) ON "10" IN (30) USING SUM("20")'
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(40,)]
+
+
+def test_simplified_unpivot_after_pivot(staff_connection):
+    sql = 'UNPIVOT m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20)) ON "10", "20" INTO NAME dept VALUE total'
+    assert sorted(staff_connection.execute(expand(sql, staff_catalog())).fetchall()) == [("10", 30), ("20", 40)]
+
+
+def test_simplified_pivot_in_subquery_has_its_own_columns(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")
+    # sal is hidden in v but visible in the subquery.
+    sql = "PIVOT v ON deptno IN (SELECT e.sal FROM scott.emp e WHERE e.sal < 40 ORDER BY e.sal) USING AGG(sum_sal)"
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(30, 40)]
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        "SELECT DISTINCT d.deptno FROM scott.emp d "
+        "WHERE EXISTS (SELECT 1 FROM scott.emp e WHERE e.deptno = d.deptno AND e.sal > 30)",
+        "SELECT DISTINCT d.deptno FROM scott.emp d JOIN scott.emp e ON e.deptno = d.deptno WHERE e.sal > 30",
+    ],
+)
+def test_simplified_pivot_keeps_qualifiers_inside_in(keys, staff_connection):
+    # Only department 20 has a salary above 30. Losing the correlation would also include department 10.
+    sql = f"PIVOT m.staff AS s ON s.deptno IN ({keys}) USING AGG(s.sum_sal)"
+    cursor = staff_connection.execute(expand(sql, staff_catalog()))
+    assert [column[0] for column in cursor.description] == ["20"]
+    assert cursor.fetchall() == [(40,)]
+
+
+def test_simplified_pivot_unqualifies_its_own_columns(staff_connection):
+    sql = "PIVOT m.staff AS s ON s.deptno IN (10, 20) USING SUM(s.sal)"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(30, 40)]
+
+
+def test_simplified_pivot_does_not_group_by_an_unused_measure_input(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")
+    assert staff_connection.execute(expand("PIVOT v ON deptno", catalog)).fetchall() == [(2, 1)]
+
+
+def test_simplified_unpivot_on_dataset(staff_connection):
+    sql = "UNPIVOT m.staff ON deptno, sal INTO NAME kind VALUE val"
+    rows = staff_connection.execute(expand(sql, staff_catalog())).fetchall()
+    assert sorted(rows) == [("deptno", 10), ("deptno", 10), ("deptno", 20), ("sal", 10), ("sal", 20), ("sal", 40)]
+
+
+def test_simplified_unpivot_hides_measure_inputs_but_allows_their_names_in_into(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")
+    sql = "UNPIVOT v ON deptno INTO NAME sal VALUE sum_sal"
+    cursor = staff_connection.execute(expand(sql, catalog))
+    assert [column[0] for column in cursor.description] == ["sal", "sum_sal"]
+    assert sorted(cursor.fetchall()) == [("deptno", 10), ("deptno", 10), ("deptno", 20)]
+
+
 def test_pivot_on_query_source(staff_connection):
     catalog = source_catalog("SELECT deptno, sal FROM scott.emp WHERE sal > 10")
     sql = "SELECT * FROM m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20))"
@@ -1031,6 +1215,10 @@ def test_pivot_does_not_group_by_an_unused_measure_input(measure, staff_connecti
         ("SELECT * FROM v PIVOT (AGG(sum_sal), AVG(sal) FOR deptno IN (10, 20))", "unknown column sal"),
         ("SELECT * FROM v UNPIVOT (val FOR kind IN (sal))", "unknown column sal"),
         ("SELECT * FROM v UNPIVOT (val FOR kind IN (deptno, sum_sal))", "UNPIVOT over unevaluated measure sum_sal"),
+        ("PIVOT v ON deptno USING AGG(sum_sal), AVG(sal)", "unknown column sal"),
+        ("PIVOT v ON deptno USING AGG(sum_sal) GROUP BY sal", "unknown column sal"),
+        ("PIVOT v ON AGG(sum_sal) USING COUNT(*)", "cannot evaluate AGG"),
+        ("UNPIVOT v ON sum_sal INTO NAME kind VALUE val", "UNPIVOT over unevaluated measure sum_sal"),
     ],
 )
 def test_pivot_rejects_invalid_inputs(sql, error):
