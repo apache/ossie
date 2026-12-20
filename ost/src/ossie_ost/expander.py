@@ -318,7 +318,9 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     for query in _queries_inner_first(tree):
         ctes = _ctes_in_scope(query)
         if isinstance(query, exp.Pivot):
-            _expand_pivot(query.this, query, catalog, ctes, outputs)
+            # A pivot attached to the input runs first. Only it can evaluate the input measures.
+            first = (query.this.args.get("pivots") or [query])[0]
+            _expand_pivot(query.this, first, catalog, ctes, outputs)
         else:
             outputs[id(query)].measures = _expand_select(query, catalog, ctes, outputs)
     for node in tree.walk():
@@ -728,7 +730,10 @@ def _pivot_columns(pivot: exp.Pivot) -> Iterator[exp.Column]:
     """Yield input column references, excluding the source query and INTO output names."""
     for part in pivot.iter_expressions():
         if part.arg_key not in ("this", "with_", "into"):
-            yield from part.find_all(exp.Column)
+            # An IN subquery reads its own columns.
+            for node in walk_in_scope(part):
+                if isinstance(node, exp.Column):
+                    yield node
 
 
 def _expand_pivot(
