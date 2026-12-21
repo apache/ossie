@@ -626,13 +626,25 @@ def _binds_column(scope: Scope, column: exp.Column) -> bool:
     It reads ``references`` rather than ``selected_sources``, which raises
     when several derived tables have no alias.
     """
-    for name, _ in scope.references:
+    for name, relation in scope.references:
         if column.table:
+            # Only the result of the last PIVOT or UNPIVOT is visible.
+            if pivots := relation.args.get("pivots"):
+                name = pivots[-1].alias
             if column.table.lower() == name.lower():
                 return True
-        elif isinstance(source := scope.sources.get(name), Scope):
-            names = source.outer_columns + source.expression.named_selects[len(source.outer_columns) :]
-            if column.name.lower() in {name.lower() for name in names}:
+        if isinstance(source := scope.sources.get(name), Scope):
+            query = source.expression
+            names = _output_names(query) if isinstance(query, exp.Query) else query.named_selects
+            names = source.outer_columns + names[len(source.outer_columns) :]
+            if column.table:
+                # A struct named emp can bind emp.deptno, but COUNT(*) AS emp cannot.
+                names = [
+                    name
+                    for name, item in zip(names, query.selects, strict=False)
+                    if isinstance(item.unalias().unnest(), exp.Struct)
+                ]
+            if (column.table or column.name).lower() in {name.lower() for name in names if name is not None}:
                 return True
     return False
 
@@ -964,6 +976,12 @@ def _expand_join(
     relation_names.update(table.name.lower() for table in select.find_all(exp.Table) if not table.db)
     joined_name = find_new_name(relation_names, "joined")
 
+    # A subquery may have its own g. Keep the original g visible for
+    # whole-row references if it names one of the joined relations.
+    reserved_names = {ident.name.lower() for ident in select.find_all(exp.Identifier)}
+    correlation_alias = find_new_name(reserved_names, "g")
+    spine_alias = "g" if "g" in datasets else correlation_alias
+
     # Project, in "joined", the key and the columns of each relation
     # whose measures the query evaluates.
     joined_items = [exp.alias_(k.copy(), n) for k, n in zip(keys, names, strict=True)]
@@ -1001,7 +1019,7 @@ def _expand_join(
         for name in names:
             condition = exp.and_(
                 condition,
-                exp.NullSafeEQ(this=exp.column(name, "j"), expression=exp.column(name, "g")),
+                exp.NullSafeEQ(this=exp.column(name, "j"), expression=exp.column(name, spine_alias)),
             )
         inner = (
             exp.select(*inner_items)
@@ -1018,12 +1036,20 @@ def _expand_join(
     scope = build_scope(select)
     assert scope is not None
     scopes = {id(child.expression): child for child in scope.traverse()}
+    outer_keys: dict[int, str] = {}
+    spine_refs: dict[int, str] = {}
 
-    def may_bind_locally(column: exp.Column) -> bool:
-        child = scopes.get(id(column.find_ancestor(exp.Select)))
+    def may_bind_locally(column: exp.Column, *, at: exp.Expression | None = None) -> bool:
+        child = scopes.get(id((at or column).parent_select))
         while child is not None and child is not scope:
             # A physical table or SELECT * may expose columns unknown to the expander.
             if (not column.table and child.references) or _binds_column(child, column):
+                return True
+            # A local column d may be a struct. Keep the outer d in scope so
+            # DuckDB can resolve d.deptno without us inferring the column type.
+            if column.table and _binds_column(child, exp.column(column.table)):
+                if at is None and column in keys:
+                    outer_keys[id(column)] = names[keys.index(column)]
                 return True
             child = child.parent
         return False
@@ -1042,13 +1068,19 @@ def _expand_join(
             return node
         for key, name in zip(keys, names, strict=True):
             if node == key and not any(may_bind_locally(column) for column in node.find_all(exp.Column)):
-                return exp.column(name, "g")
+                ref = exp.column(name, spine_alias)
+                if spine_alias != correlation_alias and may_bind_locally(ref, at=node):
+                    ref = exp.column(name, correlation_alias)
+                    outer_keys[id(ref)] = name
+                else:
+                    spine_refs[id(ref)] = name
+                return ref
             normalized = comparison_keys[id(key)]
             if type(node) is type(normalized) and node.find_ancestor(exp.Select) is select and comparison_key(node) == normalized:
-                return exp.column(name, "g")
+                return exp.column(name, spine_alias)
         return node
 
-    for arg in ("expressions", "having", "order"):
+    for arg in ("expressions", "distinct", "having", "windows", "qualify", "order"):
         value = select.args.get(arg)
         for child in value if isinstance(value, list) else [value]:
             if child is None:
@@ -1060,6 +1092,41 @@ def _expand_join(
                 new = exp.alias_(new, child.this.copy())
             if new is not child:
                 child.replace(new)
+
+    # Bind each outer key under the name used in the subquery.
+    for child in scope.subquery_scopes:
+        query = child.expression
+        rows: dict[str, dict[str, str]] = {}
+        for column in query.find_all(exp.Column):
+            if name := outer_keys.get(id(column)):
+                rows.setdefault(column.table.lower(), {})[column.name] = name
+        if spine_alias in rows:
+            # The row named g would hide the spine from the other grouping keys.
+            for column in query.find_all(exp.Column):
+                if name := spine_refs.get(id(column)):
+                    column.set("table", exp.to_identifier(correlation_alias))
+                    rows.setdefault(correlation_alias, {})[name] = name
+        # Wrap the spine alias first so the other rows still read the original spine.
+        for alias in sorted(rows, key=lambda alias: alias != spine_alias):
+            items = [exp.alias_(exp.column(name, spine_alias), field) for field, name in rows[alias].items()]
+            row = exp.select(*items).subquery(alias)
+            array = query.parent
+            while isinstance(array, exp.Subquery):
+                array = array.parent
+            if isinstance(array, exp.Array) and len(array.expressions) == 1:
+                # Keep ORDER BY on the query that builds the array.
+                wrapper = exp.select(array.copy()).from_(row)
+                array.replace(wrapper.subquery(copy=False))
+            else:
+                q = find_new_name({alias}, "q")
+                nested = query.subquery(q)
+                if query.args.get("with_"):
+                    # DuckDB can lose a correlated key when WITH sits directly under the join.
+                    nested = exp.select("*").from_(nested).subquery(q)
+                wrapper = exp.select(f"{q}.*").from_(row).join(nested, join_type="CROSS")
+                query.replace(wrapper)
+            query = wrapper
+
     for node, subquery in subqueries:
         node.replace(subquery)
 
@@ -1077,12 +1144,18 @@ def _expand_join(
         spine_name = find_new_name(relation_names, "spine")
         spine = exp.select(*[exp.column(n) for n in names]).distinct().from_(joined_name)
         with_.append("expressions", exp.CTE(this=spine, alias=exp.TableAlias(this=exp.to_identifier(spine_name))))
-        select.set("from_", exp.From(this=exp.alias_(exp.to_table(spine_name), "g", table=True)))
+        select.set("from_", exp.From(this=exp.alias_(exp.to_table(spine_name), spine_alias, table=True)))
     select.set("with_", with_)
     select.set("group", None)
     having = select.args.get("having")
     select.set("having", None)
     if having is not None:
+        # WHERE resolves the table name before the SELECT alias.
+        output = next((item.unalias() for item in select.expressions if item.alias.lower() == spine_alias), None)
+        if output is not None and spine_alias not in key_names:
+            for column in walk_in_scope(having):
+                if isinstance(column, exp.Column) and not column.table and column.name.lower() == spine_alias:
+                    column.replace(exp.Paren(this=output.copy()))
         select.set("where", exp.Where(this=having.this))
     # A branch of UNION, INTERSECT or EXCEPT cannot start with WITH, and
     # a WITH before the first branch would be in scope in the others.
