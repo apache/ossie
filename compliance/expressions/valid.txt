@@ -132,3 +132,5 @@ SUM(amount) OVER (ORDER BY d RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 amount / SUM(amount) OVER () * 100
 # A column named w is a column inside OVER, not a window name
 SUM(x) OVER (PARTITION BY w ORDER BY w)
+# A BETWEEN predicate in ORDER BY is not the frame; the frame after it has its bound
+SUM(x) OVER (ORDER BY rows BETWEEN 1 AND 2 ROWS UNBOUNDED PRECEDING)
