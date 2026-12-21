@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from pathlib import Path
+
 import duckdb
 import pytest
 
@@ -1280,3 +1282,106 @@ def test_pivot_followed_by_unpivot(staff_connection):
 def test_only_the_first_pivot_can_evaluate_input_measures(sql):
     with pytest.raises(ValueError, match="cannot evaluate"):
         expand(sql, staff_catalog())
+
+
+@pytest.fixture
+def scott_connection():
+    with duckdb.connect() as db:
+        db.execute((Path(__file__).resolve().parents[1] / "src/ossie_ost/fixtures/scott.sql").read_text())
+        yield db
+
+
+def _field_order_catalog(source: str, deptno3_first: bool) -> Catalog:
+    deptno2 = "      - name: deptno2\n        expression: {sql: deptno * 2}\n"
+    deptno3 = "      - name: deptno3\n        expression: {sql: deptno2 + 1}\n"
+    catalog = Catalog()
+    catalog.add_model(
+        "f",
+        f"""
+version: 0.3.0.dev0
+name: f
+datasets:
+  - name: dept
+    source: {source}
+    primary_key: [deptno]
+    fields:
+      - name: deptno
+        expression: {{sql: deptno}}
+{deptno3 + deptno2 if deptno3_first else deptno2 + deptno3}""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize("deptno3_first", [False, True])
+def test_a_field_does_not_read_another_field(deptno3_first, scott_connection):
+    """A field's identifiers refer to source columns, not to other fields (core-spec/spec.md, Fields).
+
+    The expander cannot tell from the model whether the source has a
+    column ``deptno2``, so the database decides, whatever the order of
+    the fields.
+    """
+    catalog = _field_order_catalog("scott.dept", deptno3_first)
+    sql = expand("select deptno3 from f.dept where deptno = 10", catalog)
+    with pytest.raises(duckdb.BinderException, match="deptno2"):
+        scott_connection.execute(sql)
+
+
+@pytest.mark.parametrize("deptno3_first", [False, True])
+def test_a_field_reads_the_source_column_of_another_field_s_name(deptno3_first, scott_connection):
+    catalog = _field_order_catalog("SELECT deptno, 100 AS deptno2 FROM scott.dept", deptno3_first)
+    sql = expand("select deptno2, deptno3 from f.dept where deptno = 10", catalog)
+    assert scott_connection.execute(sql).fetchall() == [(20, 101)]
+
+
+def _source_loc_catalog(source: str, metric: str) -> Catalog:
+    catalog = Catalog()
+    catalog.add_model(
+        "g",
+        f"""
+version: 0.3.0.dev0
+name: g
+datasets:
+  - name: dept
+    source: {source}
+    primary_key: [deptno]
+    fields:
+      - name: deptno
+        expression: {{sql: deptno}}
+      - name: loc
+        expression: {{sql: LOWER(dname)}}
+    metrics:
+      - name: max_loc
+        expression: {{sql: MAX(loc)}}
+      - name: max_source_loc
+        expression: {{sql: {metric}}}
+""",
+    )
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("SELECT deptno, dname, loc FROM scott.dept", [("accounting", "NEW YORK")]),
+        ("SELECT deptno, dname, NULL AS loc FROM scott.dept", [("accounting", None)]),
+    ],
+)
+def test_source_column_reads_the_source_not_a_field(source, expected, scott_connection):
+    """``source.loc`` is the source's column, never the field ``loc`` (core-spec/spec.md, Metric Scoping)."""
+    catalog = _source_loc_catalog(source, "MAX(source.loc)")
+    sql = expand("select agg(max_loc), agg(max_source_loc) from g.dept where deptno = 10", catalog)
+    assert scott_connection.execute(sql).fetchall() == expected
+
+
+def test_a_missing_source_column_fails_only_the_metric_that_reads_it(scott_connection):
+    catalog = _source_loc_catalog("SELECT deptno, dname FROM scott.dept", "MAX(source.loc)")
+    sql = expand("select agg(max_loc), agg(max_source_loc) from g.dept where deptno = 10", catalog)
+    with pytest.raises(duckdb.BinderException, match="loc"):
+        scott_connection.execute(sql)
+    for query, expected in [
+        ("select agg(max_loc) from g.dept where deptno = 10", [("accounting",)]),
+        ("select deptno from g.dept where deptno = 10", [(10,)]),
+        ("select * from g.dept where deptno = 10", [(10, "accounting")]),
+        ("select deptno from (select * from g.dept) where deptno = 10", [(10,)]),
+    ]:
+        assert scott_connection.execute(expand(query, catalog)).fetchall() == expected, query

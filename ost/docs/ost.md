@@ -566,6 +566,23 @@ that are deterministic:
   `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
   carries an unevaluated measure is likewise an error.
 
+  If a field's expression is other than its name, or a metric reads a
+  source column as `source.column`, the expander replaces the relation
+  with a derived table over the dataset's source. The derived table
+  projects each field as its expression, under the field's name,
+  with each column of the expression qualified by the source, since
+  a field reads columns of the source and not other fields; and
+  each source column that a metric reads as `source.column` under a
+  name that no field can have, `"$source.column"`. A `*` in a CTE,
+  or in a derived table in `FROM` or `JOIN`, keeps these columns, so that a measure over a
+  source column can pass through it; any other `*` excludes them
+  (`* EXCLUDE ("$source.column")`), so that a query returns only the
+  relation's fields. A `"$source.column"` column that the expanded
+  query does not read is removed, so that a metric the query does not
+  evaluate cannot fail it when the source lacks the column. A query,
+  or a view it reads, that uses a name beginning `$source.` is an
+  error, since the relation's columns are its fields and metrics.
+
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
   Query Interface specification, so that a join that repeats a row of
@@ -577,8 +594,7 @@ that are deterministic:
   `primary_key`), then applies *m*'s aggregate.
 
   The expander does not support, yet: `METRIC()`, the construct that
-  defines a measure in a query; fields whose expression is
-  other than their name; in a join, measures of a subquery, plain
+  defines a measure in a query; in a join, measures of a subquery, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
   evaluating them. A query that reads a view whose query calls
