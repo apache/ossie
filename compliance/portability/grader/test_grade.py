@@ -746,7 +746,7 @@ _LIGHTDASH_M0_RETURN = {
                     "name": "amount",
                     "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]},
                     "datatype": "Decimal",
-                    "custom_extensions": [{"vendor_name": "LIGHTDASH", "data": '{"type": "number"}'}],
+                    "nonportable_extensions": [{"vendor_name": "LIGHTDASH", "data": {"type": "number"}}],
                 }
             ],
         }
@@ -756,7 +756,7 @@ _LIGHTDASH_M0_RETURN = {
             "name": "orders_total_amount",
             "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]},
             "datatype": "Decimal",
-            "custom_extensions": [{"vendor_name": "LIGHTDASH", "data": '{"model": "orders", "name": "total_amount"}'}],
+            "nonportable_extensions": [{"vendor_name": "LIGHTDASH", "data": {"model": "orders", "name": "total_amount"}}],
         }
     ],
 }
