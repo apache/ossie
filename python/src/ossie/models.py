@@ -204,6 +204,7 @@ class OssieDialect(str, Enum):  # noqa: UP042
     PYICEBERG = "PYICEBERG"
     OMNI = "OMNI"
     DUCKDB = "DUCKDB"
+    QLIK_EXPRESSION = "QLIK_EXPRESSION"
 
 
 class OssieDataType(str, Enum):  # noqa: UP042
@@ -265,6 +266,7 @@ class OssieVendor(str, Enum):  # noqa: UP042
     DRIZZLE_CUBE = "DRIZZLE_CUBE"
     ELASTICORE = "ELASTICORE"
     RILL = "RILL"
+    QLIK = "QLIK"
 
 
 class OssieDesiredDirection(str, Enum):  # noqa: UP042

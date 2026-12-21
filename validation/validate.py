@@ -214,6 +214,7 @@ NON_SQL_DIALECTS = {
     "SPARQL",
     "PYICEBERG",
     "OMNI",
+    "QLIK_EXPRESSION",
 }
 
 # Every dialect token this validator knows, for close-match suggestions on a typo.
