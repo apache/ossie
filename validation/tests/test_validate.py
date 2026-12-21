@@ -1812,6 +1812,36 @@ def test_window_frame_bounds_are_unchanged_in_other_dialects(expression: str, di
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x) OVER (PARTITION BY)",
+        "SUM(x) OVER (partition by /* key */ ORDER BY y)",
+        "ROW_NUMBER() OVER (PARTITION BY ORDER BY y ROWS 1 PRECEDING)",
+        "SUM(x) OVER (PARTITION BY a) + AVG(y) OVER (PARTITION BY /* missing */)",
+    ],
+)
+def test_partition_by_requires_a_key(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: PARTITION BY requires at least one expression"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "window",
+    ["", "ORDER BY y", "PARTITION BY rows", 'PARTITION BY "order by"', "PARTITION BY x, y ORDER BY z"],
+)
+def test_window_without_partition_or_with_keys(window: str) -> None:
+    assert _VALIDATE.validate_sql_expression(f"SUM(x) OVER ({window})", "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_partition_key_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("SUM(x) OVER (PARTITION BY)", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_window_function_without_over_is_left_to_other_dialects() -> None:
     # The rule is the portable language's; a vendor dialect keeps its own.
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
