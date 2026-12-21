@@ -986,6 +986,7 @@ def _expand_join(
     assert scope is not None
     scopes = {id(child.expression): child for child in scope.traverse()}
     outer_keys: dict[int, str] = {}
+    spine_refs: dict[int, str] = {}
 
     def may_bind_locally(column: exp.Column, *, at: exp.Expression | None = None) -> bool:
         child = scopes.get(id((at or column).parent_select))
@@ -1020,6 +1021,8 @@ def _expand_join(
                 if spine_alias != correlation_alias and may_bind_locally(ref, at=node):
                     ref = exp.column(name, correlation_alias)
                     outer_keys[id(ref)] = name
+                else:
+                    spine_refs[id(ref)] = name
                 return ref
             normalized = comparison_keys[id(key)]
             if type(node) is type(normalized) and node.find_ancestor(exp.Select) is select and comparison_key(node) == normalized:
@@ -1046,17 +1049,30 @@ def _expand_join(
         for column in query.find_all(exp.Column):
             if name := outer_keys.get(id(column)):
                 rows.setdefault(column.table.lower(), {})[column.name] = name
+        if spine_alias in rows:
+            # The row named g would hide the spine from the other grouping keys.
+            for column in query.find_all(exp.Column):
+                if name := spine_refs.get(id(column)):
+                    column.set("table", exp.to_identifier(correlation_alias))
+                    rows.setdefault(correlation_alias, {})[name] = name
         # Wrap the spine alias first so the other rows still read the original spine.
         for alias in sorted(rows, key=lambda alias: alias != spine_alias):
             items = [exp.alias_(exp.column(name, spine_alias), field) for field, name in rows[alias].items()]
             row = exp.select(*items).subquery(alias)
-            if isinstance(array := query.parent, exp.Array):
+            array = query.parent
+            while isinstance(array, exp.Subquery):
+                array = array.parent
+            if isinstance(array, exp.Array) and len(array.expressions) == 1:
                 # Keep ORDER BY on the query that builds the array.
                 wrapper = exp.select(array.copy()).from_(row)
                 array.replace(wrapper.subquery(copy=False))
             else:
                 q = find_new_name({alias}, "q")
-                wrapper = exp.select(f"{q}.*").from_(row).join(query.subquery(q), join_type="CROSS")
+                nested = query.subquery(q)
+                if query.args.get("with_"):
+                    # DuckDB can lose a correlated key when WITH sits directly under the join.
+                    nested = exp.select("*").from_(nested).subquery(q)
+                wrapper = exp.select(f"{q}.*").from_(row).join(nested, join_type="CROSS")
                 query.replace(wrapper)
             query = wrapper
 
