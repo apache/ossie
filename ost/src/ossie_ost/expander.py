@@ -1100,6 +1100,10 @@ def _expand_join(
         for column in query.find_all(exp.Column):
             if name := outer_keys.get(id(column)):
                 rows.setdefault(column.table.lower(), {})[column.name] = name
+        # The spine already binds g.deptno when its column has that name. A row
+        # that only repeats such columns would hide the others, as in to_json(g).
+        if all(field.lower() == name.lower() for field, name in rows.get(spine_alias, {}).items()):
+            rows.pop(spine_alias, None)
         if spine_alias in rows:
             # The row named g would hide the spine from the other grouping keys.
             for column in query.find_all(exp.Column):
