@@ -26,9 +26,11 @@
 #
 # The Advanced Math table gives LOG(base, x) as "Logarithm with specified
 # base", so the first argument is the base. The Trigonometric table gives
-# ATAN2(y, x) as "Arc tangent of y/x", so the first argument is y. Engines
-# differ on both: some take LOG(x, base) and ATAN2(x, y). In each case, the
-# swapped order gives another result for at least one column.
+# ATAN2(y, x) as "Arc tangent of y/x", so the first argument is y. SQL
+# engines differ on LOG: some take LOG(x, base). They agree on ATAN2, but
+# spreadsheet formulas take ATAN2(x, y), so a translation from one can swap
+# the arguments. In each case, the swapped order gives another result for
+# at least one column.
 #
 # Run, from the root of the repository:
 #   uv run --project ost ost -d compliance compliance/query/log_atan2_argument_order.ost
