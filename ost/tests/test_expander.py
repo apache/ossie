@@ -208,6 +208,74 @@ def test_star_retains_fields_and_renamed_measures(items, outer, expected, staff_
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == expected
 
 
+@pytest.mark.parametrize("composite", [False, True])
+@pytest.mark.parametrize(
+    "declared, reference, expression",
+    [
+        ("käufer", "KÄUFER", "käufer"),
+        ("käufer", "KÄUFER", "id"),
+        ("straße", "STRASSE", "id + 1"),
+    ],
+)
+def test_join_counts_each_declared_primary_key_once(composite, declared, reference, expression):
+    # The physical column spelled like the reference is constant. Using it
+    # for row identity would collapse two orders into one.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: orders
+    primary_key: [{reference}{", zone" if composite else ""}]
+    fields:
+      - name: {declared}
+        expression: {{sql: {expression}}}
+      - name: zone
+        expression: {{sql: zone}}
+    metrics:
+      - name: n
+        expression: {{sql: COUNT(*)}}
+  - name: regions
+    source: regions
+""",
+    )
+    sql = expand("SELECT r.region, AGG(o.n) FROM m.orders o JOIN m.regions r ON o.zone = r.zone GROUP BY r.region", catalog)
+    with duckdb.connect() as db:
+        db.execute(
+            'CREATE TABLE orders AS SELECT id, id AS "käufer", 42 AS "KÄUFER", 42 AS STRASSE, 1 AS zone FROM range(2) t(id)'
+        )
+        db.execute("CREATE TABLE regions AS SELECT 1 AS zone, 'WEST' AS region FROM range(2)")
+        assert db.execute(sql).fetchall() == [("WEST", 2)]
+
+
+@pytest.mark.parametrize("fields, reason", [("id", "unknown"), ("straße, STRASSE", "ambiguous")])
+def test_join_rejects_unresolved_primary_key(fields, reason):
+    catalog = Catalog()
+    declarations = "".join(f"      - name: {name}\n        expression: {{sql: id}}\n" for name in fields.split(", "))
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: orders
+    primary_key: [STRASSE]
+    fields:
+{declarations}    metrics:
+      - name: n
+        expression: {{sql: COUNT(*)}}
+  - name: regions
+    source: regions
+""",
+    )
+    with pytest.raises(ValueError, match=rf"{reason} primary key orders\.STRASSE"):
+        expand("SELECT AGG(o.n) FROM m.orders o CROSS JOIN m.regions r", catalog)
+
+
 def _positions_catalog():
     catalog = Catalog()
     catalog.add_model(
