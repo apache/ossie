@@ -1694,7 +1694,7 @@ def test_accepts_a_portable_window_function_with_over(expression: str) -> None:
 )
 def test_between_predicate_requires_and(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
-        "[SQL] ctx: BETWEEN requires AND between its bounds"
+        "[SQL] ctx: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
     )
 
 

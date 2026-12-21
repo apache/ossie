@@ -2161,7 +2161,7 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         required = sum(1 for _ in tree.find_all(exp.And, exp.Between))
         required += sum(frame.args.get("end") is not None for frame in tree.find_all(exp.WindowSpec))
         if sum(token.token_type == TokenType.AND for token in tokens) < required:
-            return f"[SQL] {context}: BETWEEN requires AND between its bounds"
+            return f"[SQL] {context}: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
 
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
