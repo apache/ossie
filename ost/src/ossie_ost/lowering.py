@@ -346,6 +346,18 @@ class Model:
         return normalize_name(target.name) in self.paths(source)
 
 
+def _relationship_column(dataset: OssieDataset, key: str) -> exp.Column:
+    """Use the declared spelling of a relationship key in the join."""
+    # Match the validator's dataset_field_names for key lists. The spelling
+    # in the list may name a different physical column in the source.
+    folded = key.casefold()
+    matches = [field.name for field in dataset.fields or [] if field.name.casefold() == folded]
+    if len(matches) != 1:
+        reason = "ambiguous" if matches else "unknown"
+        raise ValueError(f"{reason} relationship key {dataset.name}.{key}")
+    return exp.column(exp.to_identifier(matches[0]), exp.to_identifier(dataset.name))
+
+
 def normalize_name(name: str) -> str:
     """Return the normalized form of a name in the model.
 
@@ -841,10 +853,7 @@ class _Lowerer:
             source, target = m.datasets[step.source], m.datasets[step.target]
             condition = None
             for a, b in zip(step.source_columns, step.target_columns, strict=True):
-                eq = exp.EQ(
-                    this=exp.column(exp.to_identifier(a), exp.to_identifier(source.name)),
-                    expression=exp.column(exp.to_identifier(b), exp.to_identifier(target.name)),
-                )
+                eq = exp.EQ(this=_relationship_column(source, a), expression=_relationship_column(target, b))
                 condition = eq if condition is None else exp.and_(condition, eq)
             select = select.join(self._relation(target), on=condition, join_type="LEFT")
         if self.query.filter is not None:
