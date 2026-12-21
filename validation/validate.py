@@ -2092,6 +2092,37 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if frame.args.get("exclude") is not None:
             return f"[SQL] {context}: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
 
+    # A window is written inline. An OSSIE_SQL_2026 expression has no WINDOW clause
+    # to define a name, so OVER w and OVER (w ...) name nothing (OssieExpression.g4,
+    # overClause). sqlglot keeps that name as the Window's alias. AGG takes no OVER
+    # clause at all, so an AGG call gets that error: writing the window inline
+    # would not fix it.
+    agg_wrappers = (exp.Paren, exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+    for window in tree.find_all(exp.Window):
+        if window.args.get("alias") is not None:
+            call = window.this
+            while isinstance(call, agg_wrappers):
+                call = call.this
+            if isinstance(call, exp.Agg) and (modifier := agg_call_modifier(call)):
+                return f"[SQL] {context}: AGG({call.this.sql()}) has {modifier}; AGG does not take one"
+            return (
+                f"[SQL] {context}: a named window is not part of OSSIE_SQL_2026; "
+                f"write the window inline, as in OVER (PARTITION BY ...)"
+            )
+
+    # frameClause (OssieExpression.g4) is ROWS or RANGE with one frameBound, or
+    # BETWEEN two. sqlglot also parses a frame with no bound, and it reads
+    # ROWS BETWEEN 1 PRECEDING and ROWS 1 PRECEDING AND as ROWS 1 PRECEDING,
+    # so the text decides those.
+    for frame in tree.find_all(exp.WindowSpec):
+        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
+            continue
+        if frame.args.get("start") is None or (frame.args.get("end") is None and _frame_between_lacks_a_bound(text)):
+            return (
+                f"[SQL] {context}: a window frame needs its bounds; write one after ROWS or RANGE, "
+                f"as in ROWS UNBOUNDED PRECEDING, or two after BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
+            )
+
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
         # expression_language.md, Metric Definition: METRIC marks an aggregate
@@ -2112,6 +2143,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
+
+    # sqlglot can parse an offset without its direction. In frameBound
+    # (OssieExpression.g4), only CURRENT ROW stands on its own.
+    for frame in tree.find_all(exp.WindowSpec):
+        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
+            return f"[SQL] {context}: a window frame must use ROWS or RANGE"
+        for key in ("start", "end"):
+            bound = frame.args.get(key)
+            if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
+                return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
 
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
@@ -2217,6 +2258,46 @@ def _is_frame_bound(tokens: list, start: int, end: int) -> bool:
         return False
     last = tokens[end - 1].text.upper()
     return last in ("PRECEDING", "FOLLOWING") or (end - start == 2 and tokens[start].text.upper() == "CURRENT" and last == "ROW")
+
+
+def _frame_between_lacks_a_bound(text: str | None) -> bool:
+    """Whether a window in *text* has a BETWEEN with no AND after it, or ends in AND.
+
+    A BETWEEN predicate in PARTITION BY or ORDER BY has its AND, so only a
+    frame can leave one out. Parentheses and CASE are skipped; a nested
+    window is read on its own.
+    """
+    if text is None:
+        return False
+    try:
+        tokens = sqlglot.tokenize(text)
+    except (TokenError, RecursionError):
+        return False
+    lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
+    case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
+    and_tt, between_tt = getattr(TokenType, "AND", None), getattr(TokenType, "BETWEEN", None)
+    for over in range(len(tokens) - 1):
+        if tokens[over].token_type != TokenType.OVER or tokens[over + 1].token_type != lparen:
+            continue
+        close = _matching_group(tokens, over + 1, len(tokens), lparen, rparen)
+        if close is None:
+            continue
+        pending_between = False
+        index = over + 2
+        while index < close:
+            token_type = tokens[index].token_type
+            if token_type in (lparen, case_tt):
+                group_end = _matching_group(tokens, index, close, token_type, rparen if token_type == lparen else end_tt)
+                index = group_end + 1 if group_end is not None else close
+                continue
+            if token_type == between_tt:
+                pending_between = True
+            elif token_type == and_tt:
+                pending_between = False
+            index += 1
+        if pending_between or tokens[close - 1].token_type == and_tt:
+            return True
+    return False
 
 
 def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
@@ -2375,8 +2456,10 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     dialects are opaque to the specification, where only a query written
     without its SELECT is reported, as a statement. OSSIE_SQL_2026 is also
     checked against the portable language (see `_portable_sql_construct_error`):
-    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
-    window function without an OVER clause, a call to the reserved METRIC
+    INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
+    an empty IN list, a nested alias, DISTINCT with no argument, a window
+    function without an OVER clause, a named window (OVER w), a window frame
+    without its bounds (ROWS on its own), a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
     or NOT in a value slot, an empty quoted identifier, and vendor syntax the
     grammar has no rule for are errors.

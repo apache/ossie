@@ -39,6 +39,14 @@ DATE_ADD(d, INTERVAL 7 DAY)
 SUM(DISTINCT)
 COUNT(DISTINCT)
 
+# A window is written inline: OSSIE_SQL_2026 has no WINDOW clause to name one (OssieExpression.g4, overClause)
+COUNT(*) OVER w
+SUM(x) OVER W
+SUM(x) OVER (w)
+SUM(x) OVER (w ORDER BY x)
+SUM(x) over (W order by x rows between 1 preceding and current row)
+ROW_NUMBER() OVER w
+
 # A portable window frame ends at its last bound
 SUM(x) OVER (ORDER BY x ROWS 2 PRECEDING EXCLUDE CURRENT ROW)
 SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP)
@@ -70,6 +78,29 @@ x IS NOT DISTINCT FROM NOT a
 2 % NOT flag
 - NOT a
 + NOT a
+
+# A window frame has one bound after ROWS or RANGE, or two after BETWEEN (OssieExpression.g4, frameClause)
+SUM(x) OVER (ORDER BY x ROWS)
+SUM(x) OVER (ROWS)
+SUM(x) OVER (PARTITION BY y range)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN UNBOUNDED PRECEDING AND)
+SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND)
+
+# Only ROWS and RANGE introduce portable window frames
+SUM(x) OVER (ORDER BY x GROUPS 2)
+SUM(x) OVER (ORDER BY x GROUPS BETWEEN 1 AND 2)
+SUM(x) OVER (ORDER BY x GROUPS 2 PRECEDING)
+
+# A window frame offset needs PRECEDING or FOLLOWING
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND t.following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN t.preceding AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 2)
+SUM(x) OVER (ORDER BY x ROWS UNBOUNDED)
+SUM(x) OVER (ORDER BY x ROWS 1)
 
 # ANSI quoted identifiers are non-empty (expression_language.md)
 ""

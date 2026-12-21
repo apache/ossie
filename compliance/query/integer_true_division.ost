@@ -1,0 +1,164 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: / keeps the fraction for integer operands
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, / is true division for two integer operands: the
+# quotient keeps its fractional part whatever the signs of the operands,
+# whether an operand is a literal, a column or an expression, and whatever
+# the integer type. numeric_semantics.ost checks a positive integer column
+# divided by a positive literal. The cases below use negative quotients,
+# literals on both sides, and an INTEGER-typed expression. Some engines
+# truncate integer division toward zero, and some floor it. For -5 / 2 the
+# true quotient is -2.5, the truncated one -2, and the floored one -3, so
+# each of the three readings gives a different result. Every quotient here
+# has at most two decimal places, so it is allowed as an exact numeric (see
+# README.md, "Expected results").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/integer_true_division.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Numeric Semantics"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# A negative TINYINT column divided by a positive integer literal.
+# Question: What is each department number, negated, divided by 8?
+# deptno is TINYINT in the fixture. The quotients are -1.25, -2.5, -3.75 and
+# -5 for departments 10, 20, 30 and 40. Truncation gives -1, -2, -3 and -5.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         -deptno / 8 AS negated_over_eight
+  FROM scott_model.dept
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  -deptno / 8 AS negated_over_eight
+FROM scott.dept
+ORDER BY
+  deptno
+|_} : string
++--------+--------------------+
+| deptno | negated_over_eight |
++--------+--------------------+
+|     10 |              -1.25 |
+|     20 |               -2.5 |
+|     30 |              -3.75 |
+|     40 |               -5.0 |
++--------+--------------------+
+
+# ----------------------------------------------------------------------------
+# An INTEGER expression divided by a positive integer literal.
+# Question: What is each department number minus 25, divided by 4?
+# CAST(deptno AS INTEGER) - 25 is an INTEGER expression with negative values
+# for departments 10 and 20. The quotients are -3.75, -1.25, 1.25 and 3.75.
+# Truncation gives -3, -1, 1 and 3.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         (CAST(deptno AS INTEGER) - 25) / 4 AS shifted_over_four
+  FROM scott_model.dept
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  (
+    CAST(deptno AS INT) - 25
+  ) / 4 AS shifted_over_four
+FROM scott.dept
+ORDER BY
+  deptno
+|_} : string
++--------+-------------------+
+| deptno | shifted_over_four |
++--------+-------------------+
+|     10 |             -3.75 |
+|     20 |             -1.25 |
+|     30 |              1.25 |
+|     40 |              3.75 |
++--------+-------------------+
+
+# ----------------------------------------------------------------------------
+# A negative integer literal divided by a positive integer literal.
+# Question: What is -5 divided by 2, and 7 divided by 2?
+# -5 / 2 is -2.5 and 7 / 2 is 3.5. Truncation gives -2 and 3, and flooring
+# gives -3 and 3.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         -5 / 2 AS negative_literals,
+         7 / 2 AS positive_literals
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  deptno,
+  -5 / 2 AS negative_literals,
+  7 / 2 AS positive_literals
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++--------+-------------------+-------------------+
+| deptno | negative_literals | positive_literals |
++--------+-------------------+-------------------+
+|     10 |              -2.5 |               3.5 |
++--------+-------------------+-------------------+
+
+# ----------------------------------------------------------------------------
+# Two INTEGER-typed literals, one negative.
+# Question: What is -7 divided by 2, with both operands cast to INTEGER?
+# The quotient is -3.5. Truncation gives -3, and flooring gives -4.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         CAST(-7 AS INTEGER) / CAST(2 AS INTEGER) AS typed_literals
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  deptno,
+  CAST(-7 AS INT) / CAST(2 AS INT) AS typed_literals
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++--------+----------------+
+| deptno | typed_literals |
++--------+----------------+
+|     10 |           -3.5 |
++--------+----------------+
+
+# End integer_true_division.ost
