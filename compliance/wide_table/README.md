@@ -66,6 +66,9 @@ the `history` data and test data that violates the declared cardinality
 `a32` and `a33` use the `stores` data and test a filter on a row whose join
 found no match, or a NULL value (Section 3.4): a comparison removes the row,
 and `IS DISTINCT FROM` keeps it.
+[`a44`](a44_filter_on_branch_home.ost) applies the same region filter to
+both branches of `stores_model`: the sales branch joins `customers`, and
+the other branch reads `customers` directly (Sections 3.4 and 5.4).
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -120,11 +123,6 @@ the data satisfies the declared cardinality. In the `history` data it does not:
 `orders_to_customers` declares `ManyToOne`. Both rows of customer C1 are in
 the same region and segment, so a join without de-duplication counts its orders
 twice in one group. The rows of C2 differ, so its order counts in two regions.
-
-In [`a44`](a44_filter_on_branch_home.ost), the `stores_model` query filters
-on customer region. The filter applies both to the sales branch that
-joins `customers` and to the branch that reads `customers` directly
-(Sections 3.4 and 5.4).
 
 Scripts
 -------
