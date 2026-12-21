@@ -204,6 +204,19 @@ def test_measure_join_group_key_rewrite_respects_subquery_scope(subquery, expect
     assert connection.execute(expand(query, catalog)).fetchall() == expected
 
 
+def test_measure_join_correlates_group_key_when_only_subquery_uses_g(catalog, connection):
+    query = """
+        SELECT d.deptno, AGG(e.emp_count) AS emp_count,
+               (SELECT COUNT(*) FROM scott.emp g
+                WHERE g.deptno = d.deptno) AS subquery_count
+        FROM scott_model.dept d
+        JOIN scott_model.emp e ON e.deptno = d.deptno
+        GROUP BY d.deptno
+        ORDER BY d.deptno
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, 3, 3), (20, 5, 5), (30, 6, 6)]
+
+
 @pytest.mark.parametrize(
     "source",
     [
