@@ -797,6 +797,25 @@ datasets: &datasets
     assert _VALIDATE.validate_extension_data(document) == []
 
 
+def test_ai_context_walk_stops_at_a_recursive_yaml_alias() -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - &ds
+    name: orders
+    source: db.s.orders
+    ai_context: {note: ok}
+    relationships: [*ds]
+""",
+        "model.yaml",
+    )
+
+    assert document["datasets"][0] is document["datasets"][0]["relationships"][0]
+    assert _VALIDATE.validate_ai_context_data(document) == []
+
+
 def test_yaml_date_under_data_fails_before_it_can_be_dumped(core_schema: dict) -> None:
     # The case from the dev@ discussion: an unquoted date loads, the schema
     # object check does not see it, and json.dumps cannot write it back.
@@ -823,6 +842,184 @@ datasets:
     assert errors == [
         "[Schema] datasets -> 0 -> nonportable_extensions -> 0 -> data -> released: date is not a JSON value",
         "[Schema] datasets -> 0 -> nonportable_extensions -> 0 -> data -> ratio: non-finite float is not a JSON value",
+    ]
+
+
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_ai_context_rejects_non_finite_floats(core_schema: dict, location: str) -> None:
+    # Free-form extras pass schema with .inf / .nan; validate rejects them.
+    document = _extension_document()
+    _EXTENSION_LOCATIONS[location](document)["ai_context"] = {
+        "score": float("inf"),
+        "nested": {"ratio": float("nan"), "since": date(2024, 1, 1)},
+        "values": [1.5, float("-inf")],
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    prefix = f"[Schema] {_EXTENSION_ERROR_PREFIX[location]}ai_context"
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == [
+        f"{prefix} -> score: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> values -> 1: non-finite float is not a JSON value",
+    ]
+
+
+def test_ai_context_accepts_finite_numbers_and_yaml_dates(core_schema: dict) -> None:
+    document = _document([_ORDERS], [])
+    document["ai_context"] = {
+        "score": 1.5,
+        "count": 3,
+        "since": date(2024, 1, 1),
+        "nested": {"rate": 0.25},
+    }
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == []
+
+
+def test_yaml_non_finite_under_ai_context_fails(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context:
+  score: .inf
+  missing: .nan
+  low: -.inf
+""",
+        "model.yaml",
+    )
+
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == [
+        "[Schema] ai_context -> score: non-finite float is not a JSON value",
+        "[Schema] ai_context -> missing: non-finite float is not a JSON value",
+        "[Schema] ai_context -> low: non-finite float is not a JSON value",
+    ]
+
+
+def test_ai_context_rejects_cyclic_alias(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context: &cycle
+  self: *cycle
+""",
+        "model.yaml",
+    )
+
+    assert document["ai_context"]["self"] is document["ai_context"]
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == ["[Schema] ai_context -> self: cyclic structure is not a JSON value"]
+
+
+def test_ai_context_reports_aliased_non_finite_once(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+ai_context:
+  first: &bad {score: .inf}
+  second: *bad
+""",
+        "model.yaml",
+    )
+
+    errors = _blocking(_VALIDATE.validate_document(document, core_schema))
+    assert errors == ["[Schema] ai_context -> first -> score: non-finite float is not a JSON value"]
+
+
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_embedded_model_ai_context_rejects_non_finite_floats(offline, location: str) -> None:
+    ontology_schema = json.loads(_ONTOLOGY_SCHEMA.read_text())
+    model = _extension_document()
+    _EXTENSION_LOCATIONS[location](model)["ai_context"] = {
+        "score": float("inf"),
+        "nested": {"ratio": float("nan"), "since": date(2024, 1, 1)},
+        "values": [1.5, float("-inf")],
+    }
+    document = _ontology_with_embedded_model(model)
+
+    assert _VALIDATE.validate_schema(document, ontology_schema) == []
+    prefix = f"[Schema] ontology_mappings -> 0 -> semantic_model -> {_EXTENSION_ERROR_PREFIX[location]}ai_context"
+    assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
+        f"{prefix} -> score: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> values -> 1: non-finite float is not a JSON value",
+    ]
+
+
+@pytest.mark.parametrize("location", list(_EXTENSION_LOCATIONS))
+def test_embedded_model_extension_data_rejects_non_json_values(offline, location: str) -> None:
+    ontology_schema = json.loads(_ONTOLOGY_SCHEMA.read_text())
+    model = _extension_document()
+    _EXTENSION_LOCATIONS[location](model)["nonportable_extensions"] = [
+        {
+            "vendor_name": "DB_VENDOR",
+            "data": {
+                "released": date(2024, 1, 1),
+                "ratio": float("inf"),
+                "nested": {"when": datetime(2024, 1, 1, tzinfo=UTC)},
+                "missing": float("nan"),
+            },
+        }
+    ]
+    document = _ontology_with_embedded_model(model)
+
+    assert _VALIDATE.validate_schema(document, ontology_schema) == []
+    prefix = (
+        f"[Schema] ontology_mappings -> 0 -> semantic_model -> "
+        f"{_EXTENSION_ERROR_PREFIX[location]}nonportable_extensions -> 0 -> data"
+    )
+    assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
+        f"{prefix} -> released: date is not a JSON value",
+        f"{prefix} -> ratio: non-finite float is not a JSON value",
+        f"{prefix} -> nested -> when: timestamp is not a JSON value",
+        f"{prefix} -> missing: non-finite float is not a JSON value",
+    ]
+
+
+def test_yaml_embedded_model_ai_context_and_extension_data_fail(offline) -> None:
+    ontology_schema = json.loads(_ONTOLOGY_SCHEMA.read_text())
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: sales
+concepts:
+  - name: Order
+    type: EntityType
+ontology_mappings:
+  - semantic_model:
+      version: 0.3.0.dev0
+      name: Flights semantic model
+      ai_context: {score: .inf}
+      datasets:
+        - name: orders
+          source: db.s.orders
+          nonportable_extensions:
+            - vendor_name: DB_VENDOR
+              data:
+                ratio: .inf
+    concept_mappings: []
+""",
+        "ontology.yaml",
+    )
+
+    assert _VALIDATE.validate_schema(document, ontology_schema) == []
+    assert _blocking(_VALIDATE.validate_document(document, ontology_schema)) == [
+        "[Schema] ontology_mappings -> 0 -> semantic_model -> datasets -> 0 -> "
+        "nonportable_extensions -> 0 -> data -> ratio: non-finite float is not a JSON value",
+        "[Schema] ontology_mappings -> 0 -> semantic_model -> ai_context -> score: non-finite float is not a JSON value",
     ]
 
 
@@ -1087,9 +1284,6 @@ def test_flags_an_invalid_ossie_sql_2026_expression() -> None:
 
 
 _COMPLIANCE_EXPRESSIONS = Path(__file__).parents[2] / "compliance" / "expressions"
-# Query-shaped fixture line. expression_language.md lists SELECT as unsupported
-# in expressions; rejecting it is a separate change from these construct checks.
-_INVALID_QUERY_EXPRESSION = "SELECT a FROM t"
 
 
 def _compliance_expressions(name: str) -> list[str]:
@@ -1105,10 +1299,7 @@ def test_valid_compliance_expressions_are_accepted(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize(
-    "expression",
-    [line for line in _compliance_expressions("invalid.txt") if line != _INVALID_QUERY_EXPRESSION],
-)
+@pytest.mark.parametrize("expression", _compliance_expressions("invalid.txt"))
 def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
@@ -1166,6 +1357,141 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         ("SUM(DISTINCT)", "DISTINCT requires an argument"),
         ("COUNT(DISTINCT)", "DISTINCT requires an argument"),
         ("AVG(DISTINCT)", "DISTINCT requires an argument"),
+        (
+            "a = b = c",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "FALSE = NULL IS NULL",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "a < b < c",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IS NULL = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x LIKE y = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "FALSE = NULL IS NULL AND (NULL IS NULL)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x NOT IN (1, 2) = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x NOT BETWEEN 1 AND 2 = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IS NOT NULL = TRUE",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x = y NOT IN (1, 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "ROW_NUMBER() OVER (PARTITION BY a > 0 = TRUE ORDER BY b > 0)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0 = TRUE)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (ORDER BY a > 0 = TRUE ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (ORDER BY a = rows BETWEEN 1 AND 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (PARTITION BY a = range BETWEEN 1 AND 2)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "SUM(x) OVER (ORDER BY a = t.range BETWEEN 1 AND 2 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "a = rows BETWEEN 1 AND 2",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "COALESCE(x > 0, a = b = c)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            "x IN (a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (c, a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x NOT IN (a IS NULL)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (NOT a = b)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a BETWEEN 1 AND 2)",
+            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x = NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IN (NOT a)",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x BETWEEN NOT a AND b",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x LIKE NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "1 + NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "- NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "+ NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IS DISTINCT FROM NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "x IS NOT DISTINCT FROM NOT a",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        (
+            "2 % NOT flag",
+            "NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)",
+        ),
+        ('""', "quoted identifier cannot be empty"),
+        ('x.""', "quoted identifier cannot be empty"),
+        ('sum("")', "quoted identifier cannot be empty"),
     ],
     ids=[
         "interval-add",
@@ -1179,12 +1505,100 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "sum-distinct",
         "count-distinct",
         "avg-distinct",
+        "chained-eq",
+        "eq-then-is-null",
+        "chained-lt",
+        "is-null-then-eq",
+        "like-then-eq",
+        "eq-is-null-then-and",
+        "not-in-then-eq",
+        "not-between-then-eq",
+        "is-not-null-then-eq",
+        "eq-then-not-in",
+        "chained-comparison-in-partition-by",
+        "chained-comparison-in-order-by",
+        "chained-comparison-before-frame",
+        "rows-operand-in-order-by",
+        "range-operand-in-partition-by",
+        "range-operand-before-frame",
+        "rows-as-identifier-in-chain",
+        "chained-eq-in-argument",
+        "eq-in-in-list",
+        "eq-later-in-in-list",
+        "is-null-in-not-in-list",
+        "not-eq-in-in-list",
+        "between-in-in-list",
+        "not-as-comparison-operand",
+        "not-as-in-list-value",
+        "not-as-between-bound",
+        "not-as-like-pattern",
+        "not-as-arithmetic-operand",
+        "not-under-unary-minus",
+        "not-under-unary-plus",
+        "not-as-is-distinct-from-operand",
+        "not-as-is-not-distinct-from-operand",
+        "not-as-modulo-operand",
+        "empty-quoted-identifier",
+        "empty-quoted-after-dot",
+        "empty-quoted-function-arg",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
     assert error == f"[SQL] ctx: {detail}"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "(a = b) = c",
+        "a = (b = c)",
+        "FALSE = (NULL IS NULL)",
+        "(FALSE = NULL) IS NULL",
+        "a = b AND c = d",
+        "(a != b) = TRUE",
+        "(a <> b) = TRUE",
+        "FALSE = (NULL IS NULL) AND (NULL IS NULL)",
+        "(x NOT IN (1, 2)) = TRUE",
+        "(x IS NOT NULL) = TRUE",
+        "(NOT a = b) = c",
+        "(x NOT BETWEEN 1 AND 2) = TRUE",
+        "(x BETWEEN 1 AND 2) = TRUE",
+        "COALESCE(x > 0, y > 0)",
+        "IF(x IS NULL, y IS NULL, FALSE)",
+        "NULLIF(x = 1, y = 2)",
+        "ROW_NUMBER() OVER (PARTITION BY a > 0 ORDER BY b > 0)",
+        "SUM(x) OVER (ORDER BY rows BETWEEN 1 AND 2)",
+        "SUM(x) OVER (ORDER BY a = (range BETWEEN 1 AND 2))",
+        "SUM(x) OVER (ORDER BY a > 0 ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)",
+        "SUM(x) OVER (ORDER BY a > 0 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY a BETWEEN 1 AND 2 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (PARTITION BY a > 0 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
+        "SUM(x) OVER (PARTITION BY a > 0, b > 0)",
+        "ROW_NUMBER() OVER (ORDER BY a > 0, b > 0)",
+        "x IN ((a = b), c)",
+        "x NOT IN ((a IS NULL))",
+        "x IN (CASE WHEN a = b THEN 1 ELSE 0 END)",
+        "POSITION('a' IN (s)) > 0",
+        "x = (NOT a)",
+        "x IN ((NOT a))",
+        "NOT a * 2",
+        "COALESCE(NOT a, FALSE)",
+        "CAST(NOT a AS BOOLEAN)",
+        "CASE WHEN a THEN NOT b ELSE c END",
+        "SUM(x) OVER (PARTITION BY NOT a)",
+        "x IS DISTINCT FROM (NOT a)",
+        "x IS NOT DISTINCT FROM (NOT a)",
+        "EXTRACT(DAY FROM NOT a)",
+        "MOD(NOT flag, 2)",
+        "MOD(2, NOT flag)",
+        "+ x",
+    ],
+)
+def test_parenthesized_comparisons_stay_portable(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1266,9 +1680,131 @@ def test_accepts_a_portable_window_function_with_over(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS BETWEEN 1 PRECEDING AND t.following",
+        "RANGE BETWEEN t.preceding AND CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND following",
+        "ROWS BETWEEN UNBOUNDED AND CURRENT ROW",
+        'rows between 1 preceding and "following"',
+        "ROWS 2",
+    ],
+)
+def test_portable_window_frame_bound_needs_a_direction(frame: str) -> None:
+    expression = f"1 + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_frame_bound_check_is_portable_only() -> None:
+    expression = "SUM(x) OVER (ORDER BY x ROWS 2)"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("bounds", ["2", "BETWEEN 1 AND 2", "2 PRECEDING", "BETWEEN 1 PRECEDING AND CURRENT ROW"])
+def test_groups_is_not_a_portable_frame_unit(bounds: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY x GROUPS {bounds})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: a window frame must use ROWS or RANGE"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_groups_as_an_ordering_column_is_not_a_frame_unit() -> None:
+    expression = "SUM(x) OVER (ORDER BY groups ROWS 2 PRECEDING)"
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_window_function_without_over_is_left_to_other_dialects() -> None:
     # The rule is the portable language's; a vendor dialect keeps its own.
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS 2 PRECEDING EXCLUDE CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP",
+        "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES",
+        "range unbounded preceding exclude no others",
+    ],
+)
+def test_window_frame_exclusion_is_not_portable(frame: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY x ROWS CURRENT ROW) + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
+    for dialect in ("POSTGRES", "DUCKDB"):
+        assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_exclude_in_an_identifier_or_comment_is_not_a_frame_exclusion() -> None:
+    expression = 'SUM(x) OVER (ORDER BY "exclude" ROWS 2 PRECEDING /* EXCLUDE GROUP */)'
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+_NAMED_WINDOW_ERROR = (
+    "[SQL] ctx: a named window is not part of OSSIE_SQL_2026; write the window inline, as in OVER (PARTITION BY ...)"
+)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "COUNT(*) OVER w",
+        "SUM(x) OVER W",
+        "SUM(x) OVER (w)",
+        "SUM(x) OVER (w ORDER BY x)",
+        "SUM(x) over (W order by x rows between 1 preceding and current row)",
+        "1 + ROW_NUMBER() OVER (w)",
+        # The window is on SUM; AGG is only an argument or a sort key.
+        "SUM(AGG(orders.order_revenue)) OVER w",
+        "SUM(x) OVER (w ORDER BY AGG(orders.order_revenue))",
+    ],
+)
+def test_named_window_reference_is_not_portable(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == _NAMED_WINDOW_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "modifier"),
+    [
+        ("AGG(orders.order_revenue) OVER w", "an OVER clause"),
+        ("agg(orders.order_revenue) OVER (w)", "an OVER clause"),
+        ("AGG(orders.order_revenue) OVER (w ORDER BY x)", "an OVER clause"),
+        ("(AGG(orders.order_revenue)) OVER w", "an OVER clause"),
+        ("1 + AGG(orders.order_revenue) OVER w", "an OVER clause"),
+        # As for an inline window, the innermost modifier is the one named.
+        ("AGG(orders.order_revenue) FILTER (WHERE x = 1) OVER w", "a FILTER (WHERE ...) clause"),
+        ("AGG(orders.order_revenue) IGNORE NULLS OVER w", "an IGNORE NULLS clause"),
+    ],
+)
+def test_named_window_on_agg_does_not_suggest_an_inline_window(expression: str, modifier: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == f"[SQL] ctx: AGG(orders.order_revenue) has {modifier}; AGG does not take one"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["COUNT(*) OVER w", "SUM(x) OVER (w)", "SUM(x) OVER (w ORDER BY x)"],
+)
+@pytest.mark.parametrize("dialect", ["POSTGRES", "DUCKDB", "DATABRICKS", "SNOWFLAKE", "BIGQUERY", "TSQL"])
+def test_named_window_reference_is_unchanged_in_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
 
 
 _METRIC_CALL_ERROR = (
@@ -1396,8 +1932,10 @@ def test_select_distinct_is_a_query_not_a_bare_distinct() -> None:
         "x IN ()",
         "a b",
         "SUM(DISTINCT)",
+        "(SELECT SUM(o.amount) FROM orders o)",
+        "SUM(x) UNION SELECT 1",
     ],
-    ids=["interval", "empty-in", "alias", "bare-distinct"],
+    ids=["interval", "empty-in", "alias", "bare-distinct", "subquery", "set-operation"],
 )
 def test_parse_tree_returns_none_for_rejected_portable_constructs(expression: str) -> None:
     assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
@@ -1423,6 +1961,8 @@ def test_rejected_portable_constructs_do_not_emit_secondary_scope_or_drift_diagn
                     "nonportable_dialects": [{"dialect": "POSTGRES", "expression": "SUM(DISTINCT customer_id)"}],
                 },
             },
+            # The columns inside a subquery are not the metric's references.
+            {"name": "subquery_metric", "expression": {"sql": "(SELECT SUM(o.amount) FROM orders o)"}},
         ],
     }
     document = _document([dataset], [])
@@ -2579,6 +3119,25 @@ def test_embedded_concept_mapping_findings_name_their_mapping_index() -> None:
     ]
 
 
+def test_embedded_concept_mappings_reject_referent_mappings_on_unambiguous_value_types() -> None:
+    document = _ontology_with_embedded_mappings(
+        [
+            {
+                "concept": "String",
+                "object_mappings": [{"referent_mappings": [{"relationship": "nr", "expression": "orders.customer_id"}]}],
+            },
+            _order_by("orders.customer_id"),
+        ]
+    )
+    document["concepts"].append(_value_type("Order", extends=["String"]))
+
+    assert validate_ontology(document) == [
+        "[Unique] Duplicate concept 'Order' in ontology 'sales'",
+        "[Reference] ontology_mappings -> 0 -> concept_mappings -> 0 -> object_mappings -> 0: "
+        "value type 'String' cannot be mapped with referent_mappings",
+    ]
+
+
 def test_embedded_concept_mappings_check_fields_against_their_own_model() -> None:
     document = _ontology_with_embedded_mappings([_order_by("orders.customer_id")], [_order_by("orders.customer_id")])
     # The second model's orders has no customer_id, though the first one's does.
@@ -3302,6 +3861,63 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
     assert validate_ontology(_ontology(components)) == [
         f"[Reference] Value type 'VT{_LONG_CHAIN}' does not extend a built-in value type"
     ]
+
+
+@pytest.mark.parametrize(
+    ("component", "expected"),
+    [
+        (
+            _value_type(
+                "Code",
+                extends=["String"],
+                identify_by=["length"],
+                relationships=[_ontology_relationship("length", "Integer")],
+            ),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by=["missing", "also_missing"]),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by=[]),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("Code", extends=["String"], identify_by="nr"),
+            "[Reference] Value type 'Code' cannot declare identify_by",
+        ),
+        (
+            _value_type("String", identify_by=["length"], relationships=[_ontology_relationship("length", "Integer")]),
+            "[Reference] Value type 'String' cannot declare identify_by",
+        ),
+    ],
+    ids=["binary-relationship", "unknown-relationships", "empty-list", "non-list", "redeclared-builtin"],
+)
+def test_value_type_cannot_declare_identify_by(component: dict, expected: str) -> None:
+    assert validate_ontology(_ontology([component])) == [expected]
+
+
+def test_value_type_identify_by_is_not_reported_when_concept_type_is_ambiguous_or_builtin_entity() -> None:
+    ambiguous = [_value_type("Party", identify_by=["nr"]), _concept("Party")]
+    assert validate_ontology(_ontology(ambiguous)) == ["[Unique] Duplicate concept 'Party' in ontology 'o'"]
+
+    misdeclared_any = _value_type("Any", identify_by=["nr"], relationships=[_ontology_relationship("nr", "Integer")])
+    assert validate_ontology(_ontology([misdeclared_any])) == ["[Reference] Built-in concept 'Any' is EntityType, not ValueType"]
+
+
+def test_ontology_cli_rejects_value_type_with_identify_by(run_validator, offline) -> None:
+    code = _value_type(
+        "Code",
+        extends=["String"],
+        identify_by=["length"],
+        relationships=[_ontology_relationship("length", "Integer")],
+    )
+
+    exit_code, output = run_validator(_ontology([code]), _ONTOLOGY_SCHEMA)
+
+    assert exit_code == 1
+    assert "[Reference] Value type 'Code' cannot declare identify_by" in output
 
 
 @pytest.mark.parametrize("roles", [None, [], [{"concept": "String"}, {"concept": "Date"}]])
@@ -5311,6 +5927,10 @@ def test_metric_dialect_drift_is_reported(core_schema, offline, left, right, fra
     [
         ("ANSI_SQL", "NOW()", "NOW"),
         ("DATABRICKS", "NOW()", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE", "NOW"),
+        ("ANSI_SQL", "CURRENT_DATE()", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME", "NOW"),
+        ("ANSI_SQL", "CURRENT_TIME()", "NOW"),
         ("ANSI_SQL", "RANDOM()", "RANDOM"),
         ("ANSI_SQL", "pg_read_file('/etc/passwd')", "pg_read_file"),
         ("DUCKDB", "SUM(amount) * epoch(get_current_timestamp())", "NOW"),
@@ -5798,7 +6418,6 @@ def test_warns_on_a_bare_dataset_scoped_metric_reference() -> None:
             "AGG(orders.order_revenue) OVER (PARTITION BY orders.customer_id)",
             "has an OVER clause; AGG does not take one",
         ),
-        ("AGG(orders.order_revenue) OVER w", "has an OVER clause; AGG does not take one"),
         ("AGG(orders.order_revenue) IGNORE NULLS", "has an IGNORE NULLS clause; AGG does not take one"),
         # sqlglot parses a null treatment inside the parentheses as one after them.
         ("AGG(orders.order_revenue IGNORE NULLS)", "has an IGNORE NULLS clause; AGG does not take one"),
@@ -5926,7 +6545,6 @@ def test_accepts_a_model_that_evaluates_source_measures(core_schema: dict) -> No
         ("AGG(DISTINCT source.revenue)", "AGG(DISTINCT source.revenue): AGG in a dataset-scoped"),
         ("AGG(source.*)", "AGG(source.*): AGG in a dataset-scoped metric takes"),
         ("AGG(db.source.revenue)", "AGG(db.source.revenue): AGG in a dataset-scoped metric"),
-        ('AGG(source."")', 'AGG(source.""): AGG in a dataset-scoped metric takes'),
         (
             "AGG(source.revenue) FILTER (WHERE order_id = 1)",
             "AGG(source.revenue) has a FILTER (WHERE ...) clause; AGG does not take one",
@@ -7314,6 +7932,24 @@ def _metric_document(expression: str, dialect: str = "OSSIE_SQL_2026") -> dict:
 def test_a_portable_expression_that_is_a_query_is_an_error(expression: str, reported: str) -> None:
     result = _VALIDATE.validate_sql(_metric_document(expression))
     assert _is_error_not_warning(result)
+    assert len(result) == 1
+    assert reported in result[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression, reported",
+    [
+        ("EXISTS (SELECT * FROM orders WHERE orders.customer_id = 1)", "contains a subquery"),
+        ("(SELECT SUM(orders.customer_id) AS total FROM orders)", "contains a subquery"),
+        ("orders.product_id IN (SELECT ROW_NUMBER() FROM orders)", "contains a subquery"),
+        ("SELECT * FROM a UNION SELECT * FROM b", "is a set operation (UNION)"),
+    ],
+)
+def test_a_portable_query_is_named_before_the_constructs_inside_it(expression: str, reported: str) -> None:
+    # The `*`, the alias and the unwindowed ROW_NUMBER are inside the query, so
+    # removing the query is the fix and the error names it (follow-up to #698).
+    result = _VALIDATE.validate_sql(_metric_document(expression))
     assert len(result) == 1
     assert reported in result[0]
 

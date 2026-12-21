@@ -91,7 +91,11 @@ scripts and generate the same output.
 : Print each script's path, and whether it `passed`, `failed`, or
   was `malformed`, after any failure output for it; and at the end,
   a summary such as `ost: 3 scripts, 2 passed, 1 failed`. The
-  summary mentions malformed scripts only if there are any. For
+  summary mentions malformed scripts only if there are any. If a
+  script skips commands, its status includes the count, for example
+  `passed (1 skipped)`, and the summary includes the total, such as
+  `2 commands skipped`. This includes commands skipped inside `ost`
+  calls. Skipping a command does not change the exit status. For
   `-`, whose standard output is the regenerated script, these lines
   go to standard error. If `-` is one of several inputs, verbose lines
   for every script and the summary go to standard error.
@@ -245,6 +249,11 @@ or `>`, and the lines of any raw string they contain. It is one of:
 * A table, if the command returns rows.
 * A value, if a function returns a value.
 * An error, if the command fails.
+
+An `INSERT`, `UPDATE`, `DELETE` or `MERGE` without `RETURNING` produces
+no output. With `RETURNING`, the returned rows are a table, even when
+the column is named `Count`; the implicit affected-row count is not a
+table.
 
 Expected output that contains more than one table, value or error
 does not match. An output line that does not follow a command or
@@ -726,7 +735,10 @@ that are deterministic:
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
   as `scott_model.emp`. A query may also qualify the model schema with
-  the current DuckDB catalog, such as `memory.scott_model.emp`.
+  the current DuckDB catalog, such as `memory.scott_model.emp`. This
+  qualification applies to the table reference only. Column references
+  qualified by their schema and table, such as `scott_model.emp.empno`
+  or `memory.scott_model.emp.empno`, are not supported.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered
@@ -838,8 +850,8 @@ result.output   # the regenerated script
 `run(text, path="<string>", *, timeout=60, functions=None,
 root=None, script_dir=None)` runs *text* as a script, as the command
 line would, and returns a `Result` with fields `path`, `input`,
-`output`, `fatal_errors` (a line and message for each fatal error)
-and `passed`. It writes no files. *path* is used only in messages,
+`output`, `fatal_errors` (a line and message for each fatal error),
+`skipped` (number of commands skipped) and `passed`. It writes no files. *path* is used only in messages,
 and need not exist. *functions* adds functions to the built-in ones
 (see `README.md`). *root* is the directory under which the script
 may access files (default: the current directory), and *script_dir*

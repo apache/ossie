@@ -248,6 +248,21 @@ datasets:
         ("sum_both, sum_sal, -deptno AS d", "m.staff", "3"),
         # A star that an alias of a hidden measure input expands.
         ("t.*, -deptno AS sal", "(SELECT deptno, sum_sal FROM m.staff) t", "3"),
+        # An unexpanded star does not affect the positions before it.
+        ("sum_sal AS pay, -deptno AS d, *", "m.staff", "2"),
+        ("staff_count AS n, sum_sal AS pay, -deptno AS d, t.*", "m.staff t", "(3)"),
+        ("COUNT(*) OVER () AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("UNNEST(([deptno])) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("main.unnest([deptno]) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("UNLIST([deptno]) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        ("(SELECT * FROM (VALUES (0)) v) AS n, sum_sal AS pay, -deptno AS d, *", "m.staff", "3"),
+        # The first item expands to three columns, all before the measure.
+        ("(t.*), sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("* LIKE '%', sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("* GLOB '*', sum_sal AS pay, deptno AS d, *", "(SELECT deptno, sal, -deptno AS neg, sum_sal FROM m.staff) t", "3"),
+        ("UNNEST({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
+        ("main.unnest({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
+        ("UNLIST({'x': deptno, 'y': sal, 'z': -deptno}), sum_sal AS pay, deptno AS d, *", "m.staff", "3"),
     ],
 )
 def test_order_by_position_names_the_item_as_written(items, relation, order, staff_connection):
@@ -261,6 +276,13 @@ def test_order_by_position_keeps_its_direction_and_null_order():
     query = "SELECT deptno, sum_sal, -deptno AS d FROM m.staff ORDER BY 3 DESC NULLS FIRST, 1"
 
     assert "ORDER BY 2 DESC NULLS FIRST, 1" in " ".join(expand(query, _positions_catalog()).split())
+
+
+@pytest.mark.parametrize("tail", ["t.*, deptno AS d", "COLUMNS('deptno|sal'), deptno AS d, t.*"])
+def test_order_by_positions_from_the_first_unexpanded_star_are_left_alone(tail):
+    query = f"SELECT sum_sal AS pay, sal AS salary, {tail} FROM m.staff t ORDER BY 2 DESC, 3, 4"
+
+    assert "ORDER BY 1 DESC, 3, 4" in " ".join(expand(query, _positions_catalog()).split())
 
 
 def test_order_by_unary_plus_is_not_a_position():
@@ -932,6 +954,334 @@ def test_metric_in_a_dataset_source_passes_through(sql, expected, staff_connecti
     assert "METRIC(sal) AS sal" in expanded
     # scott.emp here is (10, 10), (10, 20), (20, 40), doubled by the macro.
     assert sorted(staff_connection.execute(expanded).fetchall()) == expected
+
+
+@pytest.mark.parametrize("source", ["scott.emp", "SELECT deptno, sal FROM scott.emp"])
+def test_tablesample_on_dataset(source, staff_connection):
+    sql = "SELECT COUNT(*) FROM m.staff TABLESAMPLE RESERVOIR (2 ROWS)"
+    assert staff_connection.execute(expand(sql, source_catalog(source))).fetchall() == [(2,)]
+
+
+def test_tablesample_on_view_before_join(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT sal FROM m.staff")
+    # Each of the three employees joins to the two sampled rows of v.
+    sql = "SELECT COUNT(s.sal) FROM scott.emp CROSS JOIN v AS s TABLESAMPLE RESERVOIR (2 ROWS)"
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(6,)]
+
+
+@pytest.mark.parametrize("clause", ["AT (VERSION => 2)", "AT (TIMESTAMP => '2026-01-01 00:00:00')"])
+def test_time_travel_on_table_source(clause):
+    result = expand(f"SELECT AGG(s.sum_sal) FROM m.staff AS s {clause}", staff_catalog())
+    assert f"FROM scott.emp AS s {clause}" in result
+
+
+def test_time_travel_in_source_is_not_overridden():
+    catalog = source_catalog("scott.emp AT (VERSION => 2)")
+    assert "FROM scott.emp AS staff AT (VERSION => 2)" in expand("SELECT COUNT(*) FROM m.staff", catalog)
+    with pytest.raises(ValueError, match="already specifies a time travel clause"):
+        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 3)", catalog)
+
+
+@pytest.mark.parametrize("relation", ["m.staff", "v"])
+def test_time_travel_on_derived_table_is_rejected(relation):
+    catalog = source_catalog("SELECT deptno, sal FROM scott.emp")
+    catalog.add_view("v", "SELECT sal FROM m.staff")
+    with pytest.raises(ValueError, match="time travel on a derived table"):
+        expand(f"SELECT COUNT(*) FROM {relation} AT (VERSION => 2)", catalog)
+
+
+@pytest.mark.parametrize("source", ["range(10)", "read_parquet('staff.parquet')"])
+def test_time_travel_on_table_function_is_rejected(source):
+    with pytest.raises(ValueError, match="time travel on a table function"):
+        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 2)", source_catalog(source))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "m.staff PIVOT (SUM(sal) FOR deptno IN (10, 20))",
+        "m.staff AS t(sal, wages) PIVOT (SUM(wages) FOR sal IN (10, 20))",
+        "m.staff AS s PIVOT (AGG(s.sum_sal) FOR deptno IN (10, 20))",
+        "v PIVOT (AGG(s) FOR d IN (10, 20))",
+        "(SELECT deptno, sal FROM m.staff) t(d, s) PIVOT (SUM(s) FOR d IN (10, 20))",
+    ],
+)
+def test_pivot(source, staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno AS d, sum_sal AS s FROM m.staff")
+    assert staff_connection.execute(expand(f"SELECT * FROM {source}", catalog)).fetchall() == [(30, 40)]
+
+
+def test_simplified_pivot_on_dataset(staff_connection):
+    staff_connection.execute("ALTER TABLE scott.emp ADD COLUMN job VARCHAR DEFAULT 'CLERK'")
+    catalog = staff_catalog()
+    pivot = "PIVOT {} ON deptno IN (10, 20) USING SUM(sal) GROUP BY job"
+    standard = "SELECT * FROM m.staff PIVOT (SUM(sal) FOR deptno IN (10, 20))"
+    expected = staff_connection.execute(pivot.format("scott.emp")).fetchall()
+    assert expected == [("CLERK", 30, 40)]
+    assert staff_connection.execute(expand(standard, catalog)).fetchall() == expected
+    assert staff_connection.execute(expand(pivot.format("m.staff"), catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "PIVOT m.staff AS s ON deptno USING AGG(s.sum_sal) AS total",
+        "SELECT * FROM (PIVOT m.staff ON deptno IN (10, 20) USING SUM(sal))",
+        "WITH p AS (PIVOT m.staff ON deptno USING AGG(sum_sal)) SELECT * FROM p",
+        "WITH t AS (SELECT deptno, sum_sal FROM m.staff) PIVOT t ON deptno USING AGG(sum_sal)",
+    ],
+)
+def test_simplified_pivot_on_query_source(sql, staff_connection):
+    catalog = source_catalog("SELECT deptno, sal FROM scott.emp WHERE sal > 10")
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(20, 40)]
+
+
+@pytest.mark.parametrize(
+    "source, totals, salaries",
+    [
+        (
+            "SELECT e.deptno, e.sal FROM scott.emp e "
+            "WHERE e.sal = (SELECT MAX(x.sal) FROM scott.emp x WHERE x.deptno = e.deptno)",
+            (20, 40),
+            [(10, "sal", 20), (20, "sal", 40)],
+        ),
+        (
+            "SELECT e.deptno, e.sal FROM scott.emp e JOIN scott.dept d ON e.deptno = d.deptno",
+            (30, 40),
+            [(10, "sal", 10), (10, "sal", 20), (20, "sal", 40)],
+        ),
+    ],
+)
+@pytest.mark.parametrize("unpivot", [False, True])
+def test_simplified_pivot_keeps_qualifiers_in_the_source(source, totals, salaries, unpivot, staff_connection):
+    staff_connection.execute("CREATE TABLE scott.dept AS SELECT * FROM (VALUES (10), (20)) t(deptno)")
+    if unpivot:
+        sql = "UNPIVOT m.staff ON sal INTO NAME kind VALUE val"
+        expected = salaries
+    else:
+        sql = "PIVOT m.staff ON deptno IN (10, 20) USING AGG(sum_sal)"
+        expected = [totals]
+    assert sorted(staff_connection.execute(expand(sql, source_catalog(source))).fetchall()) == expected
+
+
+def test_simplified_pivot_after_unpivot_counts_rows_but_cannot_evaluate_a_measure(staff_connection):
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    sql = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING {} GROUP BY kind"
+    # Each input row now contributes two rows. Only the new rows can be counted.
+    rows = staff_connection.execute(expand(sql.format("COUNT(*)"), catalog)).fetchall()
+    assert sorted(rows) == [("bonus", 2, 1), ("wage", 2, 1)]
+    with pytest.raises(ValueError, match="cannot evaluate AGG"):
+        expand(sql.format("AGG(sum_sal)"), catalog)
+
+
+def test_simplified_pivot_in_a_cte_cannot_evaluate_a_measure_after_an_attached_pivot():
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    pivot = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING AGG(sum_sal) GROUP BY kind"
+    sql = f'WITH p AS ({pivot}) SELECT (SELECT SUM("10") FROM p), AGG(sum_sal) FROM m.staff'
+    with pytest.raises(ValueError, match=r"cannot evaluate AGG\(sum_sal\)"):
+        expand(sql, catalog)
+
+
+def test_simplified_pivot_key_cannot_use_the_outer_measure():
+    pivot = "PIVOT m.staff ON AGG(sum_sal) USING COUNT(*)"
+    sql = f"WITH p AS ({pivot}) SELECT (SELECT COUNT(*) FROM p), AGG(sum_sal) FROM m.staff"
+    with pytest.raises(ValueError, match=r"cannot evaluate AGG\(sum_sal\)"):
+        expand(sql, staff_catalog())
+
+
+def test_simplified_pivot_in_a_cte_counts_rows_independently_of_the_outer_measure(staff_connection):
+    catalog = source_catalog("SELECT deptno, sal, sal AS wage, sal AS bonus FROM scott.emp")
+    pivot = "PIVOT m.staff UNPIVOT (val FOR kind IN (wage, bonus)) ON deptno IN (10, 20) USING COUNT(*) GROUP BY kind"
+    sql = f'WITH p AS ({pivot}) SELECT (SELECT SUM("10") FROM p), AGG(sum_sal) FROM m.staff'
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(4, 70)]
+
+
+@pytest.mark.parametrize("cte", [False, True])
+def test_simplified_pivot_joined_to_its_dataset(cte, staff_connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [sal]
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+""",
+    )
+    pivot = "PIVOT m.staff ON deptno IN (10, 20) USING AGG(sum_sal)"
+    prefix, relation = (f"WITH p AS ({pivot}) ", "p") if cte else ("", f"({pivot}) p")
+    sql = f'{prefix}SELECT s.deptno, AGG(s.sum_sal) FROM m.staff s JOIN {relation} ON p."10" < 100 GROUP BY s.deptno'
+    assert sorted(staff_connection.execute(expand(sql, catalog)).fetchall()) == [(10, 30), (20, 40)]
+
+
+def test_simplified_unpivot_on_columns_beside_a_join(staff_connection):
+    pivot = "UNPIVOT m.staff ON COLUMNS('sal') INTO NAME kind VALUE val"
+    sql = f"WITH p AS ({pivot}) SELECT s.sal, (SELECT COUNT(*) FROM p) FROM m.staff s JOIN scott.emp e ON s.sal = e.sal"
+    assert sorted(staff_connection.execute(expand(sql, staff_catalog())).fetchall()) == [(10, 3), (20, 3), (40, 3)]
+
+
+def test_simplified_unpivot_output_can_shadow_an_outer_measure(staff_connection):
+    pivot = "UNPIVOT m.staff ON COLUMNS('sal') INTO NAME kind VALUE sum_sal"
+    sql = f"""
+        WITH p AS ({pivot}), totals AS (SELECT MAX(sum_sal) AS highest FROM p)
+        SELECT (SELECT highest FROM totals), AGG(sum_sal) FROM m.staff
+    """
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(40, 70)]
+
+
+def test_simplified_pivot_can_read_a_measure_evaluated_by_an_attached_pivot(staff_connection):
+    sql = 'PIVOT m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20)) ON "10" IN (30) USING SUM("20")'
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(40,)]
+
+
+def test_simplified_unpivot_after_pivot(staff_connection):
+    sql = 'UNPIVOT m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20)) ON "10", "20" INTO NAME dept VALUE total'
+    assert sorted(staff_connection.execute(expand(sql, staff_catalog())).fetchall()) == [("10", 30), ("20", 40)]
+
+
+def test_simplified_pivot_in_subquery_has_its_own_columns(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")
+    # sal is hidden in v but visible in the subquery.
+    sql = "PIVOT v ON deptno IN (SELECT e.sal FROM scott.emp e WHERE e.sal < 40 ORDER BY e.sal) USING AGG(sum_sal)"
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(30, 40)]
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        "SELECT DISTINCT d.deptno FROM scott.emp d "
+        "WHERE EXISTS (SELECT 1 FROM scott.emp e WHERE e.deptno = d.deptno AND e.sal > 30)",
+        "SELECT DISTINCT d.deptno FROM scott.emp d JOIN scott.emp e ON e.deptno = d.deptno WHERE e.sal > 30",
+    ],
+)
+def test_simplified_pivot_keeps_qualifiers_inside_in(keys, staff_connection):
+    # Only department 20 has a salary above 30. Losing the correlation would also include department 10.
+    sql = f"PIVOT m.staff AS s ON s.deptno IN ({keys}) USING AGG(s.sum_sal)"
+    cursor = staff_connection.execute(expand(sql, staff_catalog()))
+    assert [column[0] for column in cursor.description] == ["20"]
+    assert cursor.fetchall() == [(40,)]
+
+
+def test_simplified_pivot_unqualifies_its_own_columns(staff_connection):
+    sql = "PIVOT m.staff AS s ON s.deptno IN (10, 20) USING SUM(s.sal)"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(30, 40)]
+
+
+def test_simplified_pivot_does_not_group_by_an_unused_measure_input(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")
+    assert staff_connection.execute(expand("PIVOT v ON deptno", catalog)).fetchall() == [(2, 1)]
+
+
+def test_simplified_unpivot_on_dataset(staff_connection):
+    sql = "UNPIVOT m.staff ON deptno, sal INTO NAME kind VALUE val"
+    rows = staff_connection.execute(expand(sql, staff_catalog())).fetchall()
+    assert sorted(rows) == [("deptno", 10), ("deptno", 10), ("deptno", 20), ("sal", 10), ("sal", 20), ("sal", 40)]
+
+
+def test_simplified_unpivot_hides_measure_inputs_but_allows_their_names_in_into(staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")
+    sql = "UNPIVOT v ON deptno INTO NAME sal VALUE sum_sal"
+    cursor = staff_connection.execute(expand(sql, catalog))
+    assert [column[0] for column in cursor.description] == ["sal", "sum_sal"]
+    assert sorted(cursor.fetchall()) == [("deptno", 10), ("deptno", 10), ("deptno", 20)]
+
+
+def test_pivot_on_query_source(staff_connection):
+    catalog = source_catalog("SELECT deptno, sal FROM scott.emp WHERE sal > 10")
+    sql = "SELECT * FROM m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20))"
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(20, 40)]
+
+
+def test_pivot_binds_column_names_to_its_output(staff_connection):
+    catalog = staff_catalog()
+    sql = "SELECT sum_sal FROM m.staff PIVOT (COUNT(*) FOR deptno IN (10, 20))"
+    with pytest.raises(duckdb.BinderException, match="sum_sal"):
+        staff_connection.execute(expand(sql, catalog))
+
+    sql = "SELECT sum_sal FROM m.staff PIVOT (SUM(sal) FOR deptno IN (10 AS sum_sal, 20))"
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(30,)]
+
+
+@pytest.mark.parametrize("measure", ["sum_sal", "sum_sal AS sal"])
+def test_pivot_does_not_group_by_an_unused_measure_input(measure, staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", f"SELECT deptno, {measure} FROM m.staff")
+    # Grouping by sal, which backs sum_sal, would split department 10.
+    sql = 'SELECT "10", "20" FROM v PIVOT (COUNT(*) FOR deptno IN (10, 20))'
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [(2, 1)]
+
+
+@pytest.mark.parametrize(
+    "sql, error",
+    [
+        ("SELECT * FROM m.staff AS t(sal, wages) PIVOT (AGG(sum_sal) FOR sal IN (10, 20))", "column list"),
+        ("SELECT * FROM (SELECT v.*, 1 AS label FROM v) t(d, s, label) PIVOT (AGG(s) FOR d IN (10, 20))", "column list"),
+        (
+            "WITH t(d, s) AS (SELECT deptno * 2, sum_sal FROM m.staff) SELECT * FROM t PIVOT (AGG(s) FOR d IN (20, 40))",
+            "column list",
+        ),
+        (
+            "WITH t(d, s) AS (SELECT deptno, sum_sal FROM m.staff) "
+            "SELECT * FROM (SELECT * FROM t) p PIVOT (COUNT(*) FOR d IN (10, 20))",
+            "column list",
+        ),
+        ("SELECT * FROM v PIVOT (AGG(sum_sal), AVG(sal) FOR deptno IN (10, 20))", "unknown column sal"),
+        ("SELECT * FROM v UNPIVOT (val FOR kind IN (sal))", "unknown column sal"),
+        ("SELECT * FROM v UNPIVOT (val FOR kind IN (deptno, sum_sal))", "UNPIVOT over unevaluated measure sum_sal"),
+        ("PIVOT v ON deptno USING AGG(sum_sal), AVG(sal)", "unknown column sal"),
+        ("PIVOT v ON deptno USING AGG(sum_sal) GROUP BY sal", "unknown column sal"),
+        ("PIVOT v ON AGG(sum_sal) USING COUNT(*)", "cannot evaluate AGG"),
+        ("UNPIVOT v ON sum_sal INTO NAME kind VALUE val", "UNPIVOT over unevaluated measure sum_sal"),
+    ],
+)
+def test_pivot_rejects_invalid_inputs(sql, error):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sum_sal FROM m.staff")
+    with pytest.raises(ValueError, match=error):
+        expand(sql, catalog)
+
+
+@pytest.mark.parametrize("source", ["m.staff", "v"])
+def test_unpivot(source, staff_connection):
+    catalog = staff_catalog()
+    catalog.add_view("v", "SELECT deptno, sal FROM m.staff")
+    sql = f"SELECT kind, SUM(val) FROM {source} UNPIVOT (val FOR kind IN (deptno, sal)) GROUP BY kind ORDER BY kind"
+    assert staff_connection.execute(expand(sql, catalog)).fetchall() == [("deptno", 40), ("sal", 70)]
+
+
+def test_unpivot_field_alias_can_shadow_a_measure(staff_connection):
+    sql = "SELECT SUM(val) FROM m.staff AS t(d, sum_sal) UNPIVOT (val FOR kind IN (sum_sal))"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(70,)]
+
+
+def test_pivot_followed_by_unpivot(staff_connection):
+    sql = 'SELECT * FROM m.staff PIVOT (AGG(sum_sal) FOR deptno IN (10, 20)) UNPIVOT (val FOR d IN ("10", "20")) ORDER BY d'
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [("10", 30), ("20", 40)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT AGG(sum_sal) FROM m.staff PIVOT (SUM(sal) FOR deptno IN (10, 20))",
+        "SELECT AGG(sum_sal) FROM (SELECT * FROM m.staff UNPIVOT (val FOR kind IN (deptno, sal)))",
+        "SELECT * FROM m.staff PIVOT (SUM(sal) FOR AGG(sum_sal) IN (10, 20))",
+        "SELECT * FROM m.staff UNPIVOT (val FOR kind IN (deptno, sal)) PIVOT (AGG(sum_sal) FOR kind IN ('sal'))",
+    ],
+)
+def test_only_the_first_pivot_can_evaluate_input_measures(sql):
+    with pytest.raises(ValueError, match="cannot evaluate"):
+        expand(sql, staff_catalog())
 
 
 @pytest.fixture

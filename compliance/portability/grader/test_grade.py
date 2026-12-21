@@ -508,6 +508,28 @@ def test_normalize_preserves_quoted_text_and_the_end_of_a_line_comment():
     )
 
 
+def test_whitespace_after_line_comment_is_cosmetic():
+    for ending in ("\n", "\r\n", "\r"):
+        for indent in (" ", "   ", "\t", ending, " " + ending + "\t", ending * 2):
+            first = "SUM(sales.amount) -- net" + ending
+            src = _doc(metrics=[_sql_metric("total", first + "+ 1")])
+            returned = _doc(metrics=[_sql_metric("total", first + indent + "+ 1")])
+            assert _only(grade.grade(src, returned)).outcome == grade.PORTABLE
+
+
+def test_blank_line_after_comment_preserves_quoted_whitespace():
+    first = "name = -- match the leading space\n"
+    assert grade._normalize(first + "\n ' A'") == grade._normalize(first + "' A'")
+    assert grade._normalize(first + "\n ' A'") != grade._normalize(first + "'A'")
+
+
+def test_line_comment_still_ends_before_the_next_token():
+    src = _doc(metrics=[_sql_metric("total", "SUM(sales.amount) -- net\n+ 1")])
+    for sql in ("SUM(sales.amount) -- net + 1", "SUM(sales.amount) -- net\n+ 2"):
+        returned = _doc(metrics=[_sql_metric("total", sql)])
+        assert _only(grade.grade(src, returned)).outcome == grade.REWRITTEN
+
+
 def test_identity_on_real_m0_m8_fixtures_is_all_portable():
     files = sorted(
         path
