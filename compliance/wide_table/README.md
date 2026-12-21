@@ -120,6 +120,11 @@ the data satisfies the declared cardinality. In the `history` data it does not:
 the same region and segment, so a join without de-duplication counts its orders
 twice in one group. The rows of C2 differ, so its order counts in two regions.
 
+In [`a44`](a44_filter_on_branch_home.ost), the `stores_model` query filters
+on customer region. The filter applies both to the sales branch that
+joins `customers` and to the branch that reads `customers` directly
+(Sections 3.4 and 5.4).
+
 Scripts
 -------
 
