@@ -63,6 +63,11 @@ model's spelling, equal names from aliases and from an entry listed twice,
 and an error of Section 8 before an error of the binding. `a29` to `a31` use
 the `history` data and test data that violates the declared cardinality
 (Section 4; Section 6, S2): with a dimension, with a filter, and with both.
+[`a42`](a42_shared_null_key.ost) and [`a43`](a43_null_metric_value.ost)
+distinguish NULL keys and NULL metric values from missing branch rows
+(Section 5.5). In `a42`, both branches of `stores_model` have a row for
+(NULL, C3), but only sales has one for (NULL, NULL). In `a43`,
+`retail_model` reports NULL for a single visit and 0 for no visits.
 `a32` and `a33` use the `stores` data and test a filter on a row whose join
 found no match, or a NULL value (Section 3.4): a comparison removes the row,
 and `IS DISTINCT FROM` keeps it.
@@ -106,12 +111,6 @@ Section 6, S1). An `INNER JOIN` would drop SS4. Return SR3 has `item_id` I9,
 which is not NULL but matches no item, so a `LEFT JOIN` places its amount in
 the NULL brand group. A lowering that assumes every non-NULL key has a match
 would drop SR3 but keep SS4; `a23` tests it.
-
-In [`a42`](a42_shared_null_key.ost), both branches of `stores_model` have a
-row for (NULL, C3), but only the sales branch has one for (NULL, NULL).
-In [`a43`](a43_null_metric_value.ost), `retail_model` reports NULL for a
-single visit and 0 for no visits. These cases distinguish a NULL key and
-a NULL metric value from a missing branch row (Section 5.5).
 
 `stores_ambiguous_model` adds `store` to `date_dim` through `closing_date_id`,
 so `store_sales` has two paths to `date_dim`. Cases `e24` and `e25` use this
