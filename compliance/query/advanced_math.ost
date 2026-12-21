@@ -1,0 +1,177 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: POWER, SQRT, EXP, LN and LOG10
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# The Advanced Math table gives POWER(x, y) as "x raised to power y",
+# SQRT(x) as "Square root", EXP(x) as "e raised to power x", LN(x) as
+# "Natural logarithm" and LOG10(x) as "Base-10 logarithm". The inputs are
+# exact: each result is a whole number, a half, or a value whose rounding
+# to 2 decimal places is not in doubt. Each case has a column where swapped
+# POWER arguments, LN read as LOG10 (or LOG10 as LN), or a result truncated
+# to an integer gives another value. LOG(base, x) is tested in
+# log_atan2_argument_order.ost. The table does not say what these functions
+# return outside their domain (such as SQRT(-1) or LN(0)), so no case uses
+# such an input.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/advanced_math.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Advanced Math"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# These functions can return approximate numerics, so each is rounded to 2
+# decimal places (see README.md, "Expected results").
+set("doubleDigits", 2);
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# POWER(x, y) raises x to the power y.
+# Question: What are 2 to the power 10, 2 to the power -1, and 16 to the
+#   power 0.5?
+# The spec: POWER(x, y) is "x raised to power y". POWER(2, 10) is 1024,
+# POWER(2, -1) is 0.5 and POWER(16, 0.5) is 4. With the arguments swapped,
+# the columns are 100, 1 and about 0.00002. A result truncated to an integer
+# gives 0 for the second column, and an exponent truncated to an integer
+# gives 1 for the third.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT POWER(2, 10) AS power_2_10,
+         POWER(2, -1) AS power_2_minus_1,
+         POWER(16, 0.5) AS power_16_half
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  POWER(2, 10) AS power_2_10,
+  POWER(2, -1) AS power_2_minus_1,
+  POWER(16, 0.5) AS power_16_half
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++------------+-----------------+---------------+
+| power_2_10 | power_2_minus_1 | power_16_half |
++------------+-----------------+---------------+
+|    1024.00 |            0.50 |          4.00 |
++------------+-----------------+---------------+
+
+# ----------------------------------------------------------------------------
+# SQRT(x) is the square root.
+# Question: What are the square roots of 16, 2.25 and 2?
+# The spec: SQRT(x) is "Square root". SQRT(16) is 4, SQRT(2.25) is 1.5 and
+# SQRT(2) is about 1.41. A result truncated to an integer gives 1 for the
+# second and third columns.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT SQRT(16) AS sqrt_16,
+         SQRT(2.25) AS sqrt_2_25,
+         SQRT(2) AS sqrt_2
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  SQRT(16) AS sqrt_16,
+  SQRT(2.25) AS sqrt_2_25,
+  SQRT(2) AS sqrt_2
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++---------+-----------+--------+
+| sqrt_16 | sqrt_2_25 | sqrt_2 |
++---------+-----------+--------+
+|    4.00 |      1.50 |   1.41 |
++---------+-----------+--------+
+
+# ----------------------------------------------------------------------------
+# EXP(x) raises e to the power x, and LN(x) is its inverse.
+# Question: What are e to the power 0, e to the power 1, and the natural
+#   logarithms of e and of 1000?
+# The spec: EXP(x) is "e raised to power x" and LN(x) is "Natural
+# logarithm". EXP(0) is 1, EXP(1) is about 2.72, LN(EXP(1)) is 1 and
+# LN(1000) is about 6.91. LN read as LOG10 gives 0.43 and 3 for the last two
+# columns. A result truncated to an integer gives 2 for EXP(1) and 6 for
+# LN(1000).
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT EXP(0) AS exp_0,
+         EXP(1) AS exp_1,
+         LN(EXP(1)) AS ln_e,
+         LN(1000) AS ln_1000
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  EXP(0) AS exp_0,
+  EXP(1) AS exp_1,
+  LN(EXP(1)) AS ln_e,
+  LN(1000) AS ln_1000
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++-------+-------+------+---------+
+| exp_0 | exp_1 | ln_e | ln_1000 |
++-------+-------+------+---------+
+|  1.00 |  2.72 | 1.00 |    6.91 |
++-------+-------+------+---------+
+
+# ----------------------------------------------------------------------------
+# LOG10(x) is the base-10 logarithm.
+# Question: What are the base-10 logarithms of 1000, 0.01 and 2?
+# The spec: LOG10(x) is "Base-10 logarithm". LOG10(1000) is 3, LOG10(0.01)
+# is -2 and LOG10(2) is about 0.30. LOG10 read as LN gives 6.91, -4.61 and
+# 0.69. A result truncated to an integer gives 0 for the third column.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT LOG10(1000) AS log10_1000,
+         LOG10(0.01) AS log10_0_01,
+         LOG10(2) AS log10_2
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  LOG(10, 1000) AS log10_1000,
+  LOG(10, 0.01) AS log10_0_01,
+  LOG(10, 2) AS log10_2
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++------------+------------+---------+
+| log10_1000 | log10_0_01 | log10_2 |
++------------+------------+---------+
+|       3.00 |      -2.00 |    0.30 |
++------------+------------+---------+
+
+# End advanced_math.ost
