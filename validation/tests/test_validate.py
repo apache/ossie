@@ -1346,7 +1346,7 @@ def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str, diale
 )
 def test_each_portable_case_branch_requires_then(expression: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
-    assert error == "[SQL] ctx: each CASE WHEN branch requires THEN"
+    assert error == "[SQL] ctx: each WHEN needs THEN, as in CASE WHEN a THEN b END"
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")

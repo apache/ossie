@@ -2066,7 +2066,7 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             pending_then.append(False)
         elif pending_then:
             if pending_then[-1] and kind in (TokenType.WHEN, TokenType.ELSE, TokenType.END):
-                return f"[SQL] {context}: each CASE WHEN branch requires THEN"
+                return f"[SQL] {context}: each WHEN needs THEN, as in CASE WHEN a THEN b END"
             if kind == TokenType.WHEN:
                 pending_then[-1] = True
             elif kind == TokenType.THEN:
