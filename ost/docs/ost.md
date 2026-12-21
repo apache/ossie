@@ -91,7 +91,11 @@ scripts and generate the same output.
 : Print each script's path, and whether it `passed`, `failed`, or
   was `malformed`, after any failure output for it; and at the end,
   a summary such as `ost: 3 scripts, 2 passed, 1 failed`. The
-  summary mentions malformed scripts only if there are any. For
+  summary mentions malformed scripts only if there are any. If a
+  script skips commands, its status includes the count, for example
+  `passed (1 skipped)`, and the summary includes the total, such as
+  `2 commands skipped`. This includes commands skipped inside `ost`
+  calls. Skipping a command does not change the exit status. For
   `-`, whose standard output is the regenerated script, these lines
   go to standard error. If `-` is one of several inputs, verbose lines
   for every script and the summary go to standard error.
@@ -245,6 +249,11 @@ or `>`, and the lines of any raw string they contain. It is one of:
 * A table, if the command returns rows.
 * A value, if a function returns a value.
 * An error, if the command fails.
+
+An `INSERT`, `UPDATE`, `DELETE` or `MERGE` without `RETURNING` produces
+no output. With `RETURNING`, the returned rows are a table, even when
+the column is named `Count`; the implicit affected-row count is not a
+table.
 
 Expected output that contains more than one table, value or error
 does not match. An output line that does not follow a command or
@@ -501,6 +510,8 @@ that are deterministic:
   * `"stores"` - tables `store_sales`, `store_returns`, `item`,
     `date_dim`, `store` and `customers` in schema `stores`, as in
     `compliance/wide_table/stores/stores.sql`.
+  * `"history"` - tables `customers` and `orders` in schema `history`,
+    as in `compliance/wide_table/history/history.sql`.
 
   Each script starts as if it began with `connect("empty")`.
   `connect` also forgets the models and views that the script has
@@ -517,9 +528,8 @@ that are deterministic:
   `list_sort(l, 'DESC')`.
 
 `createView(name, sql)`
-: Defines a view *name* whose query is *sql*. The query may define
-  measures, using `METRIC()`. A query that reads the view is
-  expanded before it is executed (see `expand`).
+: Defines a view *name* whose query is *sql*. A query that reads the
+  view is expanded before it is executed (see `expand`).
 
 `expand(sql)`
 : Returns the expansion of the query *sql*: an equivalent query
@@ -532,12 +542,46 @@ that are deterministic:
   source (a table, or a query as a derived table), and each
   `AGG(m)`, or its synonym `MEASURE(m)`, with the
   expression of *m*'s metric: its `sql`, or else its expression in
-  dialect `ANSI_SQL`. A subquery or CTE that
+  dialect `ANSI_SQL`. A `metrics` entry already marks its expression
+  as a measure, so that expression is `METRIC`'s operand and must not
+  call `METRIC` itself; one that does is an error when a query
+  evaluates that metric, and no error for a query that does not. The
+  name is reserved in `OSSIE_SQL_2026` alone, so an expression read
+  from a vendor dialect may call a function of that name, and a
+  dataset's `source` may too, since a source is read by the consumer:
+  the expansion passes such a call through to the database, which
+  answers it or reports that it has no such function. Only a call is
+  reserved: a field, metric, column or view may be named `metric`. The
+  construct is an unqualified call, so a query may call a qualified
+  one, such as `main.metric(x)` or the table function
+  `main.metric(5)`, which is a function of the database; an
+  `OSSIE_SQL_2026` expression must not call the name however it is
+  written, which is what the document validator reports for one too. A
+  subquery or CTE that
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
   A `SELECT DISTINCT` that passes a measure through is an error, as
-  the specification requires.
+  the specification requires. A set operator (`UNION`, `UNION ALL`,
+  `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
+  carries an unevaluated measure is likewise an error.
+
+  If a field's expression is other than its name, or a metric reads a
+  source column as `source.column`, the expander replaces the relation
+  with a derived table over the dataset's source. The derived table
+  projects each field as its expression, under the field's name,
+  with each column of the expression qualified by the source, since
+  a field reads columns of the source and not other fields; and
+  each source column that a metric reads as `source.column` under a
+  name that no field can have, `"$source.column"`. A `*` in a CTE,
+  or in a derived table in `FROM` or `JOIN`, keeps these columns, so that a measure over a
+  source column can pass through it; any other `*` excludes them
+  (`* EXCLUDE ("$source.column")`), so that a query returns only the
+  relation's fields. A `"$source.column"` column that the expanded
+  query does not read is removed, so that a metric the query does not
+  evaluate cannot fail it when the source lacks the column. A query,
+  or a view it reads, that uses a name beginning `$source.` is an
+  error, since the relation's columns are its fields and metrics.
 
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
@@ -549,11 +593,17 @@ that are deterministic:
   per row-identity key of *m*'s relation (its dataset's
   `primary_key`), then applies *m*'s aggregate.
 
-  The expander does not support, yet: fields whose expression is
-  other than their name; in a join, measures of a subquery, plain
+  The expander does not support, yet: `METRIC()`, the construct that
+  defines a measure in a query; in a join, measures of a subquery, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
-  evaluating them.
+  evaluating them. A query that reads a view whose query calls
+  `METRIC()` is rejected with it, however deeply the views nest.
+  `expand` and `executeExpand` expand the query they are given,
+  whatever it reads, so they report this error for a query over
+  tables alone; a SQL command is expanded only if it reads a model
+  or a view, so one that calls `METRIC()` over tables alone is
+  executed as written, and the database answers it.
 
 `executeExpand(sql)`
 : Expands the query *sql*, as `expand` does, and executes the
@@ -595,7 +645,18 @@ that are deterministic:
   lowering evaluates it with `AGG()`. A comment at the start of the
   lowering defines each such measure, as in
   `-- orders.c1 is SUM(amount)`. `executeLower` expands the lowering
-  over the model with these measures.
+  over the model with these measures. A measure taken from a metric of
+  a vendor dialect keeps that dialect, since the expression is opaque
+  to the specification, and `METRIC` is not reserved in the lowering:
+  such a metric may call a function of that name, and the call reaches
+  the lowering, or the measure it adds, as written. A metric whose
+  `sql` calls `METRIC` is rejected in either scope, as an
+  `OSSIE_SQL_2026` expression that must not, and so is a filter that
+  calls it, with `E_INVALID_QUERY`: a filter is a Layer 1 expression
+  written by the caller, not by the lowering. A view whose query calls
+  `METRIC()` is rejected as ever, including a view that the lowering
+  reads through a subquery of a metric: a view holds a query that a
+  person wrote.
 
   If *query* raises an error of Section 8, the result is an error
   whose message starts with its code, such as
@@ -631,16 +692,53 @@ that are deterministic:
   +--------+---------------+
   ```
 
+`executeJson(model, query)`
+: Lowers and executes *query*, as `executeLower` does, and returns
+  the result in the JSON result binding of Section 3.8.2 of
+  `core-spec/wide_table_semantics.md`, as a string: one line for each
+  column and each row, with the rows sorted. A column without an alias
+  is named by its expression: in this version, its reference. Its
+  `sql_name`, which the binding makes optional and `executeJson` always
+  writes, is the name of its field or metric. Both take the spelling of
+  *model*. If two columns have the
+  same name, the result is an error that starts with
+  `E_NAME_COLLISION`; it is raised only if the lowering raises no
+  error. For example:
+
+  ```
+  executeJson("retail_model", {
+    "dimensions": ["customers.region"],
+    "metrics": ["orders.total_amount"]
+  });
+  > {_|
+  {
+    "columns": [
+      {"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+      {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"}
+    ],
+    "rows": [
+      {"customers.region": "EAST", "orders.total_amount": 350},
+      {"customers.region": "WEST", "orders.total_amount": 300}
+    ]
+  }
+  |_} : string
+  ```
+
 `modelFile(name, path)`
 : Defines a model *name*, as `modelInline` does, from the file
-  *path*, which is subject to the rules of *FILE ACCESS*.
+  *path*, which is subject to the rules of *FILE ACCESS*. A path with
+  a `.json` suffix is parsed as JSON. Other files are parsed as YAML.
 
 `modelInline(name, yaml)`
 : Defines a model *name* from *yaml*, an Ossie semantic model in
   YAML, typically written as a raw string. The model's `name` must
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
-  as `scott_model.emp`.
+  as `scott_model.emp`. A query may also qualify the model schema with
+  the current DuckDB catalog, such as `memory.scott_model.emp`. This
+  qualification applies to the table reference only. Column references
+  qualified by their schema and table, such as `scott_model.emp.empno`
+  or `memory.scott_model.emp.empno`, are not supported.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered
@@ -752,8 +850,8 @@ result.output   # the regenerated script
 `run(text, path="<string>", *, timeout=60, functions=None,
 root=None, script_dir=None)` runs *text* as a script, as the command
 line would, and returns a `Result` with fields `path`, `input`,
-`output`, `fatal_errors` (a line and message for each fatal error)
-and `passed`. It writes no files. *path* is used only in messages,
+`output`, `fatal_errors` (a line and message for each fatal error),
+`skipped` (number of commands skipped) and `passed`. It writes no files. *path* is used only in messages,
 and need not exist. *functions* adds functions to the built-in ones
 (see `README.md`). *root* is the directory under which the script
 may access files (default: the current directory), and *script_dir*

@@ -179,6 +179,13 @@ def test_embedded_mapping_carries_a_full_semantic_model_document(ontology_data: 
     assert OssieOntologyModel.model_validate(_dump(ontology)) == ontology
 
 
+def test_yaml_keeps_distinct_annotation_keys(ontology_data: dict) -> None:
+    ontology_data["annotations"] = {"a\x85b": "first", "a b": "second"}
+    document = OssieOntologyModel.model_validate(ontology_data)
+
+    assert OssieOntologyModel.from_ossie_yaml(document.to_ossie_yaml()) == document
+
+
 def test_serialization_omits_absent_fields_and_puts_version_first(ontology_data: dict) -> None:
     del ontology_data["ontology_mappings"]
     ontology = OssieOntologyModel.model_validate(ontology_data)
@@ -563,3 +570,19 @@ def test_embedded_relationship_requires_the_document_key(ontology_data: dict) ->
     with pytest.raises(ValidationError, match="from_dataset") as exc:
         OssieOntologyModel.from_ossie_json(json.dumps(ontology_data))
     assert exc.value.errors()[0]["loc"] == ("ontology_mappings", 0, "semantic_model", "relationships", 0)
+
+
+@pytest.mark.parametrize(
+    ("body", "path"),
+    [
+        (
+            "concepts: [{name: C, type: EntityType}]\nprefixes: {!!binary ZXg=: 'https://example.org/'}",
+            "prefixes[b'ex']",
+        ),
+        ("concepts: [{name: C, type: EntityType, extends: !!set {Any: null}}]", "concepts[0].extends"),
+    ],
+)
+def test_ontology_rejects_yaml_coercions(body: str, path: str) -> None:
+    with pytest.raises(ValueError, match="JSON cannot represent") as error:
+        OssieOntologyModel.from_ossie_yaml("version: 0.3.0.dev0\nname: demo\n" + body)
+    assert path in str(error.value)

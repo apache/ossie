@@ -40,8 +40,15 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 
-from ossie.models import OssieCardinality, OssieDataset, OssieExpression, OssieMetric, OssieSemanticModel
-from ossie_ost.expander import Sql, expression_text
+from ossie.models import (
+    OssieCardinality,
+    OssieDataset,
+    OssieDialectExpression,
+    OssieExpression,
+    OssieMetric,
+    OssieSemanticModel,
+)
+from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call
 
 # An identifier: regular, or in double quotes, in which "" is a quote.
 IDENTIFIER = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
@@ -99,13 +106,14 @@ class Entry:
 
     ``parts`` are the identifiers of its reference, as written; ``name``
     is its column name in the SQL result binding (Section 3.8.1), and
-    ``key`` its normalized form.
+    ``key`` its normalized form. ``alias`` is the alias as written, if any.
     """
 
     text: str
     parts: tuple[str, ...]
     name: str
     key: str
+    alias: str | None = None
 
     def identifier(self) -> exp.Identifier:
         """Return the output name as an identifier, quoted if the query quoted it."""
@@ -179,7 +187,14 @@ def _filter(text) -> exp.Expression:
         statements = []
     if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
         raise _invalid(f"filter is not a boolean expression: {text}")
-    return statements[0]
+    # A filter is a Layer 1 expression written by the caller (Section 3.4),
+    # in OSSIE_SQL_2026, which reserves METRIC: the lowering writes the
+    # filter into its WHERE, where the expander would read the call as the
+    # lowering's own and pass it through.
+    for node in statements[0].walk():
+        if is_metric_call(node):
+            raise _invalid(f"filter calls METRIC: {text}")
+    return _portable_aggregates(statements[0])
 
 
 def _is_condition(node: exp.Expression) -> bool:
@@ -217,7 +232,7 @@ def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
             raise _invalid(f"not a reference in {part}: {json.dumps(item)}")
         parts = tuple(_split(item))
         name = alias if alias is not None else parts[-1]
-        entries.append(Entry(item, parts, _spelling(name), normalize(name)))
+        entries.append(Entry(item, parts, _spelling(name), normalize(name), alias))
     return tuple(entries)
 
 
@@ -383,11 +398,30 @@ class Metric:
         return list(homes.values())
 
 
+def _portable_aggregates(tree: exp.Expression) -> exp.Expression:
+    """Recognize the Layer 1 aggregate that the DuckDB reader leaves anonymous."""
+    for call in tree.find_all(exp.Anonymous):
+        # A qualified or quoted name can refer to a database function.
+        if isinstance(call.parent, exp.Dot) or not isinstance(call.this, str):
+            continue
+        if call.name.upper() == "APPROX_PERCENTILE":
+            aggregate = exp.AnonymousAggFunc(**call.args)
+            if call is tree:
+                tree = aggregate
+            else:
+                call.replace(aggregate)
+    return tree
+
+
 def _is_aggregate(node: exp.Expression) -> bool:
-    """Whether a node is an aggregate call, with its FILTER clause if any."""
+    """Whether a node is a complete aggregate, including WITHIN GROUP and FILTER."""
+    if isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
+        return False
     if isinstance(node, exp.Filter):
-        return isinstance(node.this, exp.AggFunc)
-    return isinstance(node, exp.AggFunc) and not isinstance(node.parent, exp.Filter)
+        node = node.this
+    if isinstance(node, exp.WithinGroup):
+        node = node.this
+    return isinstance(node, exp.AggFunc)
 
 
 def _aggregates(tree: exp.Expression) -> Iterator[exp.Expression]:
@@ -422,11 +456,42 @@ def _is_windowed(call: exp.Expression) -> bool:
     return isinstance(node.parent, exp.Window) and node.arg_key == "this"
 
 
-def _parse_expression(text: str) -> exp.Expression:
+def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
+    """Check the metric's query level, leaving subqueries to the database."""
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if not _is_aggregate(node) or _is_windowed(node):
+            continue
+        # A window may consume grouped results, but its FILTER still takes a row predicate.
+        if any(
+            (isinstance(a, exp.Where) and isinstance(a.parent, exp.Filter)) or (_is_aggregate(a) and not _is_windowed(a))
+            for a in _ancestors(node)
+        ):
+            raise ValueError(f"metric {metric} has a nested aggregate: {node.sql(dialect=Sql)}")
+
+
+def _check_window_names(tree: exp.Expression, metric: str) -> None:
+    """Reject a reference to a named window that no expression can define.
+
+    ``OVER w`` and ``OVER (w ...)`` refer to a window that the WINDOW clause
+    of the same query specification defines (SQL standard). An expression has
+    no WINDOW clause, so the name does not resolve, whatever the engine.
+    Subqueries are left to the database, as in ``_check_aggregate_nesting``.
+    """
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if isinstance(node, exp.Window) and node.args.get("alias") is not None:
+            name = node.args["alias"].sql(dialect=Sql)
+            raise LoweringError(
+                "E_NAME_NOT_FOUND",
+                f"metric {metric} uses window {name}, which does not resolve: an expression has no WINDOW clause to define it",
+            )
+
+
+def _parse_expression(expression: OssieExpression) -> exp.Expression:
     try:
-        return sqlglot.parse_one(text, read=Sql)
+        tree = sqlglot.parse_one(expression_text(expression), read=Sql)
     except sqlglot.errors.SqlglotError as e:
         raise ValueError(str(e).splitlines()[0]) from None
+    return _portable_aggregates(tree) if expression_dialect(expression) is None else tree
 
 
 # Lowering.
@@ -450,7 +515,7 @@ class _Lowerer:
         dimensions, metrics, columns = self._resolve()
         filter_dataset = self._check_filter(columns)
         model_metrics = [(e, r) for e, r in metrics if r.kind == "model_metric"]
-        trees = {id(e): _parse_expression(expression_text(r.metric.expression)) for e, r in model_metrics}
+        trees = {id(e): _parse_expression(r.metric.expression) for e, r in model_metrics}
         self._check_model_metrics(model_metrics, trees)
         taken = {e.key.upper() for e in (*q.dimensions, *q.metrics)}
         query_metrics = [self._metric(e, r, trees.get(id(e)), taken) for e, r in metrics]
@@ -521,6 +586,20 @@ class _Lowerer:
 
     def _check_model_metrics(self, metrics, trees) -> None:
         for e, r in metrics:
+            # expression_language.md, Metric Definition: a metrics entry
+            # already marks its expression as a measure, so an
+            # OSSIE_SQL_2026 expression MUST NOT call METRIC. An expression
+            # of a vendor dialect is opaque and may call a function of that
+            # name, which the lowering carries into the SQL it writes.
+            if expression_dialect(r.metric.expression) is None:
+                for node in trees[id(e)].walk():
+                    if is_metric_call(node):
+                        raise ValueError(
+                            f"metric {r} calls METRIC, which is reserved for metric definition: a "
+                            "metrics entry already marks its expression as a measure, so write the "
+                            "operand alone, as in SUM(amount) rather than METRIC(SUM(amount))"
+                        )
+        for e, r in metrics:
             for c in trees[id(e)].find_all(exp.Column):
                 # A column in a window's PARTITION BY or ORDER BY is the
                 # window's (row 11), as in the example of Section 5.2.
@@ -536,8 +615,16 @@ class _Lowerer:
             for node in _aggregates(trees[id(e)]):
                 self._home(r, node)
         for e, r in metrics:
+            _check_aggregate_nesting(trees[id(e)], str(r))
             if next(_aggregates(trees[id(e)]), None) is None:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
+            # Check after grain errors (row 12). Subqueries have their own scope.
+            for column in trees[id(e)].walk(prune=lambda n: isinstance(n, exp.Query)):
+                if not isinstance(column, exp.Column) or isinstance(column.parent, exp.Agg):
+                    continue
+                ref = self.model.resolve_column(column)
+                if ref is not None and ref.kind == "dataset_metric":
+                    raise ValueError(f"metric {r}: {ref} must be referenced through AGG")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
         """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
@@ -611,7 +698,10 @@ class _Lowerer:
                 return name
 
     def _empty_of_metric(self, dataset: OssieDataset, metric: OssieMetric) -> exp.Expression | None:
-        return self._empty(_parse_expression(expression_text(metric.expression)), dataset)
+        tree = _parse_expression(metric.expression)
+        _check_aggregate_nesting(tree, f"{dataset.name}.{metric.name}")
+        _check_window_names(tree, f"{dataset.name}.{metric.name}")
+        return self._empty(tree, dataset)
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:
         """Return the empty-input value of an aggregate expression, or None if it is NULL.
@@ -875,11 +965,20 @@ class _Lowerer:
     def _model_with_components(self, metrics: list[Metric]) -> OssieSemanticModel:
         added: dict[str, list[OssieMetric]] = {}
         for x in metrics:
+            # A measure taken from a metric of a vendor dialect keeps that
+            # dialect: the expression is opaque to the specification, so it
+            # may call a function the dialect has, and storing it as sql
+            # would claim it is portable OSSIE_SQL_2026.
+            dialect = expression_dialect(x.ref.metric.expression) if x.ref.metric is not None else None
             for c in x.components:
                 if c.definition is not None:
-                    added.setdefault(normalize_name(c.home.name), []).append(
-                        OssieMetric(name=c.measure, expression=OssieExpression(sql=c.definition.sql(dialect=Sql)))
+                    text = c.definition.sql(dialect=Sql)
+                    expression = (
+                        OssieExpression(sql=text)
+                        if dialect is None
+                        else OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=text)])
                     )
+                    added.setdefault(normalize_name(c.home.name), []).append(OssieMetric(name=c.measure, expression=expression))
         if not added:
             return self.model.document
         datasets = []

@@ -110,6 +110,30 @@ datasets `pet` and `bonus` go in the script of the case they vary. B5a is in
 B9 to B13. The scripts of B9 to B13 and of B14 to B17 also start with a
 comment that describes their group.
 
+Some scripts test a rule of the
+[Ossie expression language](../../core-spec/expression_language.md) in a
+query, rather than a rule of the Relational Query Interface:
+[`try_cast.ost`](try_cast.ost) (for implementations supporting TRY_CAST),
+[`commission_percentiles.ost`](commission_percentiles.ost),
+[`dayofweek_iso.ost`](dayofweek_iso.ost),
+[`decimal_division.ost`](decimal_division.ost),
+[`distinct_join.ost`](distinct_join.ost),
+[`greatest_least_null.ost`](greatest_least_null.ost),
+[`is_distinct_from.ost`](is_distinct_from.ost),
+[`lag_lead.ost`](lag_lead.ost),
+[`numeric_semantics.ost`](numeric_semantics.ost),
+[`ranking.ost`](ranking.ost),
+[`trim_spaces.ost`](trim_spaces.ost),
+[`sample_population.ost`](sample_population.ost), and
+[`starts_with_ends_with.ost`](starts_with_ends_with.ost). Their cases have no IDs.
+Each script is named after the rule it tests, and its header cites the
+section of `expression_language.md`, so the comment of a case has a title
+but no ID and no `Spec:` line. Such a script needs
+`set("doubleDigits", 2)` only if it has approximate columns (see "Expected
+results"). [`join_without_measures.ost`](join_without_measures.ost) is a
+regression test for [#813](https://github.com/apache/ossie/issues/813), and
+its comment links the issue.
+
 Expected results
 ----------------
 
@@ -145,12 +169,24 @@ the host dialect of Section 8.1 is standard SQL. For example, `SUM` over no
 rows is NULL, and `COUNT` over no rows is 0. An implementation with other
 defaults MUST run the tests with standard SQL semantics.
 
-A case MUST NOT return an exact numeric whose scale the standard leaves
-implementation-defined, such as `AVG` over an exact numeric or the division of
-two exact numerics. For `AVG` over `DECIMAL(7, 2)`, an implementation can
+Where the [Ossie expression language](../../core-spec/expression_language.md)
+fixes a result that standard SQL does not define or leaves
+implementation-defined, a case follows the expression language. For example,
+`DAYOFWEEK` is the ISO 8601 day number, `ROUND` breaks ties half away from
+zero, and `/` keeps the fractional part of a quotient of two integers (see
+[Numeric Semantics](../../core-spec/expression_language.md#numeric-semantics)).
+
+A case MUST NOT return an exact numeric whose scale is implementation-defined,
+such as `AVG` over an exact numeric, or a quotient of two exact numerics such
+as `10 / 3`. For `AVG` over `DECIMAL(7, 2)`, an implementation can
 return a scale of 2, which differs from the true value. To use `AVG`, cast its
 argument to an approximate type of the Ossie expression language, for example
-`AVG(CAST(sal AS DOUBLE))`. A case MUST NOT return NaN or an infinity.
+`AVG(CAST(sal AS DOUBLE))`. A quotient whose exact value has at most two
+decimal places, such as `30 / 20`, is allowed: true division keeps its
+fractional part, so it is `1.5` on every implementation. For quotients with a
+`DECIMAL` dividend or a `DECIMAL` divisor, see
+[`decimal_division.ost`](decimal_division.ost). A case MUST NOT return NaN
+or an infinity.
 
 Comparing results
 -----------------
@@ -208,7 +244,9 @@ Adding a case
   two-digit number, and a short name that says what the case shows, for
   example `a09_rollup_not_average_of_averages`. Use the ID prefix `A` for one
   relation, `B` for joins, and `E` for errors. Start it with the header and
-  the three setup commands of an existing script.
+  the three setup commands of an existing script. For a rule of the
+  expression language, name the script after the rule instead, and start it
+  like `numeric_semantics.ost` (see "Cases").
 - Do not change the values in `scott/scott.sql`: the expected results of all
   cases depend on them. A new table, such as `pet`, may be added, to both
   `scott/scott.sql` and the `scott` fixture of `ost`

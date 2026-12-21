@@ -62,6 +62,21 @@ datasets:
       - name: total_revenue
         expression:
           sql: SUM(amount)
+      - name: discrete_median
+        expression:
+          sql: PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY amount)
+      - name: nested_amount
+        expression:
+          sql: SUM(COALESCE(MAX(amount), 0))
+      - name: window_total
+        expression:
+          sql: SUM(MAX(amount)) OVER ()
+      - name: filtered_window_total
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE TRUE) OVER ()
+      - name: nested_window_filter
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE MAX(amount) > 0) OVER ()
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
@@ -102,6 +117,24 @@ datasets:
       - name: ticket_count
         expression:
           sql: COUNT(*)
+      - name: window_name_count
+        expression:
+          sql: COUNT(*) OVER w
+      - name: window_name_ordered_count
+        expression:
+          sql: COUNT(*) OVER (w ORDER BY ticket_id)
+      - name: window_name_upper_count
+        expression:
+          sql: COUNT(*) OVER W
+      - name: window_name_via_agg
+        expression:
+          sql: AGG(tickets.window_name_count) * 2
+      - name: window_free_count
+        expression:
+          sql: COUNT(*) OVER (PARTITION BY ticket_id)
+      - name: window_defined_in_subquery
+        expression:
+          sql: (SELECT COUNT(*) OVER w FROM shop.tickets WINDOW w AS (ORDER BY ticket_id) LIMIT 1)
 relationships:
   - name: orders_to_customers
     from: orders
@@ -120,15 +153,65 @@ relationships:
     from_columns: [referrer_id]
     to_columns: [customer_id]
 metrics:
+  - name: approx_median
+    expression:
+      sql: APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: approx_large
+    expression:
+      sql: approx_percentile(orders.amount, 0.9) FILTER (WHERE orders.amount > 50)
+  - name: quoted_percentile
+    expression:
+      sql: '"approx_percentile"(orders.amount, 0.5)'
+  - name: qualified_percentile
+    expression:
+      sql: vendor.APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: vendor_percentile
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: APPROX_PERCENTILE(orders.amount, 0.5)
   - name: avg_order
     expression:
       sql: SUM(orders.amount) / NULLIF(COUNT(orders.order_id), 0)
+  - name: continuous_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount)
+  - name: large_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 50)
+  - name: nested_order
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY SUM(orders.amount))
+  - name: nested_argument
+    expression:
+      sql: SUM(SUM(orders.amount))
+  - name: nested_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE MAX(orders.amount) > 10)
+  - name: nested_filtered_median
+    expression:
+      sql: MAX(PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 0))
+  - name: nested_agg
+    expression:
+      sql: AGG(SUM(orders.amount))
+  - name: via_measure
+    expression:
+      sql: AGG(orders.nested_amount)
   - name: net_revenue
     expression:
       sql: AGG(orders.total_revenue) - COALESCE(AGG(returns.total_returns), 0)
   - name: orders_per_return
     expression:
       sql: CAST(COUNT(orders.order_id) AS DOUBLE) / NULLIF(COUNT(returns.return_id), 0)
+  - name: bare_argument
+    expression:
+      sql: SUM(orders.total_revenue)
+  - name: bare_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE orders.total_revenue > 0)
+  - name: bare_wrapped
+    expression:
+      sql: MAX(COALESCE(ORDERS.TOTAL_REVENUE, 0))
   - name: amount_less_order
     expression:
       sql: SUM(orders.amount) - orders.amount
@@ -290,6 +373,65 @@ LEFT JOIN b_returns
 | WEST   |          30 |
 +--------+-------------+
 
+# WITHIN GROUP supplies the measure's grain. Keep the FILTER with the
+# aggregate and replace the whole call with NULL for a missing branch.
+executeLower("shop_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["continuous_median", "large_median", "orders.discrete_median", "returns.return_count"]
+});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is QUANTILE_CONT(amount, 0.5 ORDER BY amount)
+-- orders.c2 is QUANTILE_CONT(amount, 0.5 ORDER BY amount) FILTER(WHERE amount > 50)
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    AGG(orders.c1) AS c1,
+    AGG(orders.c2) AS c2,
+    AGG(orders.discrete_median) AS discrete_median
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_returns AS (
+  SELECT
+    customers.region,
+    1 AS present,
+    AGG(returns.return_count) AS return_count
+  FROM shop_model.returns
+  LEFT JOIN shop_model.customers
+    ON returns.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_returns
+)
+SELECT
+  keys.region,
+  b_orders.c1 AS continuous_median,
+  b_orders.c2 AS large_median,
+  b_orders.discrete_median,
+  CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.return_count END AS return_count
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_returns
+  ON b_returns.region IS NOT DISTINCT FROM keys.region
+|} : string
++--------+-------------------+--------------+-----------------+--------------+
+| region | continuous_median | large_median | discrete_median | return_count |
++--------+-------------------+--------------+-----------------+--------------+
+| EAST   |              75.0 |        100.0 |              50 |            1 |
+| NORTH  |                   |              |                 |            1 |
+| WEST   |              30.0 |              |              30 |            0 |
++--------+-------------------+--------------+-----------------+--------------+
+
 # A missing branch row takes each component's empty-input value: 0 for
 # COUNT, and for COALESCE(SUM(amount), 0), its value over no rows.
 # WEST has no returns, so adjusted is 2 * (0 + 1), not 2 * 0 + 1.
@@ -375,6 +517,34 @@ lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": [1]});
 > error: E_INVALID_QUERY: a filter must be a string: 1
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount > 1"});
 > error: E_INVALID_QUERY: unsupported key "filter"
+
+# APPROX_PERCENTILE is a portable aggregate even though DuckDB has no
+# function of that name. Check the components without executing them.
+lower("shop_model", {"metrics": ["approx_median", "approx_large"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is APPROX_PERCENTILE(amount, 0.5)
+-- orders.c2 is APPROX_PERCENTILE(amount, 0.9) FILTER(WHERE amount > 50)
+SELECT
+  AGG(orders.c1) AS approx_median,
+  AGG(orders.c2) AS approx_large
+FROM shop_model.orders
+|} : string
+
+# The same name can denote a scalar function in a quoted or qualified call or a vendor expression.
+lower("shop_model", {"metrics": ["quoted_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric quoted_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["qualified_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric qualified_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["vendor_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric vendor_percentile has orders.amount outside every aggregate
+
+# An unwindowed aggregate in a filter takes precedence over a window.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["APPROX_PERCENTILE(orders.amount, 0.5) > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: APPROX_PERCENTILE(orders.amount, 0.5) > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["approx_percentile(orders.amount, 0.5) OVER () > 0"]});
+> error: E_WINDOW_IN_WHERE: filter has a window function: approx_percentile(orders.amount, 0.5) OVER () > 0
 
 # APPROX_COUNT_DISTINCT, like COUNT, is 0 over no rows.
 executeLower("shop_model", {
@@ -568,6 +738,33 @@ lower("shop_model", {"filters": ["TRUE", "orders.no_such_field = 1"]});
 # Row 4 before row 5, whichever entry comes first.
 lower("shop_model", {"dimensions": ["orders.total_revenue"], "metrics": ["orders.no_such_metric"]});
 > error: E_NAME_NOT_FOUND: orders.no_such_metric does not resolve
+
+# A window name must be defined by a WINDOW clause of the same query
+# specification. An expression has none, so OVER w does not resolve, in
+# any spelling of the name, and in a metric that another metric reads
+# through AGG. A window without a name is not a reference.
+lower("shop_model", {"metrics": ["tickets.window_name_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_ordered_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_ordered_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_upper_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_upper_count uses window W, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_via_agg"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_free_count"]});
+> {_|
+SELECT
+  AGG(tickets.window_free_count) AS window_free_count
+FROM shop_model.tickets
+|_} : string
+# A subquery defines its own window, so the name resolves there. The
+# check leaves subqueries to the database, as the nesting check does.
+lower("shop_model", {"metrics": ["tickets.window_defined_in_subquery"]});
+> {_|
+SELECT
+  AGG(tickets.window_defined_in_subquery) AS window_defined_in_subquery
+FROM shop_model.tickets
+|_} : string
 # Row 9 before row 10.
 lower("shop_model", {
   "metrics": ["amount_less_order"],
@@ -590,6 +787,55 @@ lower("shop_model", {
   "filters": ["orders.amount > 1"]
 });
 > error: E_PARTIAL_DIMENSION_REACHABILITY: metric tickets.ticket_count does not reach customers, the dataset of dimension customers.region
+
+# A model metric can read a dataset metric only through AGG.
+executeLower("shop_model", {"metrics": ["bare_argument"]});
+> error: metric bare_argument: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_filter"]});
+> error: metric bare_filter: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_wrapped"]});
+> error: metric bare_wrapped: orders.total_revenue must be referenced through AGG
+
+# An aggregate cannot take another aggregate at the same query level.
+# Reject the model expression during lowering, before database binding.
+lower("shop_model", {"metrics": ["nested_order"]});
+> error: metric nested_order has a nested aggregate: SUM(orders.amount)
+executeLower("shop_model", {"metrics": ["nested_argument"]});
+> error: metric nested_argument has a nested aggregate: SUM(orders.amount)
+executeJson("shop_model", {"metrics": ["nested_filter"]});
+> error: metric nested_filter has a nested aggregate: MAX(orders.amount)
+lower("shop_model", {"metrics": ["nested_filtered_median"]});
+> error: metric nested_filtered_median has a nested aggregate: QUANTILE_DISC(orders.amount, 0.5 ORDER BY orders.amount) FILTER(WHERE orders.amount > 0)
+lower("shop_model", {"metrics": ["nested_agg"]});
+> error: metric nested_agg has a nested aggregate: SUM(orders.amount)
+
+# A measure has the same check when named directly or through AGG.
+lower("shop_model", {"metrics": ["orders.nested_amount"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+lower("shop_model", {"metrics": ["via_measure"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+
+# A window can sum grouped results, but its FILTER cannot contain an aggregate.
+executeLower("shop_model", {"metrics": ["orders.window_total", "orders.filtered_window_total"]});
+> {_|
+SELECT
+  AGG(orders.window_total) AS window_total,
+  AGG(orders.filtered_window_total) AS filtered_window_total
+FROM shop_model.orders
+|_} : string
++--------------+-----------------------+
+| window_total | filtered_window_total |
++--------------+-----------------------+
+|          100 |                   100 |
++--------------+-----------------------+
+lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
+> error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
+
+# A grain error in another metric still takes precedence (row 12).
+lower("shop_model", {"metrics": ["bare_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
+lower("shop_model", {"metrics": ["nested_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
 
 # A model-scoped metric without an aggregate has no component.
 lower("shop_model", {"metrics": ["one"]});
@@ -782,5 +1028,140 @@ LEFT JOIN "b_Line-Items"
 # The model must be defined.
 lower("no_model", {"metrics": ["orders.total_revenue"]});
 > error: ost: unknown model "no_model"
+
+# A model-scoped metric of a vendor dialect is opaque to the
+# specification (extensions/nonportable_dialects.md), so it may call a
+# function of the database, including one named metric: the name is
+# reserved in OSSIE_SQL_2026 alone. The lowering splits such a metric
+# into a measure of its home dataset and an expression over AGG of that
+# measure, and the call lands in whichever of the two holds its
+# aggregate, so both forms below are passed through to the database.
+# The committed orders of shop.orders amount to 100 + 50 + 30 = 180,
+# doubled by the macro.
+create macro metric(x) as x * 2;
+modelInline("vendor_model", {_|
+version: 0.3.0.dev0
+name: vendor_model
+datasets:
+  - name: orders
+    source: shop.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: amount
+        expression:
+          sql: amount
+metrics:
+  - name: inside
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(metric(orders.amount))
+  - name: outside
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: metric(SUM(orders.amount))
+  - name: portable
+    expression:
+      sql: METRIC(SUM(orders.amount))
+  - name: separate_levels
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount + (SELECT MAX(1)))
+  - name: through_view
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount) + (SELECT 1 FROM v_metric)
+|_});
+executeLower("vendor_model", {"metrics": ["inside"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(METRIC(amount))
+SELECT
+  AGG(orders.c1) AS inside
+FROM vendor_model.orders
+|} : string
++--------+
+| inside |
++--------+
+|    360 |
++--------+
+executeLower("vendor_model", {"metrics": ["outside"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  METRIC(AGG(orders.c1)) AS outside
+FROM vendor_model.orders
+|} : string
++---------+
+| outside |
++---------+
+|     360 |
++---------+
+
+# A scalar subquery has its own query level. Add one to each of three orders.
+executeJson("vendor_model", {"metrics": ["separate_levels"]});
+> {_|
+{
+  "columns": [
+    {"name": "separate_levels", "expression": "separate_levels", "sql_name": "separate_levels"}
+  ],
+  "rows": [
+    {"separate_levels": 183}
+  ]
+}
+|_} : string
+
+# The JSON result binding goes through the same lowering and expansion.
+executeJson("vendor_model", {"metrics": ["outside"]});
+> {_|
+{
+  "columns": [
+    {"name": "outside", "expression": "outside", "sql_name": "outside"}
+  ],
+  "rows": [
+    {"outside": 360}
+  ]
+}
+|_} : string
+
+# A filter is a Layer 1 expression written by the caller (Section 3.4),
+# in OSSIE_SQL_2026, which reserves METRIC, so a filter that calls it is
+# rejected however the database would read it.
+executeLower("vendor_model", {"metrics": ["inside"], "filters": ["metric(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: metric(orders.amount) > 10
+executeJson("vendor_model", {"metrics": ["inside"], "filters": ["METRIC(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: METRIC(orders.amount) > 10
+executeLower("vendor_model", {"metrics": ["inside"], "filters": ["main.metric(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: main.metric(orders.amount) > 10
+
+# A view holds a query that a person wrote, so METRIC is reserved in it
+# whatever wrote the query that reads the view: a model-scoped metric may
+# read one through a subquery, and the lowering is then expanded over the
+# view's query.
+createView("v_metric", select METRIC(SUM(amount)) as m from shop.orders);
+expand(select m from v_metric);
+> error: view expander does not support METRIC yet: METRIC(SUM(amount))
+executeLower("vendor_model", {"metrics": ["through_view"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  AGG(orders.c1) + (
+    SELECT
+      1
+    FROM v_metric
+  ) AS through_view
+FROM vendor_model.orders
+|} : string
+> error: view expander does not support METRIC yet: METRIC(SUM(amount))
+
+# An OSSIE_SQL_2026 metric expression must not call METRIC, in either
+# scope: the metrics entry already marks the expression as a measure.
+executeLower("vendor_model", {"metrics": ["portable"]});
+> error: metric portable calls METRIC, which is reserved for metric definition: a metrics entry already marks its expression as a measure, so write the operand alone, as in SUM(amount) rather than METRIC(SUM(amount))
 
 # End lowering.ost

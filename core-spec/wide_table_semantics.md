@@ -35,7 +35,7 @@ Layer 3 provides a simpler interface for agents, ad-hoc queries, and BI tools wi
 
 Layer 3 queries contain neither `AGG()` calls nor measure columns. Instead, a consumer sees a **wide table** with a column for every field and metric (Section 3.1). This is a logical interface, **not** a SQL relation: the groups returned can depend on which metrics are requested (Section 6.1).
 
-This specification defines query semantics. A **query representation** encodes a query, such as the JSON representation of Section 3.7. A **result binding** represents a result, such as the SQL result binding of Section 3.8.1.
+This specification defines query semantics. A **query representation** encodes a query, such as the JSON representation of Section 3.7. A **result binding** represents a result, such as the SQL and JSON result bindings of Section 3.8.
 
 ### 1.2 Goals
 
@@ -141,7 +141,7 @@ In a query with one branch (Section 5.4), a dimension that is unique and non-NUL
 
 ### 3.3 Aliases
 
-Every dimension or metric can have an identifier **alias** (Layer 1). The filter references fields, not aliases. The SQL result binding uses aliases to name columns (Section 3.8.1).
+Every dimension or metric can have an identifier **alias** (Layer 1). The filter references fields, not aliases. The result bindings use aliases to name columns (Section 3.8).
 
 ### 3.4 Filter
 
@@ -205,7 +205,31 @@ Column names need not be unique, and equal names are not an error. An engine who
 
 #### 3.8.2 JSON result binding
 
-This version does not specify a JSON representation of results.
+The result is a JSON object with these members:
+
+- `columns`: an array with one object for each column of Section 3.6, in order. Its `expression` is the expression of its entry; in this version, the entry's reference in the spelling of the model: the declared names of the dataset and of the field or metric, each in double quotes only if it is not a regular identifier (Layer 1), such as `orders.total_amount` or `"Order Lines".total`. Its `name` is the alias of its entry, if given; otherwise, its `expression`. It MAY have `sql_name`, the column's name in the SQL result binding (Section 3.8.1), in the spelling of the model: the alias as written, if given; otherwise, the declared name of the field or metric.
+- `rows`: an array with one object for each row of Section 3.6, in any order. Each maps the `name` of every column to its value. An engine SHOULD return `rows`; it MAY instead return the rows in another encoding, such as Apache Arrow, with the columns of `columns`, in order.
+
+A column without an alias is named by its whole reference, so dataset-scoped metrics of the same name need no alias, and the name does not depend on how the query spells the reference. On the data in Appendix B.1, extended with `orders.total_amount` and `returns.total_amount`, the query of Section 1.3 with those metrics returns:
+
+```json
+{
+  "columns": [
+    {"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+    {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"},
+    {"name": "returns.total_amount", "expression": "returns.total_amount", "sql_name": "total_amount"}
+  ],
+  "rows": [
+    {"customers.region": "EAST", "orders.total_amount": 350, "returns.total_amount": 25},
+    {"customers.region": "WEST", "orders.total_amount": 300, "returns.total_amount": null},
+    {"customers.region": "NORTH", "orders.total_amount": null, "returns.total_amount": 10}
+  ]
+}
+```
+
+Names MUST be unique, both as strings and after identifier normalization (Section 3.1), since rows are keyed by name. Otherwise the binding MUST raise `E_NAME_COLLISION`, but only for a query that raises no error of Section 8. Two names can be equal only through an alias, or an entry listed twice.
+
+In `rows`, numbers are JSON numbers, booleans are JSON booleans, strings are JSON strings, and NULL is `null`. This version does not specify the encoding of other types, such as dates.
 
 ---
 

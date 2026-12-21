@@ -1,0 +1,182 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: ROUND breaks ties away from zero, and / is true division
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, ROUND(x, d) rounds a value exactly halfway between two
+# results to the one farther from zero, and / keeps the fractional part of
+# the quotient whatever the operand types. Engines differ on both: some
+# round ties to even, and some divide two integers to an integer. The first
+# three cases below have rows where those readings give a different result.
+# The last writes integer division explicitly, so it gives the same result
+# either way; it has a row where TRUNC, which rounds toward zero, and FLOOR
+# give a different result.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/numeric_semantics.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Numeric Semantics"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# A tie rounds away from zero.
+# Question: What is each salary of department 30 in hundreds, rounded to a
+#   whole number, and its negative?
+# 1250, 2850 and 950 are exact ties in hundreds (12.5, 28.5, 9.5). Away from
+# zero gives 13, 29 and 10, and -13, -29 and -10. Ties to even gives 12 and
+# 28 for the first two, so WARD, MARTIN and BLAKE tell the rules apart.
+# The halves 12.5, 28.5 and 9.5 are exact in binary, so the ties are exact
+# whether the quotient is computed as DECIMAL or as DOUBLE.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         sal,
+         ROUND(sal / 100, 0) AS hundreds,
+         ROUND(-sal / 100, 0) AS negative
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY sal, ename);
+> {_|
+SELECT
+  ename,
+  sal,
+  ROUND(sal / 100, 0) AS hundreds,
+  ROUND(-sal / 100, 0) AS negative
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  sal,
+  ename
+|_} : string
++--------+---------+----------+----------+
+| ename  | sal     | hundreds | negative |
++--------+---------+----------+----------+
+| JAMES  |  950.00 |     10.0 |    -10.0 |
+| MARTIN | 1250.00 |     13.0 |    -13.0 |
+| WARD   | 1250.00 |     13.0 |    -13.0 |
+| TURNER | 1500.00 |     15.0 |    -15.0 |
+| ALLEN  | 1600.00 |     16.0 |    -16.0 |
+| BLAKE  | 2850.00 |     29.0 |    -29.0 |
++--------+---------+----------+----------+
+
+# ----------------------------------------------------------------------------
+# A tie at two decimal places.
+# Question: What is the spec's example, ROUND(0.125, 2)?
+# 0.125 is a DECIMAL literal, so the tie is exact: 0.13. Ties to even gives
+# 0.12.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ROUND(0.125, 2) AS rounded
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  ROUND(0.125, 2) AS rounded
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++---------+
+| rounded |
++---------+
+|    0.13 |
++---------+
+
+# ----------------------------------------------------------------------------
+# / keeps the fractional part of a quotient of two integers.
+# Question: What is each department number divided by 20?
+# deptno is an integer. True division gives 0.5, 1 and 1.5 for departments
+# 10, 20 and 30. Integer division gives 0, 1 and 1.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         deptno / 20 AS ratio
+  FROM scott_model.dept
+  WHERE deptno IN (10, 20, 30)
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  deptno / 20 AS ratio
+FROM scott.dept
+WHERE
+  deptno IN (10, 20, 30)
+ORDER BY
+  deptno
+|_} : string
++--------+-------+
+| deptno | ratio |
++--------+-------+
+|     10 |   0.5 |
+|     20 |   1.0 |
+|     30 |   1.5 |
++--------+-------+
+
+# ----------------------------------------------------------------------------
+# Integer division is written explicitly.
+# Question: How many whole twenties are in each department number, and in
+#   its negative?
+# TRUNC(x / y, 0) rounds the quotient toward zero: 1, 1 and 2 for
+# departments 20, 30 and 40, and -1, -1 and -2 for their negatives.
+# Department 30 tells TRUNC from FLOOR, which rounds -1.5 down to -2.
+# Department 10 is left out: its negative quotient, -0.5, truncates to a
+# zero that some engines print as -0.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         TRUNC(deptno / 20, 0) AS whole_twenties,
+         TRUNC(-deptno / 20, 0) AS negative
+  FROM scott_model.dept
+  WHERE deptno IN (20, 30, 40)
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  TRUNC(deptno / 20, 0) AS whole_twenties,
+  TRUNC(-deptno / 20, 0) AS negative
+FROM scott.dept
+WHERE
+  deptno IN (20, 30, 40)
+ORDER BY
+  deptno
+|_} : string
++--------+----------------+----------+
+| deptno | whole_twenties | negative |
++--------+----------------+----------+
+|     20 |            1.0 |     -1.0 |
+|     30 |            1.0 |     -1.0 |
+|     40 |            2.0 |     -2.0 |
++--------+----------------+----------+
+
+# End numeric_semantics.ost
