@@ -107,6 +107,12 @@ which is not NULL but matches no item, so a `LEFT JOIN` places its amount in
 the NULL brand group. A lowering that assumes every non-NULL key has a match
 would drop SR3 but keep SS4; `a23` tests it.
 
+In [`a42`](a42_shared_null_key.ost), both branches of `stores_model` have a
+row for (NULL, C3), but only the sales branch has one for (NULL, NULL).
+In [`a43`](a43_null_metric_value.ost), `retail_model` reports NULL for a
+single visit and 0 for no visits. These cases distinguish a NULL key and
+a NULL metric value from a missing branch row (Section 5.5).
+
 `stores_ambiguous_model` adds `store` to `date_dim` through `closing_date_id`,
 so `store_sales` has two paths to `date_dim`. Cases `e24` and `e25` use this
 model; `a19` and `a20` are the same queries on `stores_model` and succeed.
