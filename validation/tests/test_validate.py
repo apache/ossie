@@ -1553,6 +1553,30 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
 @pytest.mark.parametrize(
     "expression",
     [
+        "CAST(x AS INT)",
+        "CAST(ROUND(x, 0) AS DECIMAL(12, 2))",
+        "TRY_CAST(x AS VARCHAR(20))",
+        "EXTRACT(YEAR FROM DATE '2024-02-03')",
+        "POSITION(')' IN 'abc')",
+        "SUBSTRING('a(''b', 1, 2)",
+        'CAST(")" AS INT /* ) */)',
+    ],
+)
+def test_portable_function_requires_its_closing_parenthesis(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+    error = _VALIDATE.validate_sql_expression(expression[:-1], "OSSIE_SQL_2026", "ctx")
+    assert error == "[SQL] ctx: unbalanced parentheses"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_parenthesis_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(x AS INT", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
         "(a = b) = c",
         "a = (b = c)",
         "FALSE = (NULL IS NULL)",

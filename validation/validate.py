@@ -2034,6 +2034,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+        # sqlglot can supply a missing ')' for CAST and other calls. Check
+        # the source tokens so quoted text and comments do not affect depth.
+        depth = 0
+        for token in tokens:
+            if token.token_type == TokenType.L_PAREN:
+                depth += 1
+            elif token.token_type == TokenType.R_PAREN:
+                depth -= 1
+                if depth < 0:
+                    break
+        if depth:
+            return f"[SQL] {context}: unbalanced parentheses"
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
