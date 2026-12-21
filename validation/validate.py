@@ -2092,6 +2092,24 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if frame.args.get("exclude") is not None:
             return f"[SQL] {context}: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
 
+    # A window is written inline. An OSSIE_SQL_2026 expression has no WINDOW clause
+    # to define a name, so OVER w and OVER (w ...) name nothing (OssieExpression.g4,
+    # overClause). sqlglot keeps that name as the Window's alias. AGG takes no OVER
+    # clause at all, so an AGG call gets that error: writing the window inline
+    # would not fix it.
+    agg_wrappers = (exp.Paren, exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+    for window in tree.find_all(exp.Window):
+        if window.args.get("alias") is not None:
+            call = window.this
+            while isinstance(call, agg_wrappers):
+                call = call.this
+            if isinstance(call, exp.Agg) and (modifier := agg_call_modifier(call)):
+                return f"[SQL] {context}: AGG({call.this.sql()}) has {modifier}; AGG does not take one"
+            return (
+                f"[SQL] {context}: a named window is not part of OSSIE_SQL_2026; "
+                f"write the window inline, as in OVER (PARTITION BY ...)"
+            )
+
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
         # expression_language.md, Metric Definition: METRIC marks an aggregate
@@ -2112,6 +2130,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             )
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
+
+    # sqlglot can parse an offset without its direction. In frameBound
+    # (OssieExpression.g4), only CURRENT ROW stands on its own.
+    for frame in tree.find_all(exp.WindowSpec):
+        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
+            return f"[SQL] {context}: a window frame must use ROWS or RANGE"
+        for key in ("start", "end"):
+            bound = frame.args.get(key)
+            if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
+                return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
 
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
@@ -2375,8 +2403,9 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     dialects are opaque to the specification, where only a query written
     without its SELECT is reported, as a statement. OSSIE_SQL_2026 is also
     checked against the portable language (see `_portable_sql_construct_error`):
-    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
-    window function without an OVER clause, a call to the reserved METRIC
+    INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
+    an empty IN list, a nested alias, DISTINCT with no argument, a window
+    function without an OVER clause, a named window (OVER w), a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
     or NOT in a value slot, an empty quoted identifier, and vendor syntax the
     grammar has no rule for are errors.

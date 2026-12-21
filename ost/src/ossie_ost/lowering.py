@@ -469,6 +469,23 @@ def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
             raise ValueError(f"metric {metric} has a nested aggregate: {node.sql(dialect=Sql)}")
 
 
+def _check_window_names(tree: exp.Expression, metric: str) -> None:
+    """Reject a reference to a named window that no expression can define.
+
+    ``OVER w`` and ``OVER (w ...)`` refer to a window that the WINDOW clause
+    of the same query specification defines (SQL standard). An expression has
+    no WINDOW clause, so the name does not resolve, whatever the engine.
+    Subqueries are left to the database, as in ``_check_aggregate_nesting``.
+    """
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if isinstance(node, exp.Window) and node.args.get("alias") is not None:
+            name = node.args["alias"].sql(dialect=Sql)
+            raise LoweringError(
+                "E_NAME_NOT_FOUND",
+                f"metric {metric} uses window {name}, which does not resolve: an expression has no WINDOW clause to define it",
+            )
+
+
 def _parse_expression(expression: OssieExpression) -> exp.Expression:
     try:
         tree = sqlglot.parse_one(expression_text(expression), read=Sql)
@@ -601,6 +618,13 @@ class _Lowerer:
             _check_aggregate_nesting(trees[id(e)], str(r))
             if next(_aggregates(trees[id(e)]), None) is None:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
+            # Check after grain errors (row 12). Subqueries have their own scope.
+            for column in trees[id(e)].walk(prune=lambda n: isinstance(n, exp.Query)):
+                if not isinstance(column, exp.Column) or isinstance(column.parent, exp.Agg):
+                    continue
+                ref = self.model.resolve_column(column)
+                if ref is not None and ref.kind == "dataset_metric":
+                    raise ValueError(f"metric {r}: {ref} must be referenced through AGG")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
         """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
@@ -676,6 +700,7 @@ class _Lowerer:
     def _empty_of_metric(self, dataset: OssieDataset, metric: OssieMetric) -> exp.Expression | None:
         tree = _parse_expression(metric.expression)
         _check_aggregate_nesting(tree, f"{dataset.name}.{metric.name}")
+        _check_window_names(tree, f"{dataset.name}.{metric.name}")
         return self._empty(tree, dataset)
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:

@@ -1680,6 +1680,47 @@ def test_accepts_a_portable_window_function_with_over(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS BETWEEN 1 PRECEDING AND t.following",
+        "RANGE BETWEEN t.preceding AND CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND following",
+        "ROWS BETWEEN UNBOUNDED AND CURRENT ROW",
+        'rows between 1 preceding and "following"',
+        "ROWS 2",
+    ],
+)
+def test_portable_window_frame_bound_needs_a_direction(frame: str) -> None:
+    expression = f"1 + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_frame_bound_check_is_portable_only() -> None:
+    expression = "SUM(x) OVER (ORDER BY x ROWS 2)"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("bounds", ["2", "BETWEEN 1 AND 2", "2 PRECEDING", "BETWEEN 1 PRECEDING AND CURRENT ROW"])
+def test_groups_is_not_a_portable_frame_unit(bounds: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY x GROUPS {bounds})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: a window frame must use ROWS or RANGE"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_groups_as_an_ordering_column_is_not_a_frame_unit() -> None:
+    expression = "SUM(x) OVER (ORDER BY groups ROWS 2 PRECEDING)"
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_window_function_without_over_is_left_to_other_dialects() -> None:
     # The rule is the portable language's; a vendor dialect keeps its own.
     assert _VALIDATE.validate_sql_expression("RANK()", "SNOWFLAKE", "ctx") is None
@@ -1708,6 +1749,62 @@ def test_window_frame_exclusion_is_not_portable(frame: str) -> None:
 def test_exclude_in_an_identifier_or_comment_is_not_a_frame_exclusion() -> None:
     expression = 'SUM(x) OVER (ORDER BY "exclude" ROWS 2 PRECEDING /* EXCLUDE GROUP */)'
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+_NAMED_WINDOW_ERROR = (
+    "[SQL] ctx: a named window is not part of OSSIE_SQL_2026; write the window inline, as in OVER (PARTITION BY ...)"
+)
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "COUNT(*) OVER w",
+        "SUM(x) OVER W",
+        "SUM(x) OVER (w)",
+        "SUM(x) OVER (w ORDER BY x)",
+        "SUM(x) over (W order by x rows between 1 preceding and current row)",
+        "1 + ROW_NUMBER() OVER (w)",
+        # The window is on SUM; AGG is only an argument or a sort key.
+        "SUM(AGG(orders.order_revenue)) OVER w",
+        "SUM(x) OVER (w ORDER BY AGG(orders.order_revenue))",
+    ],
+)
+def test_named_window_reference_is_not_portable(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == _NAMED_WINDOW_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "modifier"),
+    [
+        ("AGG(orders.order_revenue) OVER w", "an OVER clause"),
+        ("agg(orders.order_revenue) OVER (w)", "an OVER clause"),
+        ("AGG(orders.order_revenue) OVER (w ORDER BY x)", "an OVER clause"),
+        ("(AGG(orders.order_revenue)) OVER w", "an OVER clause"),
+        ("1 + AGG(orders.order_revenue) OVER w", "an OVER clause"),
+        # As for an inline window, the innermost modifier is the one named.
+        ("AGG(orders.order_revenue) FILTER (WHERE x = 1) OVER w", "a FILTER (WHERE ...) clause"),
+        ("AGG(orders.order_revenue) IGNORE NULLS OVER w", "an IGNORE NULLS clause"),
+    ],
+)
+def test_named_window_on_agg_does_not_suggest_an_inline_window(expression: str, modifier: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == f"[SQL] ctx: AGG(orders.order_revenue) has {modifier}; AGG does not take one"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["COUNT(*) OVER w", "SUM(x) OVER (w)", "SUM(x) OVER (w ORDER BY x)"],
+)
+@pytest.mark.parametrize("dialect", ["POSTGRES", "DUCKDB", "DATABRICKS", "SNOWFLAKE", "BIGQUERY", "TSQL"])
+def test_named_window_reference_is_unchanged_in_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
 
 
 _METRIC_CALL_ERROR = (
@@ -6321,7 +6418,6 @@ def test_warns_on_a_bare_dataset_scoped_metric_reference() -> None:
             "AGG(orders.order_revenue) OVER (PARTITION BY orders.customer_id)",
             "has an OVER clause; AGG does not take one",
         ),
-        ("AGG(orders.order_revenue) OVER w", "has an OVER clause; AGG does not take one"),
         ("AGG(orders.order_revenue) IGNORE NULLS", "has an IGNORE NULLS clause; AGG does not take one"),
         # sqlglot parses a null treatment inside the parentheses as one after them.
         ("AGG(orders.order_revenue IGNORE NULLS)", "has an IGNORE NULLS clause; AGG does not take one"),

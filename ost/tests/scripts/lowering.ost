@@ -117,6 +117,24 @@ datasets:
       - name: ticket_count
         expression:
           sql: COUNT(*)
+      - name: window_name_count
+        expression:
+          sql: COUNT(*) OVER w
+      - name: window_name_ordered_count
+        expression:
+          sql: COUNT(*) OVER (w ORDER BY ticket_id)
+      - name: window_name_upper_count
+        expression:
+          sql: COUNT(*) OVER W
+      - name: window_name_via_agg
+        expression:
+          sql: AGG(tickets.window_name_count) * 2
+      - name: window_free_count
+        expression:
+          sql: COUNT(*) OVER (PARTITION BY ticket_id)
+      - name: window_defined_in_subquery
+        expression:
+          sql: (SELECT COUNT(*) OVER w FROM shop.tickets WINDOW w AS (ORDER BY ticket_id) LIMIT 1)
 relationships:
   - name: orders_to_customers
     from: orders
@@ -185,6 +203,15 @@ metrics:
   - name: orders_per_return
     expression:
       sql: CAST(COUNT(orders.order_id) AS DOUBLE) / NULLIF(COUNT(returns.return_id), 0)
+  - name: bare_argument
+    expression:
+      sql: SUM(orders.total_revenue)
+  - name: bare_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE orders.total_revenue > 0)
+  - name: bare_wrapped
+    expression:
+      sql: MAX(COALESCE(ORDERS.TOTAL_REVENUE, 0))
   - name: amount_less_order
     expression:
       sql: SUM(orders.amount) - orders.amount
@@ -711,6 +738,33 @@ lower("shop_model", {"filters": ["TRUE", "orders.no_such_field = 1"]});
 # Row 4 before row 5, whichever entry comes first.
 lower("shop_model", {"dimensions": ["orders.total_revenue"], "metrics": ["orders.no_such_metric"]});
 > error: E_NAME_NOT_FOUND: orders.no_such_metric does not resolve
+
+# A window name must be defined by a WINDOW clause of the same query
+# specification. An expression has none, so OVER w does not resolve, in
+# any spelling of the name, and in a metric that another metric reads
+# through AGG. A window without a name is not a reference.
+lower("shop_model", {"metrics": ["tickets.window_name_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_ordered_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_ordered_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_upper_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_upper_count uses window W, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_via_agg"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_free_count"]});
+> {_|
+SELECT
+  AGG(tickets.window_free_count) AS window_free_count
+FROM shop_model.tickets
+|_} : string
+# A subquery defines its own window, so the name resolves there. The
+# check leaves subqueries to the database, as the nesting check does.
+lower("shop_model", {"metrics": ["tickets.window_defined_in_subquery"]});
+> {_|
+SELECT
+  AGG(tickets.window_defined_in_subquery) AS window_defined_in_subquery
+FROM shop_model.tickets
+|_} : string
 # Row 9 before row 10.
 lower("shop_model", {
   "metrics": ["amount_less_order"],
@@ -733,6 +787,14 @@ lower("shop_model", {
   "filters": ["orders.amount > 1"]
 });
 > error: E_PARTIAL_DIMENSION_REACHABILITY: metric tickets.ticket_count does not reach customers, the dataset of dimension customers.region
+
+# A model metric can read a dataset metric only through AGG.
+executeLower("shop_model", {"metrics": ["bare_argument"]});
+> error: metric bare_argument: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_filter"]});
+> error: metric bare_filter: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_wrapped"]});
+> error: metric bare_wrapped: orders.total_revenue must be referenced through AGG
 
 # An aggregate cannot take another aggregate at the same query level.
 # Reject the model expression during lowering, before database binding.
@@ -770,6 +832,8 @@ lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
 > error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
 
 # A grain error in another metric still takes precedence (row 12).
+lower("shop_model", {"metrics": ["bare_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
 lower("shop_model", {"metrics": ["nested_argument", "row_count"]});
 > error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
 
