@@ -1,0 +1,204 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# ============================================================================
+# Compliance query: operator precedence
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, "standard SQL operator precedence applies": *, / and %
+# bind tighter than + and -, comparisons tighter than NOT, NOT tighter than
+# AND, and AND tighter than OR. Operators of one level group from the left,
+# as in the SQL standard. Each case below has rows where another grouping
+# (+ before *, right to left, OR before AND, NOT over the whole condition)
+# gives a different result. % only has non-negative operands: the spec does
+# not say what sign a remainder takes when an operand is negative. Unary
+# operators are not tested here: -x * y and -(x * y) give the same value.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/operator_precedence.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Operator Precedence"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# *, / and % bind tighter than + and -.
+# Question: For each department number, what are deptno + 2 * 3,
+#   deptno + 7 % 4 and deptno - 10 / 5?
+# For department 10 they are 16, 13 and 8. Grouping + and - first gives
+# (10 + 2) * 3 = 36, (10 + 7) % 4 = 1 and (10 - 10) / 5 = 0.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         deptno + 2 * 3 AS plus_times,
+         deptno + 7 % 4 AS plus_modulo,
+         deptno - 10 / 5 AS minus_divide
+  FROM scott_model.dept
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  deptno + 2 * 3 AS plus_times,
+  deptno + 7 % 4 AS plus_modulo,
+  deptno - 10 / 5 AS minus_divide
+FROM scott.dept
+ORDER BY
+  deptno
+|_} : string
++--------+------------+-------------+--------------+
+| deptno | plus_times | plus_modulo | minus_divide |
++--------+------------+-------------+--------------+
+|     10 |         16 |          13 |          8.0 |
+|     20 |         26 |          23 |         18.0 |
+|     30 |         36 |          33 |         28.0 |
+|     40 |         46 |          43 |         38.0 |
++--------+------------+-------------+--------------+
+
+# ----------------------------------------------------------------------------
+# Operators of one level group from the left.
+# Question: For each department number, what are deptno - 5 - 3,
+#   deptno / 5 / 2 and deptno * 3 % 7?
+# For department 10 they are 2, 1 and 2. Grouping from the right gives
+# 10 - (5 - 3) = 8, 10 / (5 / 2) = 4 and 10 * (3 % 7) = 30.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         deptno - 5 - 3 AS minus_twice,
+         deptno / 5 / 2 AS divide_twice,
+         deptno * 3 % 7 AS times_modulo
+  FROM scott_model.dept
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  deptno - 5 - 3 AS minus_twice,
+  deptno / 5 / 2 AS divide_twice,
+  deptno * 3 % 7 AS times_modulo
+FROM scott.dept
+ORDER BY
+  deptno
+|_} : string
++--------+-------------+--------------+--------------+
+| deptno | minus_twice | divide_twice | times_modulo |
++--------+-------------+--------------+--------------+
+|     10 |           2 |          1.0 |            2 |
+|     20 |          12 |          2.0 |            4 |
+|     30 |          22 |          3.0 |            6 |
+|     40 |          32 |          4.0 |            1 |
++--------+-------------+--------------+--------------+
+
+# ----------------------------------------------------------------------------
+# A comparison binds tighter than NOT, and NOT tighter than AND.
+# Question: Which employees of departments 20 and 30 are outside department
+#   30 and have no commission?
+# NOT deptno = 30 AND comm IS NULL is (NOT (deptno = 30)) AND (comm IS
+# NULL): true for the five employees of department 20, false for all of
+# department 30. NOT over the whole condition, NOT (deptno = 30 AND comm IS
+# NULL), is also true for ALLEN, MARTIN, TURNER and WARD, who are in
+# department 30 and have a commission.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         deptno,
+         comm,
+         NOT deptno = 30 AND comm IS NULL AS outside_30_no_comm
+  FROM scott_model.emp
+  WHERE deptno IN (20, 30)
+  ORDER BY deptno, ename);
+> {_|
+SELECT
+  ename,
+  deptno,
+  comm,
+  NOT deptno = 30 AND comm IS NULL AS outside_30_no_comm
+FROM scott.emp
+WHERE
+  deptno IN (20, 30)
+ORDER BY
+  deptno,
+  ename
+|_} : string
++--------+--------+---------+--------------------+
+| ename  | deptno | comm    | outside_30_no_comm |
++--------+--------+---------+--------------------+
+| ADAMS  |     20 |         | true               |
+| FORD   |     20 |         | true               |
+| JONES  |     20 |         | true               |
+| SCOTT  |     20 |         | true               |
+| SMITH  |     20 |         | true               |
+| ALLEN  |     30 |  300.00 | false              |
+| BLAKE  |     30 |         | false              |
+| JAMES  |     30 |         | false              |
+| MARTIN |     30 | 1400.00 | false              |
+| TURNER |     30 |    0.00 | false              |
+| WARD   |     30 |  500.00 | false              |
++--------+--------+---------+--------------------+
+
+# ----------------------------------------------------------------------------
+# AND binds tighter than OR.
+# Question: Which employees are in department 10, or in department 20 with
+#   a salary above 2900?
+# deptno = 10 OR deptno = 20 AND sal > 2900 is deptno = 10 OR (deptno = 20
+# AND sal > 2900): CLARK, KING and MILLER, and FORD, JONES and SCOTT.
+# Grouping OR first, (deptno = 10 OR deptno = 20) AND sal > 2900, drops
+# CLARK and MILLER, whose salaries are 2450 and 1300.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         deptno,
+         sal
+  FROM scott_model.emp
+  WHERE deptno = 10 OR deptno = 20 AND sal > 2900
+  ORDER BY deptno, ename);
+> {_|
+SELECT
+  ename,
+  deptno,
+  sal
+FROM scott.emp
+WHERE
+  deptno = 10 OR deptno = 20 AND sal > 2900
+ORDER BY
+  deptno,
+  ename
+|_} : string
++--------+--------+---------+
+| ename  | deptno | sal     |
++--------+--------+---------+
+| CLARK  |     10 | 2450.00 |
+| KING   |     10 | 5000.00 |
+| MILLER |     10 | 1300.00 |
+| FORD   |     20 | 3000.00 |
+| JONES  |     20 | 2975.00 |
+| SCOTT  |     20 | 3000.00 |
++--------+--------+---------+
+
+# End operator_precedence.ost
