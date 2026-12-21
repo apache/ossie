@@ -1565,7 +1565,7 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
 def test_portable_function_requires_its_closing_parenthesis(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
     error = _VALIDATE.validate_sql_expression(expression[:-1], "OSSIE_SQL_2026", "ctx")
-    assert error == "[SQL] ctx: unbalanced parentheses"
+    assert error == "[SQL] ctx: parentheses are unbalanced, close each '(' with ')'"
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")

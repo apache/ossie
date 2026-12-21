@@ -2045,7 +2045,7 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
                 if depth < 0:
                     break
         if depth:
-            return f"[SQL] {context}: unbalanced parentheses"
+            return f"[SQL] {context}: parentheses are unbalanced, close each '(' with ')'"
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
