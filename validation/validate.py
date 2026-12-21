@@ -2057,6 +2057,23 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if not isinstance(node.parent, exp.Func):
                 return f"[SQL] {context}: '*' is only valid as the argument of a function call, as in COUNT(*)"
 
+    # sqlglot can build a complete CASE from "WHEN x > 2 x". Check
+    # each branch in the source, keeping nested CASE expressions separate.
+    pending_then: list[bool] = []
+    for token in tokens:
+        kind = token.token_type
+        if kind == TokenType.CASE:
+            pending_then.append(False)
+        elif pending_then:
+            if pending_then[-1] and kind in (TokenType.WHEN, TokenType.ELSE, TokenType.END):
+                return f"[SQL] {context}: each CASE WHEN branch requires THEN"
+            if kind == TokenType.WHEN:
+                pending_then[-1] = True
+            elif kind == TokenType.THEN:
+                pending_then[-1] = False
+            elif kind == TokenType.END:
+                pending_then.pop()
+
     interval_cls = getattr(exp, "Interval", None)
     if interval_cls is not None and next(tree.find_all(interval_cls), None) is not None:
         return f"[SQL] {context}: INTERVAL is not part of OSSIE_SQL_2026"

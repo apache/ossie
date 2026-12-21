@@ -1333,6 +1333,45 @@ def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str, diale
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
+    [
+        "CASE WHEN x > 2 x ELSE 0 END",
+        "CASE x WHEN 7 10 ELSE 0 END",
+        "SUM(CASE WHEN x > 2 /* THEN */ x ELSE 0 END)",
+        "CASE WHEN x > 7 THEN x WHEN x > 2 1 ELSE 0 END",
+        "CASE WHEN x > 7 x WHEN x > 2 THEN 1 ELSE 0 END",
+        "CASE WHEN x IS NULL 'THEN' ELSE 'ok' END",
+        "CASE WHEN x > 2 THEN CASE WHEN x = 7 1 ELSE 2 END END",
+        "CASE WHEN x > 2 CASE WHEN x = 7 THEN 1 ELSE 2 END END",
+    ],
+)
+def test_each_portable_case_branch_requires_then(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    assert error == "[SQL] ctx: each CASE WHEN branch requires THEN"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CASE x WHEN 1 THEN 0 WHEN 2 THEN 1 END",
+        "SUM(CASE WHEN x > 2 /* WHEN */ then x ELSE 0 END)",
+        """CASE WHEN "WHEN" = 'THEN' THEN "END" ELSE 'WHEN' END""",
+        "CASE WHEN CASE WHEN x > 2 THEN TRUE ELSE FALSE END THEN 1 ELSE 0 END",
+        "CASE WHEN x = 1 THEN CASE y WHEN 2 THEN 3 END ELSE 0 END",
+    ],
+)
+def test_portable_case_keeps_nested_and_quoted_keywords(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_case_separator_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CASE WHEN x > 2 x ELSE 0 END", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
     ["COUNT(*)", "COUNT(source.*)", "a * b", "'a::b'", "x -- a::b", "ARRAY(1, 2)", "STRUCT(1, 2)", "'[a]'", '"a[b]"'],
 )
 def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) -> None:
