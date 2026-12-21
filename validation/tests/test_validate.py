@@ -1681,6 +1681,45 @@ def test_accepts_a_portable_window_function_with_over(expression: str) -> None:
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    "expression",
+    [
+        "x BETWEEN 1 5",
+        "x NOT BETWEEN 1 /* AND */ 5",
+        "x between 1 5 and flag",
+        "x BETWEEN 'AND' z OR y BETWEEN 2 AND 3",
+        "x BETWEEN (a AND b) TRUE",
+        "SUM(CASE WHEN x BETWEEN 1 5 THEN x END)",
+        "SUM(x) OVER (ORDER BY x BETWEEN 1 5 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+    ],
+)
+def test_between_predicate_requires_and(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: BETWEEN requires AND between its bounds"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x NOT BETWEEN 1 /* low */ and 5 AND y BETWEEN 2 AND 3",
+        "x BETWEEN (a AND b) AND TRUE",
+        "x BETWEEN (CASE WHEN a AND b THEN 1 ELSE 2 END) AND 5",
+        "SUM(x) OVER (ORDER BY x BETWEEN 1 AND 5 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY x BETWEEN 1 AND 5 ROWS 1 PRECEDING)",
+    ],
+)
+def test_between_predicate_keeps_its_own_and(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_between_separator_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("x BETWEEN 1 5", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     "frame",
     [
         "ROWS BETWEEN 1 PRECEDING AND t.following",

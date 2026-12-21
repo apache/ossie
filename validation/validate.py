@@ -2154,6 +2154,15 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
                 return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
 
+    # sqlglot supplies the separator in "x BETWEEN 1 5". Each predicate,
+    # boolean AND and two-bound frame needs its own AND in the source.
+    # Counting all three keeps a later conjunction from masking the omission.
+    if tokens and tree.find(exp.Between) is not None:
+        required = sum(1 for _ in tree.find_all(exp.And, exp.Between))
+        required += sum(frame.args.get("end") is not None for frame in tree.find_all(exp.WindowSpec))
+        if sum(token.token_type == TokenType.AND for token in tokens) < required:
+            return f"[SQL] {context}: BETWEEN requires AND between its bounds"
+
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
     if _comparison_in_in_list(tree):
