@@ -35,6 +35,17 @@ CAST(x AS)
 order_date + INTERVAL '7 days'
 DATE_ADD(d, INTERVAL 7 DAY)
 
+# Each comma must follow a list item
+x IN (,1, 9)
+x NOT IN (1,,9)
+SUM(,x)
+COUNT(DISTINCT ,x)
+COALESCE(x,,,9)
+SUM(x) OVER (PARTITION BY ,y)
+ROW_NUMBER() OVER (ORDER BY x,,y)
+PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ,x)
+CAST(x AS DECIMAL(,2))
+
 # DISTINCT needs an argument
 SUM(DISTINCT)
 COUNT(DISTINCT)

@@ -2072,6 +2072,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if not node.args.get("expressions"):
                 return f"[SQL] {context}: IN list must contain at least one value"
 
+    # SQLGlot drops missing entries from lists, so inspect the original
+    # tokens. Only look before commas: a trailing comma is a separate case.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.COMMA or i == 0:
+            continue
+        previous = tokens[i - 1].token_type
+        after_distinct = previous == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN
+        if after_distinct or previous in (TokenType.L_PAREN, TokenType.COMMA, TokenType.PARTITION_BY, TokenType.ORDER_BY):
+            return f"[SQL] {context}: missing expression before a comma"
+
     alias_cls = getattr(exp, "Alias", None)
     if alias_cls is not None and next(tree.find_all(alias_cls), None) is not None:
         return f"[SQL] {context}: expected an expression, found an alias"
