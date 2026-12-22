@@ -47,3 +47,11 @@ section-order = ["future", "standard-library", "third-party", "first-party", "lo
 
 [lint.pyupgrade]
 keep-runtime-typing = true
+
+[lint.per-file-ignores]
+# ply reads the grammar from the docstrings of the t_ and p_ functions.
+"python/src/ossie/ontology/expr/*/lexer.py" = ["D"]
+"python/src/ossie/ontology/expr/*/parser.py" = ["D"]
+# Moved from apache/ossie-converters with its docstrings as they were.
+"python/src/ossie/ontology/**" = ["D105", "D200", "D205", "D400", "D401"]
+"python/tests/ontology/**" = ["D105", "D200", "D205", "D400", "D401"]
