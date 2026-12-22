@@ -787,6 +787,37 @@ def test_a_renamed_datasets_qualifier_in_a_field_is_resolved():
     assert outcomes == {"sales.amount_with_tax": grade.REWRITTEN}
 
 
+def test_a_dataset_rename_does_not_hide_a_changed_source_literal():
+    def document(name, source):
+        return _doc(
+            metrics=[_sql_metric("profit", f"SUM({name}.v)")],
+            datasets=[{**_field(name, "v", "OSSIE_SQL_2026", "v"), "source": source}],
+        )
+
+    source = "SELECT * FROM p WHERE grp = 'A'"
+    authored = document("a", source)
+    for returned, expected in [(source, "cosmetic"), ("SELECT * FROM p WHERE grp = 'a'", "review")]:
+        finding = _by_name(grade.grade(authored, document("b", returned)))["profit"]
+        assert finding.outcome == grade.REWRITTEN
+        assert finding.detail.startswith(expected), finding.detail
+
+
+def test_source_case_folding_is_limited_to_unquoted_table_names():
+    def aliases(before, after):
+        return grade._dataset_aliases(
+            _doc(datasets=[{"name": "a", "source": before}]),
+            _doc(datasets=[{"name": "b", "source": after}]),
+        )
+
+    assert aliases("schema.Orders", "SCHEMA.orders") == {"b": "a"}
+    assert aliases(" p ", "P") == {"b": "a"}
+    assert aliases("p", "q") == {}
+    assert aliases('schema."Orders"', 'schema."orders"') == {}
+    table = {"kind": "table", "identifier": ["schema", "Orders"]}
+    assert aliases(table, {"identifier": ["schema", "Orders"], "kind": "table"}) == {"b": "a"}
+    assert aliases(table, {"kind": "table", "identifier": ["schema", "orders"]}) == {}
+
+
 def test_a_returned_dataset_is_not_renamed_when_two_authored_datasets_share_its_source():
     authored = _doc(
         metrics=[_metric("total_amount", "ANSI_SQL", "SUM(sales.amount)")],

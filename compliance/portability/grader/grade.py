@@ -172,8 +172,13 @@ def _metric_owners(document):
 def _source_key(dataset):
     source = dataset.get("source")
     if isinstance(source, dict):
-        return json.dumps(source, sort_keys=True).lower()
-    return str(source or "").strip().lower()
+        return json.dumps(source, sort_keys=True)
+    # A source can be a query. Folding the whole text also folds string
+    # literals, so only ignore case in simple unquoted table references.
+    text = str(source or "").strip()
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*", text):
+        return text.lower()
+    return text
 
 
 def _dataset_aliases(input_document, output_document):
