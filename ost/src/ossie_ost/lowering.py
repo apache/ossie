@@ -39,6 +39,7 @@ from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.helper import find_new_name
 
 from ossie.models import (
     OssieCardinality,
@@ -48,7 +49,7 @@ from ossie.models import (
     OssieMetric,
     OssieSemanticModel,
 )
-from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call
+from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call, source_table_names
 
 # An identifier: regular, or in double quotes, in which "" is a quote.
 IDENTIFIER = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
@@ -878,11 +879,20 @@ class _Lowerer:
         keys = [column(name, "k") for name in outputs]
         present = column(exp.to_identifier("present"), "present")
         columns = {id(c): column(exp.to_identifier(c.column), "c") for x in metrics for c in x.components}
+        # Expansion replaces model relations with their physical sources.
+        # A branch CTE is visible to the sources of all subsequent branches.
+        inputs = set(joins)
+        inputs.update(step.target for steps in joins.values() for step in steps)
+        reserved = {name for key in inputs for name in source_table_names(self.model.datasets[key])}
         ctes = []
         branches = {}
         for h in homes:
             key = normalize_name(h.name)
-            branch = exp.to_identifier("b_" + h.name)
+            name = "b_" + h.name
+            if name.lower() in reserved:
+                name = find_new_name(reserved, name.lower())
+            reserved.add(name.lower())
+            branch = exp.to_identifier(name)
             branches[key] = branch
             components = [c for x in metrics for c in x.components if normalize_name(c.home.name) == key]
             items = []

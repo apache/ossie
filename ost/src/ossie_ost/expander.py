@@ -1355,6 +1355,15 @@ def _source_column(name: str) -> exp.Identifier:
     return exp.to_identifier(f"$source.{name.lower()}", quoted=True)
 
 
+def source_table_names(dataset: OssieDataset) -> set[str]:
+    """Unqualified table names that a generated CTE could shadow during expansion."""
+    if not isinstance(dataset.source, str):
+        parts = dataset.source.identifier
+        return {parts[0].lower()} if len(parts) == 1 else set()
+    source = _dataset_source(dataset, None)
+    return {table.name.lower() for table in source.find_all(exp.Table) if not table.db}
+
+
 def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.Expression:
     """Return the table or derived table named by ``dataset.source``.
 
