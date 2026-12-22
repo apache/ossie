@@ -266,6 +266,16 @@ def test_timeout_between_statements():
     assert result.fatal_errors == ((1, "timeout after 0.1 seconds"),)
 
 
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), float("-inf"), -0.1, True, "nan", 10**20, 10**1000])
+def test_run_rejects_invalid_timeout(timeout):
+    with pytest.raises(ValueError, match="within the supported timer range"):
+        run("select 1;\n", timeout=timeout)
+
+
+def test_run_accepts_zero_timeout_for_scripts_without_commands():
+    assert run("", timeout=0).passed
+
+
 def test_file_access(tmp_path, monkeypatch):
     # A script may read a file in the current directory or below, but
     # not one outside it, even in a directory whose name has the current

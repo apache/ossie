@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import math
 import shlex
 import sys
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -81,11 +83,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         metavar="seconds",
-        type=float,
+        type=_timeout_seconds,
         default=60,
         help="interrupt any command that runs longer than this (default: %(default)g)",
     )
     return parser
+
+
+def _timeout_seconds(value: str) -> float:
+    """Parse a finite, non-negative command timeout."""
+    try:
+        seconds = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be a number of seconds") from error
+    if not math.isfinite(seconds) or seconds < 0 or seconds > threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError("must be non-negative and within the supported timer range")
+    return seconds
 
 
 def main() -> None:

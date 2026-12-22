@@ -966,7 +966,11 @@ def run(
     is generated. The script may read and write files only under
     ``root`` (default: the current directory); a relative path is looked
     up in the current directory, then in ``script_dir``, if given.
+    Raises :class:`ValueError` if ``timeout`` is non-finite, negative, or
+    greater than the platform's maximum supported timer interval.
     """
+    if not _valid_timeout(timeout):
+        raise ValueError("timeout must be finite, non-negative, and within the supported timer range")
     script = parse(text, path)
     session = Session(timeout, functions, root, script_dir)
     pieces = []
@@ -989,3 +993,13 @@ def run(
     finally:
         session.close()
     return Result(path, text, "".join(pieces), tuple(session.fatal_errors), session.skipped)
+
+
+def _valid_timeout(timeout: object) -> bool:
+    """Whether a timeout can be passed safely to ``threading.Timer``."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return False
+    try:
+        return math.isfinite(timeout) and 0 <= timeout <= threading.TIMEOUT_MAX
+    except OverflowError:
+        return False

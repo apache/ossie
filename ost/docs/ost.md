@@ -102,7 +102,8 @@ scripts and generate the same output.
 
 `--timeout` *seconds*
 : Interrupt any command that runs for longer than *seconds* (default
-  60). A timeout is a fatal error (see *Errors*).
+  60). The value must be finite, non-negative, and within the platform's
+  timer range. A timeout is a fatal error (see *Errors*).
 
 If any script fails, `ost` prints `ost: there were failures`, then,
 for each script that fails, its fatal errors (see *Errors*), and a
