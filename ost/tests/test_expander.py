@@ -976,25 +976,38 @@ def test_time_travel_on_table_source(clause):
     assert f"FROM scott.emp AS s {clause}" in result
 
 
-def test_time_travel_in_source_is_not_overridden():
+@pytest.mark.parametrize(
+    "clause", ["FOR VERSION AS OF 2", "FOR SYSTEM_TIME AS OF TIMESTAMP '2026-01-01'", "FOR VERSION AS OF 2 AS s"]
+)
+def test_for_as_of_on_table_source_is_kept(clause, staff_connection):
+    # DuckDB rejects FOR ... AS OF. Dropping it would read the current rows.
+    sql = expand(f"SELECT AGG(sum_sal) FROM m.staff {clause}", staff_catalog())
+    with pytest.raises(duckdb.ParserException, match='syntax error at or near "FOR"'):
+        staff_connection.execute(sql)
+
+
+@pytest.mark.parametrize("clause", ["AT (VERSION => 3)", "FOR VERSION AS OF 3"])
+def test_time_travel_in_source_is_not_overridden(clause):
     catalog = source_catalog("scott.emp AT (VERSION => 2)")
     assert "FROM scott.emp AS staff AT (VERSION => 2)" in expand("SELECT COUNT(*) FROM m.staff", catalog)
     with pytest.raises(ValueError, match="already specifies a time travel clause"):
-        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 3)", catalog)
+        expand(f"SELECT COUNT(*) FROM m.staff {clause}", catalog)
 
 
+@pytest.mark.parametrize("clause", ["AT (VERSION => 2)", "FOR VERSION AS OF 2"])
 @pytest.mark.parametrize("relation", ["m.staff", "v"])
-def test_time_travel_on_derived_table_is_rejected(relation):
+def test_time_travel_on_derived_table_is_rejected(relation, clause):
     catalog = source_catalog("SELECT deptno, sal FROM scott.emp")
     catalog.add_view("v", "SELECT sal FROM m.staff")
     with pytest.raises(ValueError, match="time travel on a derived table"):
-        expand(f"SELECT COUNT(*) FROM {relation} AT (VERSION => 2)", catalog)
+        expand(f"SELECT COUNT(*) FROM {relation} {clause}", catalog)
 
 
+@pytest.mark.parametrize("clause", ["AT (VERSION => 2)", "FOR VERSION AS OF 2"])
 @pytest.mark.parametrize("source", ["range(10)", "read_parquet('staff.parquet')"])
-def test_time_travel_on_table_function_is_rejected(source):
+def test_time_travel_on_table_function_is_rejected(source, clause):
     with pytest.raises(ValueError, match="time travel on a table function"):
-        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 2)", source_catalog(source))
+        expand(f"SELECT COUNT(*) FROM m.staff {clause}", source_catalog(source))
 
 
 @pytest.mark.parametrize(

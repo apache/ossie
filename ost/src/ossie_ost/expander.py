@@ -393,15 +393,19 @@ def _queries_inner_first(node: exp.Expression) -> list[exp.Select | exp.Pivot]:
 
 def _replace_table(table: exp.Table, replacement: exp.Expression) -> exp.Expression:
     """Preserve clauses on a table reference when expanding a dataset or view."""
-    if when := table.args.get("when"):
-        # DuckDB allows AT only on a table, and only once.
+    # Time travel is AT ("when") or FOR ... AS OF ("version"). DuckDB allows
+    # AT only on a table, and only once. It rejects FOR ... AS OF, which is
+    # kept so that the query fails instead of reading the current rows.
+    for key in ("when", "version"):
+        if not (clause := table.args.get(key)):
+            continue
         if not isinstance(replacement, exp.Table):
             raise ValueError("view expander does not support time travel on a derived table: " + table.sql(dialect=Sql))
         if isinstance(replacement.this, exp.Func):
             raise ValueError("view expander does not support time travel on a table function: " + table.sql(dialect=Sql))
-        if replacement.args.get("when"):
+        if replacement.args.get("when") or replacement.args.get("version"):
             raise ValueError(f"dataset {table.name} already specifies a time travel clause")
-        replacement.set("when", when)
+        replacement.set(key, clause)
     for key in ("pivots", "sample"):
         replacement.set(key, table.args.get(key))
     return table.replace(replacement)
