@@ -45,7 +45,7 @@ from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
-from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
+from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieField, OssieSemanticModel
 
 # The dialects of nonportable_dialects entries the expander can read when an
 # expression has no sql, in order of preference.
@@ -1222,9 +1222,18 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
 
 def _computes_fields(dataset: OssieDataset) -> bool:
     """Return whether a field of ``dataset`` is not its source column, or a metric reads ``source.column``."""
-    return any(expression_text(f.expression).lower() != f.name.lower() for f in dataset.fields or []) or bool(
-        _source_columns(dataset)
-    )
+    return any(not _is_source_column(f) for f in dataset.fields or []) or bool(_source_columns(dataset))
+
+
+def _is_source_column(field: OssieField) -> bool:
+    """Return whether ``field`` is the source column of the same name, so a query can read it by its name.
+
+    DuckDB ignores case only for ASCII letters when it matches a name to a
+    column, so ``KÄUFER`` and ``käufer`` are different columns. ``str.lower``
+    folds ``Ä`` too: a field ``käufer`` with expression ``KÄUFER`` would
+    count as its source column, and a query would read the column ``käufer``.
+    """
+    return expression_text(field.expression).encode().lower() == field.name.encode().lower()
 
 
 def _dataset_fields(dataset: OssieDataset, alias: exp.Expression | None) -> exp.Subquery:
@@ -1237,11 +1246,10 @@ def _dataset_fields(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     """
     items: list[exp.Expression] = []
     for f in dataset.fields or []:
-        text = expression_text(f.expression)
-        if text.lower() == f.name.lower():
+        if _is_source_column(f):
             items.append(exp.column(f.name))
         else:
-            items.append(exp.alias_(_field_expression(text, dataset.name), f.name))
+            items.append(exp.alias_(_field_expression(expression_text(f.expression), dataset.name), f.name))
     if not dataset.fields:
         items.append(exp.Star())
     for name in _source_columns(dataset):
