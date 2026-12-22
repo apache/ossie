@@ -533,6 +533,9 @@ actions:
     parameters:
       - name: employee
         concept: Employee
+      - name: exit_date
+        concept: Date
+        description: Last day of employment in the exit being reversed.
     affects:
       - concept: Employee
         operation: modify
@@ -587,6 +590,9 @@ actions:
     parameters:
       - name: employee_id
         field: EMPLOYEE.EMPLOYEE_ID
+      - name: exit_date
+        datatype: Date
+        description: Last day of employment in the exit being reversed.
     affects:
       - dataset: EMPLOYEE
         operation: modify
@@ -616,7 +622,7 @@ actions:
       mcp:
         server: "https://hr.example.com/mcp"
         tool: rehire_employee
-        parameter_map: { employee: id }
+        parameter_map: { employee: id, exit_date: effective_date }
 ```
 
 ```yaml
@@ -638,7 +644,7 @@ actions:
       sql:
         dialect: POSTGRES
         statements:
-          - "CALL people.reinstate_employee(@employee_id)"
+          - "CALL people.reinstate_employee(@employee_id, @exit_date)"
 ```
 
 In the MCP profile, `employee` is sent as `id` and carries the employee's `EmployeeNumber`
@@ -697,6 +703,11 @@ governance profile can be added without changing actions documents.
    schema.org `CreateAction`, `UpdateAction`, or `DeleteAction`.
 5. **Relating the same operation at two levels** (§1.3).
 6. **Dry runs.** Whether a target can declare a preview or dry-run mode.
+7. **Provenance and authority.** Whether an action can carry an optional `external_ref`
+   to an authoritative, versioned contract, with an explicit origin and an optional
+   authority identifier, and whether a binding records the contract version it claims to
+   implement. Raised by Paul Gale on dev@
+   (https://lists.apache.org/thread/87c7wp81k35tmmlzltx6xqghxzqo655o).
 
 ---
 
