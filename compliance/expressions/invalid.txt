@@ -35,6 +35,9 @@ CAST(x AS)
 order_date + INTERVAL '7 days'
 DATE_ADD(d, INTERVAL 7 DAY)
 
+# An aggregate FILTER needs WHERE before the predicate
+SUM(amount) FILTER (amount > 0)
+
 # Each comma must follow a list item
 x IN (,1, 9)
 x NOT IN (1,,9)

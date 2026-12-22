@@ -2072,6 +2072,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if not node.args.get("expressions"):
                 return f"[SQL] {context}: IN list must contain at least one value"
 
+    # SQLGlot supplies WHERE even for FILTER (predicate). A postfix FILTER
+    # follows a closing parenthesis, unlike a function named FILTER.
+    for i in range(1, len(tokens) - 2):
+        if (
+            tokens[i].token_type == TokenType.FILTER
+            and tokens[i - 1].token_type == TokenType.R_PAREN
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and tokens[i + 2].token_type != TokenType.WHERE
+        ):
+            return f"[SQL] {context}: FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)"
+
     # SQLGlot drops missing entries from lists, so inspect the original
     # tokens. Only look before commas: a trailing comma is a separate case.
     for i, token in enumerate(tokens):
