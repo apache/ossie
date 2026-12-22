@@ -874,6 +874,18 @@ def _is_measure_aggregate(node: exp.AggFunc, keys: list[exp.Expression], key_nam
     return True
 
 
+def _primary_key_field(dataset: OssieDataset, key: str) -> str:
+    """Resolve a model key before using it as a SQL column for join deduplication."""
+    if not dataset.fields:
+        return key  # A dataset without declared fields exposes its source columns.
+    folded = key.casefold()
+    matches = [field.name for field in dataset.fields if field.name.casefold() == folded]
+    if len(matches) != 1:
+        reason = "ambiguous" if matches else "unknown"
+        raise ValueError(f"{reason} primary key {dataset.name}.{key}")
+    return matches[0]
+
+
 def _expand_join(
     select: exp.Select,
     relations: list[exp.Expression],
@@ -1008,10 +1020,11 @@ def _expand_join(
 
     subqueries = []
     for node, alias, dataset, expression in calls:
-        if len(dataset.primary_key) == 1:
-            k = [project(alias, dataset.primary_key[0], f"{alias}_k")]
+        primary_key = [_primary_key_field(dataset, key) for key in dataset.primary_key]
+        if len(primary_key) == 1:
+            k = [project(alias, primary_key[0], f"{alias}_k")]
         else:
-            k = [project(alias, c) for c in dataset.primary_key]
+            k = [project(alias, c) for c in primary_key]
         expression = expression.copy()
         columns = {}
         for column in expression.find_all(exp.Column):
