@@ -88,9 +88,19 @@ def test_join_uses_the_declared_fields_on_both_sides(reverse, shadow, alias):
         assert db.execute(sql).fetchall() == [("WEST", 1)]
 
 
-@pytest.mark.parametrize(("key", "extra", "error"), [("missing", None, "unknown"), ("STRASSE", "Strasse", "ambiguous")])
-def test_invalid_key_is_reported_only_when_the_join_is_needed(key, extra, error):
-    document = model(key=key, extra=extra)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("key", "extra", "error"),
+    [
+        ("missing", None, "unknown"),
+        ("STRASSE", "Strasse", "ambiguous"),
+        # An exact spelling must not hide a second match after case folding.
+        ("straße", "Strasse", "ambiguous"),
+        ("Strasse", "Strasse", "ambiguous"),
+    ],
+)
+def test_invalid_key_is_reported_only_when_the_join_is_needed(key, extra, error, reverse):
+    document = model(key=key, extra=extra, reverse=reverse)
     lower(document, '{"metrics": ["sales.n"]}')
     with pytest.raises(ValueError, match=rf"{error} relationship key customers\.{key}"):
         lower(document, QUERY)
