@@ -116,6 +116,40 @@ def test_row_count_is_not_output():
         run(text)
 
 
+@pytest.mark.parametrize(
+    ("setup", "dml", "value"),
+    [
+        ("insert into t values (1);\n", 'insert into t values (2) returning "Count";\n', 2),
+        ("insert into t values (1);\n", 'update t set "Count" = 2 returning "Count";\n', 2),
+        ("insert into t values (1);\n", 'delete from t returning "Count";\n', 1),
+        (
+            'insert into t values (1);\ncreate table s("Count" integer);\ninsert into s values (2);\n',
+            'merge into t using s on t."Count" = s."Count" when not matched then insert values (s."Count") returning "Count";\n',
+            2,
+        ),
+    ],
+    ids=("insert", "update", "delete", "merge"),
+)
+def test_dml_returning_count_column_is_output(setup, dml, value):
+    before_followup = 'create table t("Count" integer);\n' + setup + dml
+    followup = 'update t set "Count" = 99;\n'
+    expected = (
+        "\n".join(
+            [
+                before_followup.rstrip("\n"),
+                "+-------+",
+                "| Count |",
+                "+-------+",
+                f"| {value:5} |",
+                "+-------+",
+                followup.rstrip("\n"),
+            ]
+        )
+        + "\n"
+    )
+    assert run(before_followup + followup).output == expected
+
+
 def test_value_type_must_match():
     assert not run("plus(1, 2);\n> 3 : double\n").passed
 
@@ -541,3 +575,10 @@ def test_compliance_skips_name_an_issue():
     reasons = [(p.name, r) for p in scripts for r in skip.findall(p.read_text())]
     bad = [(name, r) for name, r in reasons if not re.fullmatch(r"https://github\.com/apache/ossie/issues/\d+", r)]
     assert not bad
+
+
+def test_count_skipped_commands():
+    assert run('skip(" ");\nplus(1, 2);\n').skipped == 0
+    assert run('skip("last");\n').skipped == 0
+    assert run('skip("first");\nskip("second");\nplus(1, 2);\n').skipped == 1
+    assert run('ost({|skip("nested");\nplus(1, 2);\n|});\n').skipped == 1

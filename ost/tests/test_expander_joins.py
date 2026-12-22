@@ -78,6 +78,8 @@ def test_join_without_measures_executes(catalog, connection):
         "SELECT e.deptno, COUNT(*) AS emp_count FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno HAVING emp_count > 3",
         "SELECT d.* FROM scott_model.emp e JOIN scott.dept d ON e.deptno = d.deptno",
+        'SELECT p.empno, p."10", d.dname FROM scott_model.emp PIVOT (SUM(sal) FOR deptno IN (10, 20)) AS p '
+        "JOIN scott_model.dept d ON d.deptno = 10",
         "SELECT DISTINCT e.deptno, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
         "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
         "WHERE EXISTS (SELECT 1 FROM scott_model.bonus b WHERE b.ename = e.ename)",
@@ -94,6 +96,31 @@ def test_field_only_joins_match_plain_sql(query, catalog, connection):
         assert actual == expected
     else:
         assert Counter(actual) == Counter(expected)
+
+
+def test_pivot_evaluates_its_measure_before_the_join(catalog, connection):
+    query = (
+        'SELECT p."10" FROM scott_model.emp e PIVOT (AGG(e.sum_sal) FOR deptno IN (10, 20)) AS p '
+        "JOIN scott.dept d ON d.deptno = 10 WHERE p.ename = 'KING'"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(5000,)]
+
+
+@pytest.mark.parametrize("aggregate", ["SUM(sal)", "AGG(sum_sal)"])
+def test_pivot_and_join_evaluate_separate_aggregates(aggregate, catalog, connection):
+    query = (
+        f'SELECT p."10", AGG(d.dept_count) FROM scott_model.emp PIVOT ({aggregate} FOR deptno IN (10, 20)) AS p '
+        "JOIN scott_model.dept d ON TRUE WHERE p.ename = 'KING' GROUP BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(5000, 4)]
+
+
+def test_join_uses_the_alias_after_unpivot(catalog, connection):
+    query = (
+        "SELECT u.kind, AGG(emp.emp_count) FROM scott_model.emp UNPIVOT (val FOR kind IN (sal, comm)) AS u "
+        "JOIN scott_model.emp ON u.empno = emp.empno GROUP BY u.kind ORDER BY u.kind"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [("comm", 4), ("sal", 14)]
 
 
 def test_measure_evaluation_in_scalar_subquery_is_independent(catalog, connection):
@@ -153,6 +180,18 @@ def test_correlated_measure_in_subquery_stays_unsupported(subquery, catalog):
             "EXISTS (SELECT 1 FROM scott.dept ds WHERE ds.deptno = e.deptno AND ds.deptno = 10)",
             [(10, 8750)],
         ),
+        (
+            "EXISTS (SELECT 1 FROM (SELECT e::INT FROM range(1) t(e)) s WHERE e.deptno = 10)",
+            [(10, 8750)],
+        ),
+        (
+            "EXISTS (WITH t AS (SELECT COUNT(*) AS e FROM scott.emp) SELECT 1 FROM t WHERE e.deptno = 10)",
+            [(10, 8750)],
+        ),
+        (
+            "EXISTS (SELECT 1 FROM scott.emp e UNPIVOT (v FOR kind IN (sal)) AS p WHERE p.deptno = e.deptno AND p.deptno = 10)",
+            [(10, 8750)],
+        ),
     ],
 )
 def test_measure_join_group_key_rewrite_respects_subquery_scope(subquery, expected, catalog, connection):
@@ -163,6 +202,190 @@ def test_measure_join_group_key_rewrite_respects_subquery_scope(subquery, expect
     )
 
     assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "scott_model.emp g",
+        "(SELECT deptno FROM scott.emp) G",
+        "scott.emp PIVOT (SUM(sal) FOR job IN ('CLERK')) AS g",
+    ],
+)
+def test_measure_join_avoids_subquery_aliases(source, catalog, connection):
+    query = (
+        "SELECT d.deptno, AGG(g.emp_count), "
+        f"(SELECT COUNT(*) FROM {source} WHERE g.deptno = d.deptno) "
+        "FROM scott_model.dept d JOIN scott_model.emp g ON g.deptno = d.deptno "
+        "GROUP BY d.deptno ORDER BY 1"
+    )
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, 3, 3), (20, 5, 5), (30, 6, 6)]
+
+
+def test_measure_join_correlates_both_group_keys_in_subquery_with_cte(catalog, connection):
+    query = """
+        SELECT dept.dname, emp.job, AGG(emp.emp_count)
+        FROM scott_model.dept JOIN scott_model.emp ON emp.deptno = dept.deptno
+        GROUP BY dept.dname, emp.job
+        HAVING EXISTS (
+            WITH t AS (
+                SELECT dname, job, COUNT(*) AS emp
+                FROM scott.emp JOIN scott.dept USING (deptno)
+                GROUP BY dname, job
+            )
+            SELECT 1 FROM t WHERE t.emp >= 2 AND t.dname = dept.dname AND t.job = emp.job
+        )
+        ORDER BY 1, 2
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [
+        ("RESEARCH", "ANALYST", 2),
+        ("RESEARCH", "CLERK", 2),
+        ("SALES", "SALESMAN", 4),
+    ]
+
+
+@pytest.mark.parametrize(("alias", "parenthesized"), [("t", False), ("g", False), ("g", True)])
+def test_measure_join_preserves_array_order(alias, parenthesized, catalog, connection):
+    # Small arrays can stay sorted even when a join follows the ORDER BY.
+    subquery = f"SELECT deptno FROM range(130000) {alias}(deptno) WHERE deptno % 3 = e.deptno % 3 ORDER BY deptno"
+    if parenthesized:
+        subquery = f"({subquery})"
+    query = f"""
+        SELECT e.deptno, AGG(e.emp_count), ARRAY({subquery})
+        FROM scott_model.dept g JOIN scott_model.emp e ON e.deptno = g.deptno
+        GROUP BY e.deptno ORDER BY 1
+    """
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.emp_count)", "COUNT(*)")
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+def test_measure_join_array_with_measure_and_scalar_subquery(catalog, connection):
+    query = """
+        SELECT e.deptno,
+               [AGG(e.emp_count), (SELECT COUNT(*) FROM (SELECT 1 AS e) t WHERE e.deptno = 10)]
+        FROM scott_model.emp e JOIN scott_model.dept d USING (deptno)
+        GROUP BY e.deptno ORDER BY 1
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, [3, 1]), (20, [5, 0]), (30, [6, 0])]
+
+
+@pytest.mark.parametrize("predicate", ["g.dname = 'SALES'", "(SELECT g.deptno) = 30", "struct_extract(g, 'deptno') = 30"])
+def test_measure_join_having_uses_local_group_key(predicate, catalog, connection):
+    query = f"""
+        SELECT g.deptno FROM scott.dept g
+        WHERE EXISTS (
+            SELECT 1 FROM scott_model.dept g JOIN scott_model.emp e USING (deptno)
+            GROUP BY deptno, dname, loc
+            HAVING {predicate} AND AGG(e.emp_count) > (SELECT COUNT(*) FROM scott.emp g WHERE g.deptno = 20)
+        )
+        ORDER BY 1
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10,), (20,), (30,), (40,)]
+
+
+def test_measure_join_keeps_group_row_visible_to_subqueries(catalog, connection):
+    query = """
+        SELECT g.*, AGG(e.emp_count),
+               (SELECT COUNT(*) FROM scott.emp t WHERE t.deptno = (g)['deptno']),
+               (SELECT g.deptno FROM (SELECT {'deptno': 20} AS g) t)
+        FROM scott_model.dept g JOIN scott_model.emp e ON e.deptno = g.deptno
+        GROUP BY g.deptno, g.dname, g.loc ORDER BY 1
+    """
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.emp_count)", "COUNT(*)")
+
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+@pytest.mark.parametrize("projection", ["COLUMNS(*)", "COLUMNS('.*')"])
+def test_measure_join_keeps_group_row_out_of_columns(projection, catalog, connection):
+    query = f"""
+        SELECT {projection}, AGG(g.dept_count) AS n
+        FROM scott_model.dept g SEMI JOIN scott.emp e USING (deptno)
+        GROUP BY g.deptno, g.dname, g.loc
+        HAVING g['deptno'] > 10 ORDER BY 1
+    """
+    result = connection.execute(expand(query, catalog))
+    assert [column[0] for column in result.description] == ["deptno", "dname", "loc", "n"]
+    assert result.fetchall() == [(20, "RESEARCH", "DALLAS", 1), (30, "SALES", "CHICAGO", 1)]
+
+
+def test_measure_join_distinguishes_group_row_from_having_alias(catalog, connection):
+    query = """
+        SELECT g['deptno'], AGG(e.emp_count) AS g
+        FROM scott_model.dept g JOIN scott_model.emp e ON e.deptno = g.deptno
+        GROUP BY g.deptno, g.dname, g.loc HAVING g > 4 ORDER BY 1
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(20, 5), (30, 6)]
+
+
+def test_measure_join_correlates_group_key_in_window_order(catalog, connection):
+    query = """
+        SELECT DISTINCT ON (g.dname) g.dname AS name, AGG(e.emp_count)
+        FROM scott_model.dept g JOIN scott_model.emp e ON e.deptno = g.deptno
+        GROUP BY dname, e.deptno
+        WINDOW w AS (ORDER BY (SELECT COUNT(*) FROM scott.emp g WHERE g.deptno = e.deptno))
+        QUALIFY ROW_NUMBER() OVER w <= 2 AND g.dname <> 'ACCOUNTING'
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [("RESEARCH", 5)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(SELECT {'deptno': 20} AS d) t",
+        "(SELECT ({'deptno': 20}) AS d) t",
+        "(VALUES ({'deptno': 20})) t(d)",
+        "(WITH t AS (SELECT {'deptno': 20} AS x) SELECT x AS d FROM t) s",
+    ],
+)
+def test_measure_join_keeps_local_struct_in_qualify_subquery(source, catalog, connection):
+    query = f"""
+        SELECT d.deptno, AGG(e.emp_count), ROW_NUMBER() OVER (ORDER BY d.deptno) AS rn
+        FROM scott_model.dept d JOIN scott_model.emp e USING (deptno)
+        GROUP BY d.deptno
+        QUALIFY (SELECT d.deptno FROM {source}) = 20
+        ORDER BY 1
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, 3, 1), (20, 5, 2), (30, 6, 3)]
+
+
+@pytest.mark.parametrize(
+    "subquery",
+    [
+        "SELECT 1 FROM (SELECT 1 AS g) t WHERE e.deptno = 10 AND g.deptno = 20",
+        "SELECT 1 WHERE e.deptno = 10 AND EXISTS (SELECT 1 FROM (SELECT 1 AS g) t WHERE g.deptno = 20)",
+    ],
+)
+def test_measure_join_distinguishes_same_named_keys_in_subquery(subquery, catalog, connection):
+    query = f"""
+        SELECT e.deptno, g.deptno, AGG(e.emp_count)
+        FROM scott_model.dept g JOIN scott_model.emp e ON TRUE
+        GROUP BY e.deptno, g.deptno
+        HAVING EXISTS ({subquery})
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, 20, 3)]
+
+
+@pytest.mark.parametrize(
+    ("outer_alias", "key"),
+    [
+        ("g", "g.deptno"),
+        ("g_2", "g_2['deptno']"),
+        ("g_2", "(WITH t AS (SELECT g_2.deptno AS n) SELECT n FROM t)"),
+    ],
+)
+def test_measure_join_preserves_outer_reference_when_renaming_spine(outer_alias, key, catalog, connection):
+    query = f"""
+        SELECT {outer_alias}.deptno FROM scott.dept {outer_alias}
+        WHERE EXISTS (
+            SELECT 1 FROM scott_model.emp e JOIN scott_model.dept d USING (deptno)
+            GROUP BY d.deptno
+            HAVING d.deptno = {key} AND AGG(e.emp_count) >= (SELECT COUNT(*) FROM scott.emp g WHERE g.deptno = 20)
+        )
+        ORDER BY 1
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [(20,), (30,)]
 
 
 @pytest.mark.parametrize(
@@ -182,6 +405,24 @@ def test_measure_join_leaves_unqualified_group_key_binding_to_database(source, v
     )
 
     assert [row[0] for row in connection.execute(expand(query, catalog)).fetchall()] == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("scott.salgrade", [("SALES", 9400)]),
+        ("scott.dept", [("ACCOUNTING", 8750), ("RESEARCH", 10875), ("SALES", 9400)]),
+    ],
+)
+def test_qualified_group_key_is_visible_under_its_input_name_in_subqueries(source, expected, catalog, connection):
+    query = (
+        "SELECT d.dname AS name, AGG(e.sum_sal) AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY d.dname HAVING EXISTS (SELECT 1 FROM {source} WHERE dname = 'SALES') ORDER BY name"
+    )
+    result = connection.execute(expand(query, catalog))
+    assert [column[0] for column in result.description] == ["name", "total"]
+    assert result.fetchall() == expected
 
 
 def test_measure_join_compound_group_key_rewrite_respects_subquery_scope(catalog, connection):
@@ -255,6 +496,92 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
         "SELECT d.dname, SUM(e.sal) FROM scott.emp e JOIN scott.dept d ON e.deptno = d.deptno GROUP BY d.dname ORDER BY d.dname"
     )
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+@pytest.mark.parametrize(
+    ("window", "total"),
+    [
+        ("SUM(AGG(e.sum_sal)) OVER ()", 29025),
+        ("SUM(COALESCE(AGG(e.sum_sal), 0) + e.deptno) OVER ()", 29085),
+        ("SUM((AGG(e.sum_sal))) OVER ()", 29025),
+        ("SUM(CAST(AGG(e.sum_sal) AS DOUBLE)) OVER ()", 29025),
+        # Departments 10 and 20 have no commissions. The window adds 100 for each.
+        ("SUM(COALESCE(AGG(e.sum_comm), 100)) OVER ()", 2400),
+        ("SUM(COALESCE(MEASURE(e.sum_comm), 100)) OVER ()", 2400),
+        ("SUM((AGG(e.sum_sal))) FILTER (WHERE e.deptno <> 30) OVER ()", 19625),
+    ],
+)
+def test_window_over_evaluated_measure_in_join(window, total, catalog, connection):
+    query = (
+        f"SELECT e.deptno, {window} AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno ORDER BY e.deptno"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, total), (20, total), (30, total)]
+
+
+@pytest.mark.parametrize(
+    ("window", "expected"),
+    [
+        ("LAG((AGG(e.sum_sal))) RESPECT NULLS OVER (ORDER BY e.deptno)", [None, 8750, 10875]),
+        # Department 30 has all the commissions. Visit it first so the two modifiers differ.
+        ("LAST_VALUE((AGG(e.sum_comm))) IGNORE NULLS OVER (ORDER BY e.deptno DESC)", [2200, 2200, 2200]),
+        ("LAST_VALUE((AGG(e.sum_comm))) RESPECT NULLS OVER (ORDER BY e.deptno DESC)", [None, None, 2200]),
+    ],
+)
+def test_window_null_treatment_over_measure_in_join(window, expected, catalog, connection):
+    query = (
+        f"SELECT e.deptno, {window} AS total "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno ORDER BY e.deptno"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == list(zip([10, 20, 30], expected, strict=True))
+
+
+@pytest.mark.parametrize("group", ["1", "department"])
+@pytest.mark.parametrize("operand", ["DEPARTMENT", "(e.deptno + 1)"])
+def test_window_accepts_a_resolved_grouping_expression(group, operand, catalog, connection):
+    query = (
+        f"SELECT e.deptno + 1 AS department, SUM(AGG(e.sum_sal) + {operand}) OVER () "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        f"GROUP BY {group} ORDER BY 1"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 29088), (21, 29088), (31, 29088)]
+
+
+def test_window_rejects_a_column_inside_a_grouping_expression(catalog):
+    query = (
+        "SELECT e.deptno + 1, SUM(AGG(e.sum_sal) + e.deptno) OVER () "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY 1"
+    )
+    with pytest.raises(ValueError, match="does not support plain aggregates in a join"):
+        expand(query, catalog)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(e.sal)",
+        "SUM((AGG(e.sum_sal)))",
+        "SUM(e.sal + AGG(e.sum_sal)) OVER ()",
+        "LAG(AGG(e.sum_sal) + e.sal) RESPECT NULLS OVER (ORDER BY e.deptno)",
+        "LAST_VALUE(e.comm) IGNORE NULLS OVER (ORDER BY e.deptno)",
+        "SUM(d.deptno + AGG(e.sum_sal)) OVER ()",
+        "SUM(1) FILTER (WHERE AGG(e.sum_sal) > 0) OVER ()",
+        "SUM(e.sal * 0 + COALESCE(AGG(e.sum_sal), 0)) OVER ()",
+        "SUM(AGG(e.sum_sal)) FILTER (WHERE e.sal > 0) OVER ()",
+        "SUM((SELECT AGG(sum_sal) FROM scott_model.emp)) OVER ()",
+        "SUM(AGG(e.sum_sal)) OVER (ORDER BY MAX(e.sal))",
+    ],
+)
+def test_measure_join_still_rejects_plain_aggregates(expression, catalog):
+    query = (
+        f"SELECT e.deptno, AGG(e.sum_sal), {expression} "
+        "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+        "GROUP BY e.deptno"
+    )
+    with pytest.raises(ValueError, match="does not support plain aggregates in a join"):
+        expand(query, catalog)
 
 
 def test_grouping_keys_with_the_same_name_keep_their_names(catalog, connection):

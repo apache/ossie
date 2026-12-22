@@ -546,9 +546,8 @@ list (`OntologyMap` in `ontology.json`), each carrying a complete
 [core document](../core-spec/spec.md#semantic-model), with its own `version`, `name`, and at
 least one dataset, as its `semantic_model`. That list is still accepted so existing documents
 continue to validate, but it is deprecated and will be removed in a future version. New mappings
-should be written as mapping documents. Parser and converter support for standalone mapping
-documents is not yet available and will be added separately; until then, use embedded mappings
-when a tool requires them.
+should be written as mapping documents; use embedded mappings only when a converter or tool has
+not yet adopted standalone mapping documents.
 
 ### Concept mappings
 

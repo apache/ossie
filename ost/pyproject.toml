@@ -32,6 +32,9 @@ authors = [{ name = "Apache Software Foundation", email = "dev@ossie.apache.org"
 requires-python = ">=3.11"
 readme = "README.md"
 license = "Apache-2.0"
+# Copies of the repository root files: a build from this directory cannot reach
+# them. dev/release/verify-release.sh checks that the copies match.
+license-files = ["LICENSE", "NOTICE", "DISCLAIMER"]
 keywords = [
     "Apache Ossie",
     "Ossie",
@@ -40,7 +43,7 @@ dependencies = [
     "apache-ossie",
     "duckdb>=2.0.0",
     "pytz>=2026.6",
-    "sqlglot>=30.29.0",
+    "sqlglot>=30.34.0",
 ]
 
 [project.scripts]

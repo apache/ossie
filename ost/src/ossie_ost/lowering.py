@@ -194,7 +194,7 @@ def _filter(text) -> exp.Expression:
     for node in statements[0].walk():
         if is_metric_call(node):
             raise _invalid(f"filter calls METRIC: {text}")
-    return statements[0]
+    return _portable_aggregates(statements[0])
 
 
 def _is_condition(node: exp.Expression) -> bool:
@@ -398,11 +398,30 @@ class Metric:
         return list(homes.values())
 
 
+def _portable_aggregates(tree: exp.Expression) -> exp.Expression:
+    """Recognize the Layer 1 aggregate that the DuckDB reader leaves anonymous."""
+    for call in tree.find_all(exp.Anonymous):
+        # A qualified or quoted name can refer to a database function.
+        if isinstance(call.parent, exp.Dot) or not isinstance(call.this, str):
+            continue
+        if call.name.upper() == "APPROX_PERCENTILE":
+            aggregate = exp.AnonymousAggFunc(**call.args)
+            if call is tree:
+                tree = aggregate
+            else:
+                call.replace(aggregate)
+    return tree
+
+
 def _is_aggregate(node: exp.Expression) -> bool:
-    """Whether a node is an aggregate call, with its FILTER clause if any."""
+    """Whether a node is a complete aggregate, including WITHIN GROUP and FILTER."""
+    if isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
+        return False
     if isinstance(node, exp.Filter):
-        return isinstance(node.this, exp.AggFunc)
-    return isinstance(node, exp.AggFunc) and not isinstance(node.parent, exp.Filter)
+        node = node.this
+    if isinstance(node, exp.WithinGroup):
+        node = node.this
+    return isinstance(node, exp.AggFunc)
 
 
 def _aggregates(tree: exp.Expression) -> Iterator[exp.Expression]:
@@ -437,11 +456,42 @@ def _is_windowed(call: exp.Expression) -> bool:
     return isinstance(node.parent, exp.Window) and node.arg_key == "this"
 
 
-def _parse_expression(text: str) -> exp.Expression:
+def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
+    """Check the metric's query level, leaving subqueries to the database."""
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if not _is_aggregate(node) or _is_windowed(node):
+            continue
+        # A window may consume grouped results, but its FILTER still takes a row predicate.
+        if any(
+            (isinstance(a, exp.Where) and isinstance(a.parent, exp.Filter)) or (_is_aggregate(a) and not _is_windowed(a))
+            for a in _ancestors(node)
+        ):
+            raise ValueError(f"metric {metric} has a nested aggregate: {node.sql(dialect=Sql)}")
+
+
+def _check_window_names(tree: exp.Expression, metric: str) -> None:
+    """Reject a reference to a named window that no expression can define.
+
+    ``OVER w`` and ``OVER (w ...)`` refer to a window that the WINDOW clause
+    of the same query specification defines (SQL standard). An expression has
+    no WINDOW clause, so the name does not resolve, whatever the engine.
+    Subqueries are left to the database, as in ``_check_aggregate_nesting``.
+    """
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if isinstance(node, exp.Window) and node.args.get("alias") is not None:
+            name = node.args["alias"].sql(dialect=Sql)
+            raise LoweringError(
+                "E_NAME_NOT_FOUND",
+                f"metric {metric} uses window {name}, which does not resolve: an expression has no WINDOW clause to define it",
+            )
+
+
+def _parse_expression(expression: OssieExpression) -> exp.Expression:
     try:
-        return sqlglot.parse_one(text, read=Sql)
+        tree = sqlglot.parse_one(expression_text(expression), read=Sql)
     except sqlglot.errors.SqlglotError as e:
         raise ValueError(str(e).splitlines()[0]) from None
+    return _portable_aggregates(tree) if expression_dialect(expression) is None else tree
 
 
 # Lowering.
@@ -465,7 +515,7 @@ class _Lowerer:
         dimensions, metrics, columns = self._resolve()
         filter_dataset = self._check_filter(columns)
         model_metrics = [(e, r) for e, r in metrics if r.kind == "model_metric"]
-        trees = {id(e): _parse_expression(expression_text(r.metric.expression)) for e, r in model_metrics}
+        trees = {id(e): _parse_expression(r.metric.expression) for e, r in model_metrics}
         self._check_model_metrics(model_metrics, trees)
         taken = {e.key.upper() for e in (*q.dimensions, *q.metrics)}
         query_metrics = [self._metric(e, r, trees.get(id(e)), taken) for e, r in metrics]
@@ -565,8 +615,16 @@ class _Lowerer:
             for node in _aggregates(trees[id(e)]):
                 self._home(r, node)
         for e, r in metrics:
+            _check_aggregate_nesting(trees[id(e)], str(r))
             if next(_aggregates(trees[id(e)]), None) is None:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
+            # Check after grain errors (row 12). Subqueries have their own scope.
+            for column in trees[id(e)].walk(prune=lambda n: isinstance(n, exp.Query)):
+                if not isinstance(column, exp.Column) or isinstance(column.parent, exp.Agg):
+                    continue
+                ref = self.model.resolve_column(column)
+                if ref is not None and ref.kind == "dataset_metric":
+                    raise ValueError(f"metric {r}: {ref} must be referenced through AGG")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
         """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
@@ -640,7 +698,10 @@ class _Lowerer:
                 return name
 
     def _empty_of_metric(self, dataset: OssieDataset, metric: OssieMetric) -> exp.Expression | None:
-        return self._empty(_parse_expression(expression_text(metric.expression)), dataset)
+        tree = _parse_expression(metric.expression)
+        _check_aggregate_nesting(tree, f"{dataset.name}.{metric.name}")
+        _check_window_names(tree, f"{dataset.name}.{metric.name}")
+        return self._empty(tree, dataset)
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:
         """Return the empty-input value of an aggregate expression, or None if it is NULL.
