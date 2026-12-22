@@ -250,6 +250,62 @@ Use the [validation script](../validation/validate.py) included in the repositor
 **Why YAML and not JSON?**
 YAML is more human-readable and easier to author by hand, which is important for a specification that teams may edit directly. The Ossie JSON Schema is available for programmatic validation, and converters can work with either format.
 
+**How does Ossie relate to reference ontologies such as FIBO?**
+FIBO defines financial concepts and relationships; Ossie provides an interchange format for semantic models, ontologies, and mappings. An Ossie concept can use a FIBO IRI when it denotes that same FIBO concept, and a separate mapping document can map a semantic model to it. This does not import FIBO's axioms. If a local concept has a narrower or otherwise different meaning, keep it as a local concept rather than reusing the FIBO IRI. The ontology `iri` identifies a concept; it does not express alignment predicates such as `skos:exactMatch`, `skos:broadMatch`, or `skos:narrowMatch`.
+
+For example, this ontology identifies `Account` with the FIBO Account concept:
+
+```yaml
+version: 0.3.0.dev0
+name: FinanceOntology
+prefixes:
+  fibo-fbc-pas-caa: https://spec.edmcouncil.org/fibo/ontology/FBC/ProductsAndServices/ClientsAndAccounts/
+concepts:
+  - name: Account
+    type: EntityType
+    iri: fibo-fbc-pas-caa:Account
+    identify_by: [account_number]
+    relationships:
+      - name: account_number
+        roles:
+          - concept: String
+        multiplicity: OneToOne
+        verbalizes: ["{Account} is identified by {String}"]
+```
+
+The semantic model and mapping remain separate documents. Here is a small semantic model:
+
+```yaml
+version: 0.3.0.dev0
+name: Accounts
+datasets:
+  - name: accounts
+    source: finance.public.accounts
+    primary_key: [account_number]
+    fields:
+      - name: account_number
+        expression:
+          sql: account_number
+        datatype: String
+```
+
+The mapping refers to the local Ossie concept name, whose IRI identifies the FIBO concept:
+
+```yaml
+version: 0.3.0.dev0
+name: AccountsToFibo
+ontology_ref:
+  name: FinanceOntology
+  iri: ./finance.ontology.yaml
+semantic_model_ref:
+  name: Accounts
+  iri: ./accounts.semantic_model.yaml
+concept_mappings:
+  - concept: Account
+    object_mappings:
+      - expression: accounts.account_number
+```
+
 **How does Ossie handle vendor-specific features?**
 Through `nonportable_extensions`. Each vendor can store structured metadata, with any keys it chooses, in extension blocks tagged with its vendor name. Nothing in the core specification relies on those keys. The metadata is preserved on a round trip and ignored by tools that do not understand it. Behavior that exists only there is not portable Ossie behavior. Quoting details for values under `data` are in the [specification](../core-spec/spec.md#json-representability) and [nonportable_extensions.md](../extensions/nonportable_extensions.md).
 
