@@ -215,8 +215,10 @@ def _convert_dataset_field(fl: DatasetField) -> OssieField:
         datatype=OssieDataType(fl.datatype.value) if fl.datatype is not None else None,
         dimension=_convert_dimension(fl.dimension),
         label=fl.label,
+        display_name=fl.display_name,
         description=fl.description,
         ai_context=fl.ai_context,
+        extended_metadata=fl.extended_metadata,
         nonportable_extensions=[_convert_custom_extension(ce) for ce in fl.nonportable_extensions] or None,
     )
 

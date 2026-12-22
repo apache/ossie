@@ -26,6 +26,7 @@ from typing import Any, Protocol, get_args
 from ossie.models import (
     OssieAIContext,
     OssieCardinality,
+    OssieFieldExtendedMetadata,
     OssieMetricExtendedMetadata,
     OssieVersion,
 )
@@ -617,8 +618,10 @@ class DatasetField:
     datatype: DataType | None = None
     dimension: Dimension | None = None
     label: str | None = None
+    display_name: str | None = None
     description: str | None = None
     ai_context: AiContext | None = None
+    extended_metadata: OssieFieldExtendedMetadata | None = None
     nonportable_extensions: list[CustomExtension] = field(default_factory=list)
     # Back-reference to the owning Dataset, wired by Dataset.__init__. Used by
     # mapping-expression rendering to reconstruct `<dataset>.<field>` strings

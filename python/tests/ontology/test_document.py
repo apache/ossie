@@ -58,6 +58,9 @@ ontology_mappings:
         expression:
           sql: order_id
         datatype: Integer
+        display_name: Order ID
+        extended_metadata:
+          hidden: true
       metrics:
       - name: order_count
         expression:
