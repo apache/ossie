@@ -130,6 +130,7 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | `OMNI` | Omni-specific attributes |
 | `POWER_BI` | Microsoft Power BI-specific attributes |
 | `PRECISELY` | Precisely-specific attributes |
+| `RILL` | Rill-specific attributes (formats, time series and grain settings, measure and dimension options, rollups; versioned by a `_v` key in `data`) |
 | `SALESFORCE` | Salesforce/Tableau-specific attributes |
 | `SEMANTIDO` | Semantido-specific attributes |
 | `SIGMA` | Sigma Computing-specific attributes |

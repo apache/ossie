@@ -137,6 +137,18 @@ def test_verbose_stdin(cwd, capsys, monkeypatch):
     assert captured.err == "-: passed\nost: 1 script, 1 passed, 0 failed\n"
 
 
+@pytest.mark.parametrize("files", [("-", "a.ost"), ("a.ost", "-")])
+def test_verbose_stdin_with_file(cwd, capsys, monkeypatch, files):
+    (cwd / "a.ost").write_text(PASS)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(PASS.encode()), encoding="utf-8"))
+
+    assert run_main(["-v", *files]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == PASS
+    assert captured.err == "\n".join(f"{name}: passed" for name in files) + "\nost: 2 scripts, 2 passed, 0 failed\n"
+
+
 def test_directory_skips_output_dir(cwd):
     (cwd / "d/e").mkdir(parents=True)
     (cwd / "d/a.ost").write_text(PASS)
@@ -331,3 +343,27 @@ def test_stdin_invalid_utf8(cwd, capsys, monkeypatch):
     )
     assert run_main(["-"]) == 2
     assert capsys.readouterr().err == "-:1:6: invalid UTF-8\n"
+
+
+def test_verbose_skipped_commands(cwd, capsys):
+    skipped = 'skip("later");\n# No output is checked.\n' + FAIL
+    (cwd / "a.ost").write_text(skipped * 2)
+    (cwd / "b.ost").write_text(skipped + FAIL)
+    assert run_main(["-v", "a.ost", "b.ost"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "a.ost: passed (2 skipped)"
+    assert lines[-2:] == [
+        "b.ost: failed (1 skipped)",
+        "ost: 2 scripts, 1 passed, 1 failed, 3 commands skipped",
+    ]
+
+
+def test_skipped_stdin(cwd, capsys, monkeypatch):
+    text = 'skip("later");\n' + FAIL
+    for flags in ([], ["-v"]):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(text.encode()), encoding="utf-8"))
+        assert run_main([*flags, "-"]) == 0
+        captured = capsys.readouterr()
+        assert captured.out == text
+        expected = "-: passed (1 skipped)\nost: 1 script, 1 passed, 0 failed, 1 command skipped\n"
+        assert captured.err == (expected if flags else "")

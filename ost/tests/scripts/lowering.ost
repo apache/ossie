@@ -62,6 +62,21 @@ datasets:
       - name: total_revenue
         expression:
           sql: SUM(amount)
+      - name: discrete_median
+        expression:
+          sql: PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY amount)
+      - name: nested_amount
+        expression:
+          sql: SUM(COALESCE(MAX(amount), 0))
+      - name: window_total
+        expression:
+          sql: SUM(MAX(amount)) OVER ()
+      - name: filtered_window_total
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE TRUE) OVER ()
+      - name: nested_window_filter
+        expression:
+          sql: SUM(MAX(amount)) FILTER (WHERE MAX(amount) > 0) OVER ()
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
@@ -85,6 +100,9 @@ datasets:
       - name: return_count
         expression:
           sql: COUNT(*)
+      - name: adjusted
+        expression:
+          sql: 2 * COALESCE(SUM(amount), COUNT(*) + 1)
       - name: approx_returns
         expression:
           sql: APPROX_COUNT_DISTINCT(return_id)
@@ -99,6 +117,24 @@ datasets:
       - name: ticket_count
         expression:
           sql: COUNT(*)
+      - name: window_name_count
+        expression:
+          sql: COUNT(*) OVER w
+      - name: window_name_ordered_count
+        expression:
+          sql: COUNT(*) OVER (w ORDER BY ticket_id)
+      - name: window_name_upper_count
+        expression:
+          sql: COUNT(*) OVER W
+      - name: window_name_via_agg
+        expression:
+          sql: AGG(tickets.window_name_count) * 2
+      - name: window_free_count
+        expression:
+          sql: COUNT(*) OVER (PARTITION BY ticket_id)
+      - name: window_defined_in_subquery
+        expression:
+          sql: (SELECT COUNT(*) OVER w FROM shop.tickets WINDOW w AS (ORDER BY ticket_id) LIMIT 1)
 relationships:
   - name: orders_to_customers
     from: orders
@@ -117,15 +153,65 @@ relationships:
     from_columns: [referrer_id]
     to_columns: [customer_id]
 metrics:
+  - name: approx_median
+    expression:
+      sql: APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: approx_large
+    expression:
+      sql: approx_percentile(orders.amount, 0.9) FILTER (WHERE orders.amount > 50)
+  - name: quoted_percentile
+    expression:
+      sql: '"approx_percentile"(orders.amount, 0.5)'
+  - name: qualified_percentile
+    expression:
+      sql: vendor.APPROX_PERCENTILE(orders.amount, 0.5)
+  - name: vendor_percentile
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: APPROX_PERCENTILE(orders.amount, 0.5)
   - name: avg_order
     expression:
       sql: SUM(orders.amount) / NULLIF(COUNT(orders.order_id), 0)
+  - name: continuous_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount)
+  - name: large_median
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 50)
+  - name: nested_order
+    expression:
+      sql: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY SUM(orders.amount))
+  - name: nested_argument
+    expression:
+      sql: SUM(SUM(orders.amount))
+  - name: nested_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE MAX(orders.amount) > 10)
+  - name: nested_filtered_median
+    expression:
+      sql: MAX(PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY orders.amount) FILTER (WHERE orders.amount > 0))
+  - name: nested_agg
+    expression:
+      sql: AGG(SUM(orders.amount))
+  - name: via_measure
+    expression:
+      sql: AGG(orders.nested_amount)
   - name: net_revenue
     expression:
       sql: AGG(orders.total_revenue) - COALESCE(AGG(returns.total_returns), 0)
   - name: orders_per_return
     expression:
       sql: CAST(COUNT(orders.order_id) AS DOUBLE) / NULLIF(COUNT(returns.return_id), 0)
+  - name: bare_argument
+    expression:
+      sql: SUM(orders.total_revenue)
+  - name: bare_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE orders.total_revenue > 0)
+  - name: bare_wrapped
+    expression:
+      sql: MAX(COALESCE(ORDERS.TOTAL_REVENUE, 0))
   - name: amount_less_order
     expression:
       sql: SUM(orders.amount) - orders.amount
@@ -287,11 +373,71 @@ LEFT JOIN b_returns
 | WEST   |          30 |
 +--------+-------------+
 
-# A missing branch row takes each component's empty-input value: 0 for
-# COUNT, and for COALESCE(SUM(amount), 0), its value over no rows.
+# WITHIN GROUP supplies the measure's grain. Keep the FILTER with the
+# aggregate and replace the whole call with NULL for a missing branch.
 executeLower("shop_model", {
   "dimensions": ["customers.region"],
-  "metrics": ["orders.revenue_or_zero", "orders_per_return"]
+  "metrics": ["continuous_median", "large_median", "orders.discrete_median", "returns.return_count"]
+});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is QUANTILE_CONT(amount, 0.5 ORDER BY amount)
+-- orders.c2 is QUANTILE_CONT(amount, 0.5 ORDER BY amount) FILTER(WHERE amount > 50)
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    AGG(orders.c1) AS c1,
+    AGG(orders.c2) AS c2,
+    AGG(orders.discrete_median) AS discrete_median
+  FROM shop_model.orders
+  LEFT JOIN shop_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_returns AS (
+  SELECT
+    customers.region,
+    1 AS present,
+    AGG(returns.return_count) AS return_count
+  FROM shop_model.returns
+  LEFT JOIN shop_model.customers
+    ON returns.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_returns
+)
+SELECT
+  keys.region,
+  b_orders.c1 AS continuous_median,
+  b_orders.c2 AS large_median,
+  b_orders.discrete_median,
+  CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.return_count END AS return_count
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_returns
+  ON b_returns.region IS NOT DISTINCT FROM keys.region
+|} : string
++--------+-------------------+--------------+-----------------+--------------+
+| region | continuous_median | large_median | discrete_median | return_count |
++--------+-------------------+--------------+-----------------+--------------+
+| EAST   |              75.0 |        100.0 |              50 |            1 |
+| NORTH  |                   |              |                 |            1 |
+| WEST   |              30.0 |              |              30 |            0 |
++--------+-------------------+--------------+-----------------+--------------+
+
+# A missing branch row takes each component's empty-input value: 0 for
+# COUNT, and for COALESCE(SUM(amount), 0), its value over no rows.
+# WEST has no returns, so adjusted is 2 * (0 + 1), not 2 * 0 + 1.
+executeLower("shop_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.revenue_or_zero", "orders_per_return", "returns.adjusted"]
 });
 > {|-- Measures that the lowering adds (Section 5.2):
 -- orders.c1 is COUNT(order_id)
@@ -311,7 +457,8 @@ WITH b_orders AS (
   SELECT
     customers.region,
     1 AS present,
-    AGG(returns.c2) AS c2
+    AGG(returns.c2) AS c2,
+    AGG(returns.adjusted) AS adjusted
   FROM shop_model.returns
   LEFT JOIN shop_model.customers
     ON returns.customer_id = customers.customer_id
@@ -329,20 +476,25 @@ WITH b_orders AS (
 SELECT
   keys.region,
   CASE WHEN b_orders.present IS NULL THEN 0 ELSE b_orders.revenue_or_zero END AS revenue_or_zero,
-  CAST(CASE WHEN b_orders.present IS NULL THEN 0 ELSE b_orders.c1 END AS DOUBLE) / NULLIF(CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.c2 END, 0) AS orders_per_return
+  CAST(CASE WHEN b_orders.present IS NULL THEN 0 ELSE b_orders.c1 END AS DOUBLE) / NULLIF(CASE WHEN b_returns.present IS NULL THEN 0 ELSE b_returns.c2 END, 0) AS orders_per_return,
+  CASE
+    WHEN b_returns.present IS NULL
+    THEN 2 * COALESCE(NULL, 0 + 1)
+    ELSE b_returns.adjusted
+  END AS adjusted
 FROM keys
 LEFT JOIN b_orders
   ON b_orders.region IS NOT DISTINCT FROM keys.region
 LEFT JOIN b_returns
   ON b_returns.region IS NOT DISTINCT FROM keys.region
 |} : string
-+--------+-----------------+-------------------+
-| region | revenue_or_zero | orders_per_return |
-+--------+-----------------+-------------------+
-| EAST   |             150 |               2.0 |
-| WEST   |              30 |                   |
-| NORTH  |               0 |               0.0 |
-+--------+-----------------+-------------------+
++--------+-----------------+-------------------+----------+
+| region | revenue_or_zero | orders_per_return | adjusted |
++--------+-----------------+-------------------+----------+
+| NORTH  |               0 |               0.0 |       10 |
+| EAST   |             150 |               2.0 |       20 |
+| WEST   |              30 |                   |        2 |
++--------+-----------------+-------------------+----------+
 
 # Errors that the binding of Section 3.7 defines.
 lower("shop_model", [1]);
@@ -353,12 +505,46 @@ lower("shop_model", {"metrics": [{"metric": "orders.total_revenue", "alias": "a 
 > error: E_INVALID_QUERY: alias must be an identifier: "a b"
 lower("shop_model", {"metrics": [{"alias": "a"}]});
 > error: E_INVALID_QUERY: an object in metrics must have "metric"
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount >"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount >"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount >
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount IN (SELECT 1)"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount IN (SELECT 1)"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount IN (SELECT 1)
 lower("shop_model", {"metrics": "orders.total_revenue"});
 > error: E_INVALID_QUERY: metrics must be an array
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": "orders.amount > 1"});
+> error: E_INVALID_QUERY: filters must be an array
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": [1]});
+> error: E_INVALID_QUERY: a filter must be a string: 1
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount > 1"});
+> error: E_INVALID_QUERY: unsupported key "filter"
+
+# APPROX_PERCENTILE is a portable aggregate even though DuckDB has no
+# function of that name. Check the components without executing them.
+lower("shop_model", {"metrics": ["approx_median", "approx_large"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is APPROX_PERCENTILE(amount, 0.5)
+-- orders.c2 is APPROX_PERCENTILE(amount, 0.9) FILTER(WHERE amount > 50)
+SELECT
+  AGG(orders.c1) AS approx_median,
+  AGG(orders.c2) AS approx_large
+FROM shop_model.orders
+|} : string
+
+# The same name can denote a scalar function in a quoted or qualified call or a vendor expression.
+lower("shop_model", {"metrics": ["quoted_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric quoted_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["qualified_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric qualified_percentile has orders.amount outside every aggregate
+lower("shop_model", {"metrics": ["vendor_percentile"]});
+> error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric vendor_percentile has orders.amount outside every aggregate
+
+# An unwindowed aggregate in a filter takes precedence over a window.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["APPROX_PERCENTILE(orders.amount, 0.5) > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: APPROX_PERCENTILE(orders.amount, 0.5) > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: SUM(APPROX_PERCENTILE(orders.amount, 0.5)) OVER () > 0
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["approx_percentile(orders.amount, 0.5) OVER () > 0"]});
+> error: E_WINDOW_IN_WHERE: filter has a window function: approx_percentile(orders.amount, 0.5) OVER () > 0
 
 # APPROX_COUNT_DISTINCT, like COUNT, is 0 over no rows.
 executeLower("shop_model", {
@@ -412,9 +598,9 @@ LEFT JOIN b_returns
 | WEST   |            30 |              0 |
 +--------+---------------+----------------+
 
-# Output names that differ only in case are different names (Section
-# 3.3), but DuckDB compares names without regard to case, so the CTEs
-# name such a column k1 or c1.
+# Column names that differ only in case are different names, but
+# DuckDB compares names without regard to case, so the CTEs name such
+# a column k1 or c1.
 executeLower("shop_model", {
   "dimensions": ["customers.region"],
   "metrics": [
@@ -468,6 +654,32 @@ LEFT JOIN b_returns
 | WEST   |     30 |               |
 +--------+--------+---------------+
 
+# Column names need not be unique (Section 3.8.1), and the result has a
+# column for each entry (Section 3.6).
+executeLower("shop_model", {
+  "dimensions": ["customers.region", {"field": "orders.order_id", "alias": "region"}],
+  "metrics": ["orders.total_revenue"]
+});
+> {_|
+SELECT
+  customers.region,
+  orders.order_id AS region,
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+LEFT JOIN shop_model.customers
+  ON orders.customer_id = customers.customer_id
+GROUP BY
+  customers.region,
+  orders.order_id
+|_} : string
++--------+--------+---------------+
+| region | region | total_revenue |
++--------+--------+---------------+
+| EAST   | O1     |           100 |
+| EAST   | O2     |            50 |
+| WEST   | O3     |            30 |
++--------+--------+---------------+
+
 # A self-relationship is not a path, so customers is the only anchor.
 lower("shop_model", {"dimensions": ["customers.region"]});
 > {_|
@@ -481,7 +693,9 @@ GROUP BY
 # Errors of Section 8, one for each code.
 lower("shop_model", {"metrics": ["orders.total_revenue"], "limit": 1});
 > error: E_INVALID_QUERY: unsupported key "limit"
-lower("shop_model", {"filter": "TRUE"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount > 1", "orders.amount < 9"]});
+> error: E_DEFERRED_MULTIPLE_FILTERS: the query has 2 filters; this version allows at most one
+lower("shop_model", {"filters": ["TRUE"]});
 > error: E_EMPTY_AGGREGATION_QUERY: the query has neither dimensions nor metrics
 lower("shop_model", {"metrics": ["orders.no_such_metric"]});
 > error: E_NAME_NOT_FOUND: orders.no_such_metric does not resolve
@@ -489,14 +703,12 @@ lower("shop_model", {"dimensions": ["orders.total_revenue"]});
 > error: E_METRIC_IN_DIMENSIONS: dimension orders.total_revenue is a metric
 lower("shop_model", {"metrics": ["orders.amount"]});
 > error: E_FIELD_IN_METRICS: metric orders.amount is a field
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.total_revenue > 1"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.total_revenue > 1"]});
 > error: E_AGGREGATE_IN_WHERE: filter references metric orders.total_revenue: orders.total_revenue > 1
-lower("shop_model", {"dimensions": ["orders.order_id"], "filter": "RANK() OVER (ORDER BY orders.amount) = 1"});
+lower("shop_model", {"dimensions": ["orders.order_id"], "filters": ["RANK() OVER (ORDER BY orders.amount) = 1"]});
 > error: E_WINDOW_IN_WHERE: filter has a window function: RANK() OVER (ORDER BY orders.amount) = 1
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount > 1 OR customers.region = 'EAST'"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount > 1 OR customers.region = 'EAST'"]});
 > error: E_CROSS_DATASET_FILTER: filter reads datasets orders, customers: orders.amount > 1 OR customers.region = 'EAST'
-lower("shop_model", {"dimensions": ["customers.region", {"field": "orders.order_id", "alias": "REGION"}]});
-> error: E_NAME_COLLISION: customers.region and orders.order_id have output name REGION
 lower("shop_model", {"metrics": ["amount_less_order"]});
 > error: E_UNAGGREGATED_FINER_GRAIN_REFERENCE: metric amount_less_order has orders.amount outside every aggregate
 lower("shop_model", {"metrics": ["running_revenue"]});
@@ -513,17 +725,50 @@ lower("shop_model", {"dimensions": ["customers.region"], "metrics": ["orders.tot
 > error: E_PARTIAL_DIMENSION_REACHABILITY: metric tickets.ticket_count does not reach customers, the dataset of dimension customers.region
 lower("shop_model", {"dimensions": ["orders.order_id", "returns.return_id"]});
 > error: E_NO_ANCHOR: none of the datasets orders, returns reaches the others
-lower("shop_model", {"dimensions": ["customers.region"], "filter": "orders.amount > 1"});
+lower("shop_model", {"dimensions": ["customers.region"], "filters": ["orders.amount > 1"]});
 > error: E_UNSUPPORTED_FILTER_PATH: the anchor customers does not reach orders, the dataset of the filter
 
 # The first row of Section 8 whose condition holds gives the code.
-# Row 3 before row 4, whichever entry comes first.
+# Row 1 before row 2: one of the two filters is malformed.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount > 1", "orders.amount +"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount +
+# Row 2 before rows 3 and 4.
+lower("shop_model", {"filters": ["TRUE", "orders.no_such_field = 1"]});
+> error: E_DEFERRED_MULTIPLE_FILTERS: the query has 2 filters; this version allows at most one
+# Row 4 before row 5, whichever entry comes first.
 lower("shop_model", {"dimensions": ["orders.total_revenue"], "metrics": ["orders.no_such_metric"]});
 > error: E_NAME_NOT_FOUND: orders.no_such_metric does not resolve
-# Row 8 before row 9.
+
+# A window name must be defined by a WINDOW clause of the same query
+# specification. An expression has none, so OVER w does not resolve, in
+# any spelling of the name, and in a metric that another metric reads
+# through AGG. A window without a name is not a reference.
+lower("shop_model", {"metrics": ["tickets.window_name_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_ordered_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_ordered_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_upper_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_upper_count uses window W, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_via_agg"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_free_count"]});
+> {_|
+SELECT
+  AGG(tickets.window_free_count) AS window_free_count
+FROM shop_model.tickets
+|_} : string
+# A subquery defines its own window, so the name resolves there. The
+# check leaves subqueries to the database, as the nesting check does.
+lower("shop_model", {"metrics": ["tickets.window_defined_in_subquery"]});
+> {_|
+SELECT
+  AGG(tickets.window_defined_in_subquery) AS window_defined_in_subquery
+FROM shop_model.tickets
+|_} : string
+# Row 9 before row 10.
 lower("shop_model", {
-  "dimensions": ["customers.region", {"field": "orders.order_id", "alias": "region"}],
-  "filter": "orders.amount > 1 AND customers.region = 'EAST'"
+  "metrics": ["amount_less_order"],
+  "filters": ["orders.amount > 1 AND customers.region = 'EAST'"]
 });
 > error: E_CROSS_DATASET_FILTER: filter reads datasets orders, customers: orders.amount > 1 AND customers.region = 'EAST'
 # Row 10 for one metric before row 11 for an earlier one.
@@ -539,9 +784,58 @@ lower("shop_model", {
 lower("shop_model", {
   "dimensions": ["customers.region"],
   "metrics": ["orders.total_revenue", "tickets.ticket_count"],
-  "filter": "orders.amount > 1"
+  "filters": ["orders.amount > 1"]
 });
 > error: E_PARTIAL_DIMENSION_REACHABILITY: metric tickets.ticket_count does not reach customers, the dataset of dimension customers.region
+
+# A model metric can read a dataset metric only through AGG.
+executeLower("shop_model", {"metrics": ["bare_argument"]});
+> error: metric bare_argument: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_filter"]});
+> error: metric bare_filter: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_wrapped"]});
+> error: metric bare_wrapped: orders.total_revenue must be referenced through AGG
+
+# An aggregate cannot take another aggregate at the same query level.
+# Reject the model expression during lowering, before database binding.
+lower("shop_model", {"metrics": ["nested_order"]});
+> error: metric nested_order has a nested aggregate: SUM(orders.amount)
+executeLower("shop_model", {"metrics": ["nested_argument"]});
+> error: metric nested_argument has a nested aggregate: SUM(orders.amount)
+executeJson("shop_model", {"metrics": ["nested_filter"]});
+> error: metric nested_filter has a nested aggregate: MAX(orders.amount)
+lower("shop_model", {"metrics": ["nested_filtered_median"]});
+> error: metric nested_filtered_median has a nested aggregate: QUANTILE_DISC(orders.amount, 0.5 ORDER BY orders.amount) FILTER(WHERE orders.amount > 0)
+lower("shop_model", {"metrics": ["nested_agg"]});
+> error: metric nested_agg has a nested aggregate: SUM(orders.amount)
+
+# A measure has the same check when named directly or through AGG.
+lower("shop_model", {"metrics": ["orders.nested_amount"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+lower("shop_model", {"metrics": ["via_measure"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+
+# A window can sum grouped results, but its FILTER cannot contain an aggregate.
+executeLower("shop_model", {"metrics": ["orders.window_total", "orders.filtered_window_total"]});
+> {_|
+SELECT
+  AGG(orders.window_total) AS window_total,
+  AGG(orders.filtered_window_total) AS filtered_window_total
+FROM shop_model.orders
+|_} : string
++--------------+-----------------------+
+| window_total | filtered_window_total |
++--------------+-----------------------+
+|          100 |                   100 |
++--------------+-----------------------+
+lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
+> error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
+
+# A grain error in another metric still takes precedence (row 12).
+lower("shop_model", {"metrics": ["bare_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
+lower("shop_model", {"metrics": ["nested_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
 
 # A model-scoped metric without an aggregate has no component.
 lower("shop_model", {"metrics": ["one"]});
@@ -551,16 +845,24 @@ lower("shop_model", {"metrics": ["one"]});
 lower("shop_model", {"metrics": ["filtered_agg"]});
 > error: metric filtered_agg: AGG(orders.total_revenue) FILTER(WHERE orders.amount > 50) has a FILTER on AGG
 
+# An empty list of filters is the same as no filters.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": []});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+|_} : string
+
 # A filter is one boolean expression.
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount > 1; DROP TABLE shop.orders"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount > 1; DROP TABLE shop.orders"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount > 1; DROP TABLE shop.orders
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount > 1 AS f"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount > 1 AS f"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount > 1 AS f
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "orders.amount + 1"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount + 1"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount + 1
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "customers.region = 'EAST"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["customers.region = 'EAST"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: customers.region = 'EAST
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "CAST(orders.amount > 1 AS BOOLEAN)"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CAST(orders.amount > 1 AS BOOLEAN)"]});
 > {_|
 SELECT
   AGG(orders.total_revenue) AS total_revenue
@@ -568,19 +870,19 @@ FROM shop_model.orders
 WHERE
   CAST(orders.amount > 1 AS BOOLEAN)
 |_} : string
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "SUM(orders.amount) OVER ()"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount) OVER ()"]});
 > error: E_WINDOW_IN_WHERE: filter has a window function: SUM(orders.amount) OVER ()
 
 # Only the function of a window is not an aggregate of the filter. An
 # aggregate in the window's ORDER BY or PARTITION BY, or in an argument of
-# the windowed function, is one, and row 6 comes before row 7.
-lower("shop_model", {"dimensions": ["orders.order_id"], "filter": "ROW_NUMBER() OVER (ORDER BY SUM(orders.amount)) = 1"});
+# the windowed function, is one, and row 7 comes before row 8.
+lower("shop_model", {"dimensions": ["orders.order_id"], "filters": ["ROW_NUMBER() OVER (ORDER BY SUM(orders.amount)) = 1"]});
 > error: E_AGGREGATE_IN_WHERE: filter has an aggregate: ROW_NUMBER() OVER (ORDER BY SUM(orders.amount)) = 1
-lower("shop_model", {"dimensions": ["orders.order_id"], "filter": "RANK() OVER (PARTITION BY COUNT(*) ORDER BY orders.amount) = 1"});
+lower("shop_model", {"dimensions": ["orders.order_id"], "filters": ["RANK() OVER (PARTITION BY COUNT(*) ORDER BY orders.amount) = 1"]});
 > error: E_AGGREGATE_IN_WHERE: filter has an aggregate: RANK() OVER (PARTITION BY COUNT(*) ORDER BY orders.amount) = 1
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "SUM(SUM(orders.amount)) OVER () > 1"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(SUM(orders.amount)) OVER () > 1"]});
 > error: E_AGGREGATE_IN_WHERE: filter has an aggregate: SUM(SUM(orders.amount)) OVER () > 1
-lower("shop_model", {"metrics": ["orders.total_revenue"], "filter": "SUM(orders.amount) FILTER (WHERE orders.amount > 1) OVER () > 1"});
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount) FILTER (WHERE orders.amount > 1) OVER () > 1"]});
 > error: E_WINDOW_IN_WHERE: filter has a window function: SUM(orders.amount) FILTER (WHERE orders.amount > 1) OVER () > 1
 
 # Paths. From a, two paths lead to d, so a query that joins a to d is
@@ -665,13 +967,13 @@ relationships:
 
 lower("paths_model", {"dimensions": ["d.name"], "metrics": ["a.a_count"]});
 > error: E_AMBIGUOUS_PATH: 2 paths lead from a to d
-lower("paths_model", {"metrics": ["a.a_count"], "filter": "d.name = 'one'"});
+lower("paths_model", {"metrics": ["a.a_count"], "filters": ["d.name = 'one'"]});
 > error: E_AMBIGUOUS_PATH: 2 paths lead from a to d
 lower("paths_model", {"dimensions": ["x.x_id", "y.y_id"]});
 > error: E_AMBIGUOUS_PATH: datasets x, y qualify as the anchor
 # Row 16 before row 17: the filter's dataset is unreachable from a
 # metric, and the metric has two paths to d.
-lower("paths_model", {"dimensions": ["d.name"], "metrics": ["a.a_count"], "filter": "x.x_id = 'X1'"});
+lower("paths_model", {"dimensions": ["d.name"], "metrics": ["a.a_count"], "filters": ["x.x_id = 'X1'"]});
 > error: E_UNSUPPORTED_FILTER_PATH: metric a.a_count does not reach x, the dataset of the filter
 executeLower("paths_model", {
   "dimensions": ["d.name"],
@@ -726,5 +1028,140 @@ LEFT JOIN "b_Line-Items"
 # The model must be defined.
 lower("no_model", {"metrics": ["orders.total_revenue"]});
 > error: ost: unknown model "no_model"
+
+# A model-scoped metric of a vendor dialect is opaque to the
+# specification (extensions/nonportable_dialects.md), so it may call a
+# function of the database, including one named metric: the name is
+# reserved in OSSIE_SQL_2026 alone. The lowering splits such a metric
+# into a measure of its home dataset and an expression over AGG of that
+# measure, and the call lands in whichever of the two holds its
+# aggregate, so both forms below are passed through to the database.
+# The committed orders of shop.orders amount to 100 + 50 + 30 = 180,
+# doubled by the macro.
+create macro metric(x) as x * 2;
+modelInline("vendor_model", {_|
+version: 0.3.0.dev0
+name: vendor_model
+datasets:
+  - name: orders
+    source: shop.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: amount
+        expression:
+          sql: amount
+metrics:
+  - name: inside
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(metric(orders.amount))
+  - name: outside
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: metric(SUM(orders.amount))
+  - name: portable
+    expression:
+      sql: METRIC(SUM(orders.amount))
+  - name: separate_levels
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount + (SELECT MAX(1)))
+  - name: through_view
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount) + (SELECT 1 FROM v_metric)
+|_});
+executeLower("vendor_model", {"metrics": ["inside"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(METRIC(amount))
+SELECT
+  AGG(orders.c1) AS inside
+FROM vendor_model.orders
+|} : string
++--------+
+| inside |
++--------+
+|    360 |
++--------+
+executeLower("vendor_model", {"metrics": ["outside"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  METRIC(AGG(orders.c1)) AS outside
+FROM vendor_model.orders
+|} : string
++---------+
+| outside |
++---------+
+|     360 |
++---------+
+
+# A scalar subquery has its own query level. Add one to each of three orders.
+executeJson("vendor_model", {"metrics": ["separate_levels"]});
+> {_|
+{
+  "columns": [
+    {"name": "separate_levels", "expression": "separate_levels", "sql_name": "separate_levels"}
+  ],
+  "rows": [
+    {"separate_levels": 183}
+  ]
+}
+|_} : string
+
+# The JSON result binding goes through the same lowering and expansion.
+executeJson("vendor_model", {"metrics": ["outside"]});
+> {_|
+{
+  "columns": [
+    {"name": "outside", "expression": "outside", "sql_name": "outside"}
+  ],
+  "rows": [
+    {"outside": 360}
+  ]
+}
+|_} : string
+
+# A filter is a Layer 1 expression written by the caller (Section 3.4),
+# in OSSIE_SQL_2026, which reserves METRIC, so a filter that calls it is
+# rejected however the database would read it.
+executeLower("vendor_model", {"metrics": ["inside"], "filters": ["metric(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: metric(orders.amount) > 10
+executeJson("vendor_model", {"metrics": ["inside"], "filters": ["METRIC(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: METRIC(orders.amount) > 10
+executeLower("vendor_model", {"metrics": ["inside"], "filters": ["main.metric(orders.amount) > 10"]});
+> error: E_INVALID_QUERY: filter calls METRIC: main.metric(orders.amount) > 10
+
+# A view holds a query that a person wrote, so METRIC is reserved in it
+# whatever wrote the query that reads the view: a model-scoped metric may
+# read one through a subquery, and the lowering is then expanded over the
+# view's query.
+createView("v_metric", select METRIC(SUM(amount)) as m from shop.orders);
+expand(select m from v_metric);
+> error: view expander does not support METRIC yet: METRIC(SUM(amount))
+executeLower("vendor_model", {"metrics": ["through_view"]});
+> {|-- Measures that the lowering adds (Section 5.2):
+-- orders.c1 is SUM(amount)
+SELECT
+  AGG(orders.c1) + (
+    SELECT
+      1
+    FROM v_metric
+  ) AS through_view
+FROM vendor_model.orders
+|} : string
+> error: view expander does not support METRIC yet: METRIC(SUM(amount))
+
+# An OSSIE_SQL_2026 metric expression must not call METRIC, in either
+# scope: the metrics entry already marks the expression as a measure.
+executeLower("vendor_model", {"metrics": ["portable"]});
+> error: metric portable calls METRIC, which is reserved for metric definition: a metrics entry already marks its expression as a measure, so write the operand alone, as in SUM(amount) rather than METRIC(SUM(amount))
 
 # End lowering.ost

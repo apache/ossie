@@ -113,6 +113,36 @@ datasets:
         datatype: Float
         expression:
           sql: AVG(CAST(comm AS DOUBLE))
+      - name: min_sal
+        description: Lowest salary
+        datatype: Decimal
+        expression:
+          sql: MIN(sal)
+      - name: max_sal
+        description: Highest salary
+        datatype: Decimal
+        expression:
+          sql: MAX(sal)
+      - name: min_hiredate
+        description: Earliest hire date
+        datatype: Date
+        expression:
+          sql: MIN(hiredate)
+      - name: max_hiredate
+        description: Latest hire date
+        datatype: Date
+        expression:
+          sql: MAX(hiredate)
+      - name: min_comm
+        description: Lowest commission, over the employees that have a commission
+        datatype: Decimal
+        expression:
+          sql: MIN(comm)
+      - name: max_comm
+        description: Highest commission, over the employees that have a commission
+        datatype: Decimal
+        expression:
+          sql: MAX(comm)
 
   - name: dept
     source: scott.dept
