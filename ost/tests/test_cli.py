@@ -304,6 +304,13 @@ def test_invalid_timeout_is_a_usage_error(timeout, capsys):
     assert "within the supported timer range" in capsys.readouterr().err
 
 
+def test_negative_zero_timeout_is_reported_as_zero(cwd, capsys):
+    (cwd / "a.ost").write_text("select 1;\n")
+
+    assert run_main(["--timeout=-0.0", "a.ost"]) == 1
+    assert "timeout after 0 seconds" in capsys.readouterr().out
+
+
 def test_malformed(cwd, capsys):
     (cwd / "a.ost").write_text("plus(1, 2;\n")
     (cwd / "b.ost").write_text(FAIL)

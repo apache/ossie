@@ -971,6 +971,7 @@ def run(
     """
     if not _valid_timeout(timeout):
         raise ValueError("timeout must be finite, non-negative, and within the supported timer range")
+    timeout = float(timeout) + 0.0
     script = parse(text, path)
     session = Session(timeout, functions, root, script_dir)
     pieces = []

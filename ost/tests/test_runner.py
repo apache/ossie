@@ -276,6 +276,12 @@ def test_run_accepts_zero_timeout_for_scripts_without_commands():
     assert run("", timeout=0).passed
 
 
+def test_run_normalizes_negative_zero_timeout():
+    result = run("select 1;\n", timeout=-0.0)
+
+    assert result.fatal_errors == ((1, "timeout after 0 seconds"),)
+
+
 def test_file_access(tmp_path, monkeypatch):
     # A script may read a file in the current directory or below, but
     # not one outside it, even in a directory whose name has the current

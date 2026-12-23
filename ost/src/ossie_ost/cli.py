@@ -98,7 +98,7 @@ def _timeout_seconds(value: str) -> float:
         raise argparse.ArgumentTypeError("must be a number of seconds") from error
     if not math.isfinite(seconds) or seconds < 0 or seconds > threading.TIMEOUT_MAX:
         raise argparse.ArgumentTypeError("must be non-negative and within the supported timer range")
-    return seconds
+    return seconds + 0.0
 
 
 def main() -> None:
