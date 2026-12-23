@@ -2158,6 +2158,43 @@ def test_rejects_an_alias_root_in_every_dialect(expression: str, dialect: str) -
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(v AS DECIMAL(10, 2, 3))",
+        "TRY_CAST(v AS NUMERIC(10, 2, 3))",
+        "SUM(CAST(v AS VARCHAR(10, 2, 3)))",
+        "CAST(CAST(v AS DECIMAL(10, 2 /* scale */, 3, 4)) AS INTEGER)",
+        "CAST(v AS DECIMAL(10, 2)) + CAST(w AS DECIMAL(10, 2, 3))",
+    ],
+)
+def test_portable_cast_limits_type_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: a CAST or TRY_CAST type takes at most two parameters"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(v AS INTEGER)",
+        "CAST('a,b,c' AS VARCHAR(10))",
+        "TRY_CAST(ROUND(v, 2) AS DECIMAL(10 /* , 3 */, 2))",
+        "CAST(CAST(v AS DECIMAL(10, 2)) AS DECIMAL(12, 3))",
+        "COALESCE(a, b, c)",
+    ],
+)
+def test_portable_cast_counts_only_parameters_of_each_type(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_cast_parameter_limit_is_specific_to_portable_sql() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(v AS DECIMAL(10, 2, 3))", "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize("expression", ["CAST(price AS DECIMAL)", "a IS NULL"], ids=["cast", "is-null"])
 @pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "ANSI_SQL"])
 def test_cast_and_is_null_are_not_an_alias_root(expression: str, dialect: str) -> None:
