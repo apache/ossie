@@ -2044,6 +2044,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if ident.args.get("quoted") and ident.this == "":
                 return f"[SQL] {context}: quoted identifier cannot be empty"
 
+    # SQLGlot can discard the second number in DECIMAL(10 2, 1).
+    # Inspect the original arguments of AS type(...) before normalization.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.ALIAS or i + 2 >= len(tokens) or tokens[i + 2].token_type != TokenType.L_PAREN:
+            continue
+        for j in range(i + 3, len(tokens)):
+            kind = tokens[j].token_type
+            if kind not in (TokenType.NUMBER, TokenType.COMMA):
+                break
+            if kind == TokenType.NUMBER and tokens[j - 1].token_type == TokenType.NUMBER:
+                return f"[SQL] {context}: missing comma between numeric type parameters"
+
     for name, construct in _NON_PORTABLE_NODES:
         node_cls = getattr(exp, name, None)
         if node_cls is not None and next(tree.find_all(node_cls), None) is not None:
