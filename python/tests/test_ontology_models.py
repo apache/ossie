@@ -101,6 +101,7 @@ def _dump(document: OssieOntologyModel) -> dict:
         "flights.ontology.yaml",
         "flights.yaml",
         "sap_business_partner.ontology.yaml",
+        "security_operations.ontology.yaml",
         "people.ontology.yaml",
         "foaf_owl_import.yaml",
     ],

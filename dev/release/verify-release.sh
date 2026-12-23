@@ -297,6 +297,9 @@ if [ "$RUN_TESTS" = true ]; then
     run uv run validation/validate.py examples/sap_business_partner.ontology.yaml --schema ontology/ontology.json
     run uv run validation/validate.py examples/sap_business_partner.semantic_model.yaml
     run uv run validation/validate.py examples/sap_business_partner.mapping.yaml --schema ontology/mapping.json
+    run uv run validation/validate.py examples/security_operations.ontology.yaml --schema ontology/ontology.json
+    run uv run validation/validate.py examples/security_operations.semantic_model.yaml
+    run uv run validation/validate.py examples/security_operations.mapping.yaml --schema ontology/mapping.json
     run uv run validation/validate.py examples/people.ontology.yaml --schema ontology/ontology.json
     run uv run validation/validate.py examples/people.semantic_model.yaml
     run uv run validation/validate.py examples/people.mapping.yaml --schema ontology/mapping.json
