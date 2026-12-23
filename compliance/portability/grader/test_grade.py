@@ -802,7 +802,24 @@ def test_a_dataset_rename_does_not_hide_a_changed_source_literal():
         assert finding.detail.startswith(expected), finding.detail
 
 
-def test_source_case_folding_is_limited_to_unquoted_table_names():
+def test_a_query_keyword_case_change_still_allows_a_dataset_rename():
+    def document(name, source):
+        return _doc(
+            metrics=[_sql_metric("profit", f"SUM({name}.v)")],
+            datasets=[{**_field(name, "v", "OSSIE_SQL_2026", "v"), "source": source}],
+        )
+
+    before = document("sales", "SELECT * FROM orders")
+    for query, expected in [
+        ("select * from orders", "cosmetic"),
+        ("select * from returns", "review"),
+    ]:
+        finding = _by_name(grade.grade(before, document("orders", query)))["profit"]
+        assert finding.outcome == grade.REWRITTEN
+        assert finding.detail.startswith(expected), finding.detail
+
+
+def test_only_unquoted_sql_names_fold_when_matching_dataset_sources():
     def aliases(before, after):
         return grade._dataset_aliases(
             _doc(datasets=[{"name": "a", "source": before}]),
@@ -813,6 +830,10 @@ def test_source_case_folding_is_limited_to_unquoted_table_names():
     assert aliases(" p ", "P") == {"b": "a"}
     assert aliases("p", "q") == {}
     assert aliases('schema."Orders"', 'schema."orders"') == {}
+    for token in ["'ABC'", '"Orders"', "`Orders`", "[Orders]", "$$ABC$$", "/* A */", "-- A"]:
+        assert aliases("SELECT " + token, "SELECT " + token.lower()) == {}
+    # Each structured identifier part is a name as stored, like a quoted
+    # SQL identifier. The order of the mapping keys is immaterial.
     table = {"kind": "table", "identifier": ["schema", "Orders"]}
     assert aliases(table, {"identifier": ["schema", "Orders"], "kind": "table"}) == {"b": "a"}
     assert aliases(table, {"kind": "table", "identifier": ["schema", "orders"]}) == {}

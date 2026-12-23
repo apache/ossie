@@ -173,10 +173,18 @@ def _source_key(dataset):
     source = dataset.get("source")
     if isinstance(source, dict):
         return json.dumps(source, sort_keys=True)
-    # A source can be a query. Folding the whole text also folds string
-    # literals, so only ignore case in simple unquoted table references.
+    # Structured parts above are stored names. Only unquoted SQL names fold.
     text = str(source or "").strip()
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*", text):
+        return text.lower()
+    # A simple SELECT can differ only in keyword or unquoted name case.
+    # Leave quoted text, dollar strings, comments and dialect escapes intact.
+    if (
+        re.match(r"(?i)(?:SELECT|WITH)\b", text)
+        and re.fullmatch(r"[A-Za-z0-9_.,*()=<>+/\s-]+", text)
+        and "--" not in text
+        and "/*" not in text
+    ):
         return text.lower()
     return text
 
