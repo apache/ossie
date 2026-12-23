@@ -1348,6 +1348,7 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
     "expression",
     [
         "FILTER(a, b)",
+        "COALESCE(FILTER(a, b), 0)",
         "SUM(x) FILTER (/* predicate */ WHERE filter > 0)",
         "COUNT(*) FILTER (WHERE name = ') FILTER (x)')",
     ],
