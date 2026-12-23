@@ -36,7 +36,7 @@ import struct
 import threading
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
@@ -556,7 +556,7 @@ class Function:
 
 def _connect(session: Session, name: str) -> None:
     session.connect(name)
-    session.catalog = Catalog()
+    session.catalog = replace(session.catalog, models={}, views={})
 
 
 def _set(session: Session, name: str, value: object) -> None:
@@ -573,7 +573,11 @@ def _model_inline(session: Session, name: str, yaml: str) -> None:
 
 
 def _model_file(session: Session, name: str, path: str) -> None:
-    session.catalog.add_model(name, session.read_file(path))
+    text = session.read_file(path)
+    if Path(path).suffix.lower() == ".json":
+        session.catalog.add_json_model(name, text)
+    else:
+        session.catalog.add_model(name, text)
 
 
 def _create_view(session: Session, name: str, sql: str) -> None:
@@ -581,6 +585,7 @@ def _create_view(session: Session, name: str, sql: str) -> None:
 
 
 def _expand(session: Session, sql: str) -> str:
+    session._refresh_catalog()
     return expand(sql, session.catalog) + "\n"
 
 
@@ -607,7 +612,8 @@ def _lower_sql(session: Session, model: str, query: str) -> str:
 def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table | Error | None]:
     lowering = _lower(session, model, query)
     # Expand over the model with the measures that the lowering added.
-    catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
+    session._refresh_catalog()
+    catalog = replace(session.catalog, models={**session.catalog.models, model.lower(): lowering.model})
     try:
         expanded = expand(lowering.sql, catalog, generated=True)
         table = session.query(expanded, False)
@@ -644,6 +650,7 @@ def _ost(session: Session, script: str) -> str:
         )
         # A fatal error in the script fails the script that runs it.
         session._nested_errors.extend(m for _, m in result.fatal_errors)
+        session.skipped += result.skipped
         return result.output
     except ScriptError as e:
         p = e.problems[0]
@@ -651,7 +658,7 @@ def _ost(session: Session, script: str) -> str:
 
 
 # The fixtures that ``connect`` can load, other than "empty".
-FIXTURES = ("retail", "scott", "stores")
+FIXTURES = ("history", "retail", "scott", "stores")
 
 # The properties that ``set`` can change, and their default values.
 PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1}
@@ -701,6 +708,7 @@ class Session:
         # Fatal errors of scripts that the current command ran with the
         # ost function.
         self._nested_errors: list[str] = []
+        self.skipped = 0
         # Whether the previous command was a successful call to skip.
         self.skip_next = False
         # Whether a command follows the one that is running.
@@ -740,6 +748,13 @@ class Session:
             self._connection.execute(f"set file_search_path = {search}")
         if sql:
             self._connection.execute(sql)
+        self._refresh_catalog(force=True)
+
+    def _refresh_catalog(self, *, force: bool = False) -> duckdb.DuckDBPyConnection:
+        connection = self.connection
+        if force or self.catalog.current_catalog is None:
+            self.catalog.current_catalog = connection.execute("SELECT current_database()").fetchone()[0]
+        return connection
 
     def read_file(self, path: str) -> str:
         """Read a file, by the rules that the database applies.
@@ -775,11 +790,11 @@ class Session:
 
         If the SQL reads a model or a view, executes its expansion.
         """
+        con = self._refresh_catalog()
         if ordered is None:
             ordered = bool(ORDER_BY.search(sql))
         if references(sql, self.catalog):
             sql = expand(sql, self.catalog)
-        con = self.connection
         timed_out = threading.Event()
         finished = threading.Event()
         lock = threading.Lock()
@@ -800,6 +815,7 @@ class Session:
         timer.start()
         try:
             result = self._query(sql, ordered)
+            self._refresh_catalog(force=True)
         except duckdb.Error:
             if not timed_out.is_set():
                 raise
@@ -820,7 +836,13 @@ class Session:
         if cursor is None or cursor.description is None:
             return None
         columns = tuple(d[0] for d in cursor.description)
-        if statement.type not in ROW_STATEMENTS and not (statement.type in DML_STATEMENTS and columns != ("Count",)):
+        if statement.type in DML_STATEMENTS:
+            # DuckDB's implicit changed-row result is a one-column Count
+            # table. For statements with RETURNING, rowcount is -1, so a
+            # returned Count column can be distinguished from that result.
+            if columns == ("Count",) and con.rowcount != -1:
+                return None
+        elif statement.type not in ROW_STATEMENTS:
             return None
         type_names = [str(d[1]) for d in cursor.description]
         families = []
@@ -865,6 +887,7 @@ class Session:
         """
         if self.skip_next:
             # A skipped command keeps its expected output as written.
+            self.skipped += 1
             self.skip_next = False
             return command.expected
         self._nested_errors = []
@@ -919,6 +942,7 @@ class Result:
     input: str
     output: str
     fatal_errors: tuple[tuple[int, str], ...] = ()
+    skipped: int = 0
 
     @property
     def passed(self) -> bool:
@@ -964,4 +988,4 @@ def run(
                 echo(piece)
     finally:
         session.close()
-    return Result(path, text, "".join(pieces), tuple(session.fatal_errors))
+    return Result(path, text, "".join(pieces), tuple(session.fatal_errors), session.skipped)

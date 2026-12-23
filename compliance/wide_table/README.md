@@ -26,7 +26,7 @@ Compliance tests for the
 expected results come from the examples of the specification: Section 1.3,
 Section 5.2, Section 6.1, and Appendix B. Appendix B.3 gives no rows, so the
 `stores` data is chosen for its cases, and their expected results follow from
-it.
+it. The `history` data is also chosen for its cases.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are to be
 interpreted as described in BCP 14
@@ -44,6 +44,8 @@ Layout
 | [`stores/stores.sql`](stores/stores.sql) | Schema and data: store_sales, store_returns, item, date_dim, store, and customers (Appendix B.3; unmatched home rows) |
 | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | Ossie model over `stores.sql` with one path from `store_sales` to `date_dim` |
 | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | Same as `stores_model`, plus `store` to `date_dim` through `closing_date_id` |
+| [`history/history.sql`](history/history.sql) | Schema and data: customers, with a row for each version, and orders (data that violates the declared cardinality) |
+| [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | Ossie model over `history.sql` |
 | `<case>.ost` | A case, as a script for the [`ost`](../../ost/docs/ost.md) test runner |
 
 Cases `a*` return rows. Cases `e*` raise an error. `e01` to `e19` follow the
@@ -58,7 +60,12 @@ binding (Section 3.8.1): default names and aliases, and equal names within a
 branch and across branches. `a27`, `a28`, and `e29` to `e31` test the JSON
 result binding (Section 3.8.2): metrics of the same name, aliases and the
 model's spelling, equal names from aliases and from an entry listed twice,
-and an error of Section 8 before an error of the binding.
+and an error of Section 8 before an error of the binding. `a29` to `a31` use
+the `history` data and test data that violates the declared cardinality
+(Section 4; Section 6, S2): with a dimension, with a filter, and with both.
+`a32` and `a33` use the `stores` data and test a filter on a row whose join
+found no match, or a NULL value (Section 3.4): a comparison removes the row,
+and `IS DISTINCT FROM` keeps it.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -80,8 +87,9 @@ A case loads its data with `connect` and its model with `modelFile`:
 | Data | Model | Cases |
 |------|-------|-------|
 | [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
-| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `e22`, `e23` |
+| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
+| [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
 and visit matches a customer, so no NULL groups arise from unmatched home rows.
@@ -104,6 +112,13 @@ so `store_sales` has two paths to `date_dim`. Cases `e24` and `e25` use this
 model; `a19` and `a20` are the same queries on `stores_model` and succeed.
 `a21` also uses this model and succeeds: `E_AMBIGUOUS_PATH` applies only to
 paths between datasets that the lowering joins.
+
+In the other fixtures, every dataset that a step ends at has a primary key, so
+the data satisfies the declared cardinality. In the `history` data it does not:
+`customers` has a row for each version of a customer, and
+`orders_to_customers` declares `ManyToOne`. Both rows of customer C1 are in
+the same region and segment, so a join without de-duplication counts its orders
+twice in one group. The rows of C2 differ, so its order counts in two regions.
 
 Scripts
 -------

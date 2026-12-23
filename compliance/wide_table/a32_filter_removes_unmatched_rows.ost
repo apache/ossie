@@ -16,7 +16,7 @@
 # under the License.
 
 # ============================================================================
-# Wide table compliance case a23
+# Wide table compliance case a32
 #
 # A test case for core-spec/wide_table_semantics.md, the Wide Table Query
 # Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
@@ -28,47 +28,48 @@
 # cases.
 #
 # Run, from the root of the repository:
-#   uv run --project ost ost -d compliance compliance/wide_table/a23_duplicate_output_names.ost
-# ============================================================================
+#   uv run --project ost ost -d compliance compliance/wide_table/a32_filter_removes_unmatched_rows.ost
 
-# The "retail" fixture has the tables and values of retail/retail.sql.
-connect("retail");
+# The "stores" fixture has the tables and values of stores/stores.sql.
+connect("stores");
 set("doubleDigits", 2);
 
-# The model is retail/retail_model.ossie.yaml.
-modelFile("retail_model", "retail/retail_model.ossie.yaml");
+# The model is stores/stores_model.ossie.yaml.
+modelFile("stores_model", "stores/stores_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
-# a23. Columns of one branch can have the same name.
-# Question: What is the order amount by customer, for the customer of the
-# customers dataset and the customer of the orders dataset?
-# Both dimensions have the name customer_id by default, and the metric has
-# the alias customer_id. The result has the three columns, in query order.
-# Every order matches a customer, so the two dimension columns are equal.
-# Spec: 3.6, 3.8.1
+# a32. A comparison with NULL removes a home row that has no match.
+# Question: What are the sales by brand, outside the WEST region?
+# The filter is evaluated on each row of the branch's joins. SS2 is in WEST.
+# SS4 has no customer and SS5's customer has a NULL region, so for both
+# customers.region is NULL, the filter is NULL, and the row is removed.
+# Acme keeps SS1 (100) and Beta keeps SS3 (50). Case a33 keeps SS4 and SS5.
+# Spec: 3.4, 5.4
 # ----------------------------------------------------------------------------
-executeLower("retail_model", {
-  "dimensions": ["customers.customer_id", "orders.customer_id"],
-  "metrics": [{"metric": "orders.total_revenue", "alias": "customer_id"}]
+executeLower("stores_model", {
+  "dimensions": ["item.brand"],
+  "metrics": ["store_sales.total_sales"],
+  "filters": ["customers.region <> 'WEST'"]
 });
 > {_|
 SELECT
-  customers.customer_id,
-  orders.customer_id,
-  AGG(orders.total_revenue) AS customer_id
-FROM retail_model.orders
-LEFT JOIN retail_model.customers
-  ON orders.customer_id = customers.customer_id
+  item.brand,
+  AGG(store_sales.total_sales) AS total_sales
+FROM stores_model.store_sales
+LEFT JOIN stores_model.item
+  ON store_sales.item_id = item.item_id
+LEFT JOIN stores_model.customers
+  ON store_sales.customer_id = customers.customer_id
+WHERE
+  customers.region <> 'WEST'
 GROUP BY
-  customers.customer_id,
-  orders.customer_id
+  item.brand
 |_} : string
-+-------------+-------------+-------------+
-| customer_id | customer_id | customer_id |
-+-------------+-------------+-------------+
-| C1          | C1          |         300 |
-| C2          | C2          |          50 |
-| C3          | C3          |         300 |
-+-------------+-------------+-------------+
++-------+-------------+
+| brand | total_sales |
++-------+-------------+
+| Acme  |         100 |
+| Beta  |          50 |
++-------+-------------+
 
-# End a23_duplicate_output_names.ost
+# End a32_filter_removes_unmatched_rows.ost
