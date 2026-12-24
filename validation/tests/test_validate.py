@@ -2261,6 +2261,63 @@ def _parse_ossie_sql(expression: str):
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "v NOT NULL",
+        "v IS NOT NOT NULL",
+        "v IS NOT NOT NOT NULL",
+        '"x" /* IS */ NOT NULL',
+        "COALESCE(x, 0) NOT NULL",
+        "CASE WHEN x NOT NULL THEN 1 END",
+        "SUM(x) FILTER (WHERE v NOT NULL)",
+        "NULL NOT NULL",
+        "v is not /* gap */ not null",
+    ],
+)
+def test_portable_invalid_null_predicate(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: write IS NULL or IS NOT NULL for a NULL predicate"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "v IS NULL",
+        "v IS NOT NULL",
+        "NOT NULL",
+        "NOT NOT NULL",
+        "CASE NOT NULL WHEN TRUE THEN NOT NULL ELSE NOT NULL END",
+        "v AND NOT NULL",
+        "COALESCE(v, NOT NULL)",
+        "COUNT(DISTINCT NOT NULL)",
+        "COUNT(*) FILTER (WHERE NOT NULL)",
+        "SUM(x) OVER (PARTITION BY NOT NULL ORDER BY NOT NULL)",
+        "EXTRACT(DAY FROM NOT NULL)",
+        "POSITION(x IN NOT NULL)",
+        "x OR NOT NULL",
+        "CASE WHEN NOT NULL THEN 1 ELSE 0 END",
+        "COALESCE(NOT NULL, FALSE)",
+        "'x NOT NULL'",
+        '"x NOT NULL"',
+        "SUM(x) FILTER (WHERE x IS NOT NULL)",
+        "x IS NOT DISTINCT FROM NULL",
+        "x IS /* NOT */ NOT NULL",
+        "NOT (x IS NULL)",
+    ],
+)
+def test_portable_valid_null_predicate(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_null_predicate_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("v NOT NULL", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_not_binds_looser_than_comparison() -> None:
     """`NOT a = b` is `NOT (a = b)`, the rank expression_language.md gives NOT.
 
