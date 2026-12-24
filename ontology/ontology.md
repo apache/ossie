@@ -611,6 +611,11 @@ maps values from the `SSN` field of dataset `PERSONS` into `Person` objects.
 When an entity-type concept does not provide a simple identifier, the object mapping uses
 an array of referent mappings, each of which declares how to use one of the concept's
 identifying relationships to map to its objects from other objects.
+The concept's identifiers are the one its own `identify_by` names, if any, and those it inherits
+from the concepts it extends (see [Identifying relationships](#identifying-relationships)). The
+referent mappings of one object mapping name relationships of those identifiers only, and name
+every relationship of at least one of them, since every part of an identifier is needed to
+reference an object.
 
 Referent mappings have the following schema:
 
@@ -755,6 +760,8 @@ though `Store` plays a role in three of the relationships.
   - Breaking: names, IRIs, prefix IRIs and expressions can no longer be empty strings.
   - Breaking: `extends`, `identify_by`, `verbalizes`, and `requires` and `derived_by` wherever
     they appear, list each entry once; a repeated name or expression is no longer accepted.
+  - Breaking: the referent mappings of an object mapping name only relationships of the
+    concept's identifiers, and every relationship of one of them.
   - Core ontology structure: Concepts, relationships, and business rules (requires and derived_by)
   - Schema mappings from one or more logical models into an ontology
   - Optional IRIs on concepts and relationships, with namespace prefixes declared at the top level
