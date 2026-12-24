@@ -365,6 +365,12 @@ class Component:
     ``measure`` is the measure that ``AGG()`` evaluates; ``definition``
     is set if the lowering adds it to the home dataset. ``empty`` is its
     empty-input value, as an expression, or None if it is NULL.
+
+    ``where`` is the predicate of a ``FILTER`` that reads a dataset other
+    than the home dataset, or None. Such a component has a branch of its
+    own (Section 5.4), which joins ``lookups``, the datasets other than the
+    home dataset that the predicate reads, and has the predicate in its
+    WHERE clause; ``definition`` is then the aggregate without the FILTER.
     """
 
     home: OssieDataset
@@ -372,9 +378,16 @@ class Component:
     column: str
     definition: exp.Expression | None = None
     empty: exp.Expression | None = None
+    where: exp.Expression | None = None
+    lookups: tuple[OssieDataset, ...] = ()
 
     def agg(self) -> exp.Expression:
         return exp.Agg(this=exp.column(exp.to_identifier(self.measure), exp.to_identifier(self.home.name)))
+
+    @property
+    def branch(self) -> tuple[str, str]:
+        """The key of the component's branch: its home dataset, and its predicate if it has one."""
+        return normalize_name(self.home.name), "" if self.where is None else self.where.sql(dialect=Sql)
 
 
 @dataclass
@@ -519,8 +532,8 @@ class _Lowerer:
         self._check_model_metrics(model_metrics, trees)
         taken = {e.key.upper() for e in (*q.dimensions, *q.metrics)}
         query_metrics = [self._metric(e, r, trees.get(id(e)), taken) for e, r in metrics]
-        homes, joins = self._check_paths(dimensions, query_metrics, filter_dataset)
-        sql = self._sql(dimensions, query_metrics, homes, joins, taken)
+        branches, joins = self._check_paths(dimensions, query_metrics, filter_dataset)
+        sql = self._sql(dimensions, query_metrics, branches, joins, taken)
         return Lowering(self._header(query_metrics) + sql, self._model_with_components(query_metrics))
 
     # Rows 4 to 6.
@@ -636,11 +649,15 @@ class _Lowerer:
             reads = "no dataset" if not args else "datasets " + ", ".join(d.name for d in args.values())
             raise LoweringError("E_AMBIGUOUS_MEASURE_GRAIN", f"in metric {metric}, the arguments of {text} read {reads}")
         home = next(iter(args.values()))
-        if where is not None and set(self._datasets(metric, list(where.find_all(exp.Column)))) - set(args):
-            raise LoweringError(
-                "E_AMBIGUOUS_MEASURE_GRAIN",
-                f"in metric {metric}, the FILTER of {text} reads a dataset other than {home.name}",
-            )
+        # The FILTER may read a dataset that the home dataset reaches
+        # (Section 4), whose field then has one value for each home row.
+        if where is not None:
+            for d in self._datasets(metric, list(where.find_all(exp.Column))).values():
+                if not self.model.reaches(home, d):
+                    raise LoweringError(
+                        "E_AMBIGUOUS_MEASURE_GRAIN",
+                        f"in metric {metric}, the FILTER of {text} reads {d.name}, which {home.name} does not reach",
+                    )
         return home
 
     def _datasets(self, metric: Ref, columns: list[exp.Column]) -> dict[str, OssieDataset]:
@@ -675,12 +692,27 @@ class _Lowerer:
                     raise ValueError(f"metric {ref}: {node.sql(dialect=Sql)} has a FILTER on AGG")
                 component = Component(home, r.name, column, None, self._empty_of_metric(home, r.metric))
             else:
+                # A FILTER that reads another dataset becomes the WHERE
+                # clause of the component's branch (Section 5.4), with each
+                # reference as the model spells it.
+                where = node.expression.this if isinstance(node, exp.Filter) else None
+                lookups = ()
+                if where is not None:
+                    read = self._datasets(ref, list(where.find_all(exp.Column)))
+                    lookups = tuple(d for key, d in read.items() if key != normalize_name(home.name))
+                if lookups:
+                    where = where.copy()
+                    for c in list(where.find_all(exp.Column)):
+                        c.replace(self.model.resolve_column(c).sql())
+                    definition = call.copy()
+                else:
+                    where = None
+                    definition = node.copy()
                 # A dataset-scoped metric refers to its dataset's fields
                 # unqualified.
-                definition = node.copy()
                 for c in list(definition.find_all(exp.Column)):
                     c.replace(exp.column(exp.to_identifier(self.model.resolve_column(c).name)))
-                component = Component(home, column, column, definition, self._empty(definition, home))
+                component = Component(home, column, column, definition, self._empty(definition, home), where, lookups)
             components.append(component)
             return exp.column(exp.to_identifier(column), "$c")
 
@@ -744,7 +776,7 @@ class _Lowerer:
     # Rows 13 to 17.
 
     def _check_paths(self, dimensions, metrics: list[Metric], filter_dataset):
-        """Check rows 13 to 17, and return the home dataset of each branch, and its join tree."""
+        """Check rows 13 to 17, and return the branches, by key, and the join tree of each."""
         m = self.model
 
         def reaches(metric: Metric, target: OssieDataset) -> bool:
@@ -792,11 +824,23 @@ class _Lowerer:
                         f"metric {x.entry.text} does not reach {filter_dataset.name}, the dataset of the filter",
                     )
         targets = [d.dataset for _, d in dimensions] + ([filter_dataset] if filter_dataset else [])
-        homes: dict[str, OssieDataset] = {}
-        for h in [anchor] if anchor is not None else [h for x in metrics for h in x.homes]:
-            homes.setdefault(normalize_name(h.name), h)
-        joins = {key: self._join_tree(h, targets) for key, h in homes.items()}
-        return list(homes.values()), joins
+        # One branch for each home dataset, and one for each component whose
+        # FILTER reads another dataset, by home dataset and predicate
+        # (Section 5.4). A component's own branch only has the home rows that
+        # its predicate keeps, so with dimensions the home dataset also has a
+        # branch without it, and gives the groups of all its rows.
+        branches: dict[tuple[str, str], Component | OssieDataset] = {}
+        if anchor is not None:
+            branches[(normalize_name(anchor.name), "")] = anchor
+        for c in [c for x in metrics for c in x.components]:
+            if c.where is not None and dimensions:
+                branches.setdefault((c.branch[0], ""), c.home)
+            branches.setdefault(c.branch, c if c.where is not None else c.home)
+        joins = {
+            key: self._join_tree(b.home, targets + list(b.lookups)) if isinstance(b, Component) else self._join_tree(b, targets)
+            for key, b in branches.items()
+        }
+        return branches, joins
 
     def _join_tree(self, home: OssieDataset, targets) -> list[Step]:
         """Return the steps of a branch's join tree (Section 5.4), in the order to join them.
@@ -832,8 +876,13 @@ class _Lowerer:
         dimensions,
         names: list[exp.Identifier],
         items: list[exp.Expression],
+        where: exp.Expression | None = None,
     ) -> exp.Select:
-        """Return the SELECT of a branch: its dimensions, with the given names, then the given items."""
+        """Return the SELECT of a branch: its dimensions, with the given names, then the given items.
+
+        ``where`` is the predicate of the branch's component, if it has one;
+        the WHERE clause has it after the query's filter.
+        """
         m = self.model
         dims = [self._output(d.sql(), name) for (_, d), name in zip(dimensions, names, strict=True)]
         select = exp.select(*dims, *items).from_(self._relation(home))
@@ -849,17 +898,25 @@ class _Lowerer:
             select = select.join(self._relation(target), on=condition, join_type="LEFT")
         if self.query.filter is not None:
             select = select.where(self.query.filter.copy())
+        if where is not None:
+            select = select.where(where.copy())
         if dimensions:
             select = select.group_by(*[d.sql() for _, d in dimensions])
         return select
 
-    def _sql(self, dimensions, metrics: list[Metric], homes, joins, taken: set[str]) -> str:
+    def _sql(self, dimensions, metrics: list[Metric], branches, joins, taken: set[str]) -> str:
         outputs = [e.identifier() for e, _ in dimensions]
-        if len(homes) == 1:
+
+        def home_and_where(key):
+            b = branches[key]
+            return (b.home, b.where) if isinstance(b, Component) else (b, None)
+
+        if len(branches) == 1:
             # One branch, which evaluates each metric.
-            home = homes[0]
+            key = next(iter(branches))
+            home, where = home_and_where(key)
             items = [self._output(self._substitute(x, lambda c: c.agg()), x.entry.identifier()) for x in metrics]
-            return self._pretty(self._branch(home, joins[normalize_name(home.name)], dimensions, outputs, items))
+            return self._pretty(self._branch(home, joins[key], dimensions, outputs, items, where))
 
         # Several branches (Section 5.5). Within the CTEs, a column has the
         # output name, unless the name is already used without regard to
@@ -879,20 +936,30 @@ class _Lowerer:
         present = column(exp.to_identifier("present"), "present")
         columns = {id(c): column(exp.to_identifier(c.column), "c") for x in metrics for c in x.components}
         ctes = []
-        branches = {}
-        for h in homes:
-            key = normalize_name(h.name)
-            branch = exp.to_identifier("b_" + h.name)
-            branches[key] = branch
-            components = [c for x in metrics for c in x.components if normalize_name(c.home.name) == key]
+        names = {}
+        # A home dataset's branch is b_<dataset>. A branch with a predicate
+        # adds the lowest number that no other branch name has.
+        used_names = {("b_" + home_and_where(k)[0].name).lower() for k in branches if not k[1]}
+        for key in branches:
+            h, where = home_and_where(key)
+            name = "b_" + h.name
+            if where is not None:
+                n = 1
+                while f"{name}_{n}".lower() in used_names:
+                    n += 1
+                name = f"{name}_{n}"
+                used_names.add(name.lower())
+            branch = exp.to_identifier(name)
+            names[key] = branch
+            components = [c for x in metrics for c in x.components if c.branch == key]
             items = []
             if dimensions and any(c.empty is not None for c in components):
                 items.append(exp.alias_(exp.Literal.number(1), present))
             items.extend(self._output(c.agg(), columns[id(c)]) for c in components)
-            ctes.append((branch, self._branch(h, joins[key], dimensions, keys, items)))
+            ctes.append((branch, self._branch(h, joins[key], dimensions, keys, items, where)))
 
         def value(c: Component) -> exp.Expression:
-            branch = branches[normalize_name(c.home.name)]
+            branch = names[c.branch]
             result = exp.column(columns[id(c)].copy(), branch.copy())
             if not dimensions or c.empty is None:
                 return result
