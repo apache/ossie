@@ -347,6 +347,10 @@ explicitly or implicitly. If an expression evaluates to some object then that ob
 play the last role, and the expression must reference each of the other roles explicitly.
 If an expression does not evaluate to any object, then it must explicitly reference each role.
 
+The entries of a relationship's `derived_by` list are alternative rules, like the rules that
+define one predicate in datalog. Each entry derives links on its own, and the list derives the
+union of those links. Conditions that must hold together belong in one entry, joined by `AND`.
+
 A derived concept is one whose population is derived from that of its supertype concepts
 using one or more expressions. For instance:
 
@@ -360,6 +364,11 @@ concepts:
 
 declares that the population of Employee is derived from the population of Person by
 classifying each Person who earns some salary as an Employee.
+
+A concept's `derived_by` entries are alternative rules as well: the derived population is the
+union of the objects that the individual entries select. Every derived object is also an object
+of each concept that the derived concept extends, because the derived concept is a subtype of
+each of them.
 
 ### Requires
 
@@ -399,6 +408,11 @@ concepts:
 
 the first expression requires any value that plays the `Amount` role to be positive while the second
 requires any item that has sales in some store to be offered in that store.
+
+Each entry of a `requires` list is a separate constraint, and all of them must hold: the entries
+combine by conjunction. This applies to the `requires` list of the ontology, of a concept, and of
+a relationship. To require that at least one of several conditions holds, write them in one entry,
+joined by `OR`.
 
 ### Global identifiers
 
@@ -541,9 +555,8 @@ list (`OntologyMap` in `ontology.json`), each carrying a complete
 [core document](../core-spec/spec.md#semantic-model), with its own `version`, `name`, and at
 least one dataset, as its `semantic_model`. That list is still accepted so existing documents
 continue to validate, but it is deprecated and will be removed in a future version. New mappings
-should be written as mapping documents. Parser and converter support for standalone mapping
-documents is not yet available and will be added separately; until then, use embedded mappings
-when a tool requires them.
+should be written as mapping documents; use embedded mappings only when a converter or tool has
+not yet adopted standalone mapping documents.
 
 ### Concept mappings
 

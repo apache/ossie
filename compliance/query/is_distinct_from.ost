@@ -1,0 +1,139 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query: IS DISTINCT FROM treats NULL as a value
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# Two NULLs are not distinct, and a NULL is distinct from any value. So
+# IS DISTINCT FROM never returns NULL. Non-normative: with = or <>, a NULL
+# operand gives NULL, and a WHERE clause drops such rows. The second case
+# shows the rows that such a clause would lose.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/is_distinct_from.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Null-Safe Comparison"
+#     (L786-L794)
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# NULL against a value is distinct, and NULL against NULL is not.
+# Question: For each employee, does the commission differ from 0.00, and
+#   from NULL? Does the commission differ from 0.00 with the operands in the
+#   other order? Does the manager differ from 7839?
+# Ten employees have no commission. For them, comm_not_zero and
+# zero_not_comm are TRUE, and comm_not_null is FALSE: two NULLs are not
+# distinct. TURNER's commission is 0.00, so his comm_not_zero is FALSE. The
+# manager of JONES, BLAKE and CLARK is 7839, so their mgr_not_7839 is FALSE.
+# KING has no manager, so his mgr_not_7839 is TRUE. An engine that compares
+# with = or <> gives NULL for each NULL operand.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT empno,
+         comm IS DISTINCT FROM 0.00 AS comm_not_zero,
+         0.00 IS DISTINCT FROM comm AS zero_not_comm,
+         comm IS DISTINCT FROM NULL AS comm_not_null,
+         mgr IS DISTINCT FROM 7839 AS mgr_not_7839
+  FROM scott_model.emp
+  ORDER BY empno);
+> {_|
+SELECT
+  empno,
+  comm IS DISTINCT FROM 0.00 AS comm_not_zero,
+  0.00 IS DISTINCT FROM comm AS zero_not_comm,
+  comm IS DISTINCT FROM NULL AS comm_not_null,
+  mgr IS DISTINCT FROM 7839 AS mgr_not_7839
+FROM scott.emp
+ORDER BY
+  empno
+|_} : string
++-------+---------------+---------------+---------------+--------------+
+| empno | comm_not_zero | zero_not_comm | comm_not_null | mgr_not_7839 |
++-------+---------------+---------------+---------------+--------------+
+|  7369 | true          | true          | false         | true         |
+|  7499 | true          | true          | true          | true         |
+|  7521 | true          | true          | true          | true         |
+|  7566 | true          | true          | false         | false        |
+|  7654 | true          | true          | true          | true         |
+|  7698 | true          | true          | false         | false        |
+|  7782 | true          | true          | false         | false        |
+|  7788 | true          | true          | false         | true         |
+|  7839 | true          | true          | false         | true         |
+|  7844 | false         | false         | true          | true         |
+|  7876 | true          | true          | false         | true         |
+|  7900 | true          | true          | false         | true         |
+|  7902 | true          | true          | false         | true         |
+|  7934 | true          | true          | false         | true         |
++-------+---------------+---------------+---------------+--------------+
+
+# ----------------------------------------------------------------------------
+# A WHERE clause keeps the NULL rows.
+# Question: Which employees have a commission that is distinct from 0.00?
+# Thirteen of the 14 employees qualify: all but TURNER. Ten of them have a
+# NULL commission, and the NULL rows stay. With <> the predicate is NULL for
+# those ten rows, and only ALLEN, MARTIN and WARD would be returned.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT empno, ename
+  FROM scott_model.emp
+  WHERE comm IS DISTINCT FROM 0.00
+  ORDER BY empno);
+> {_|
+SELECT
+  empno,
+  ename
+FROM scott.emp
+WHERE
+  comm IS DISTINCT FROM 0.00
+ORDER BY
+  empno
+|_} : string
++-------+--------+
+| empno | ename  |
++-------+--------+
+|  7369 | SMITH  |
+|  7499 | ALLEN  |
+|  7521 | WARD   |
+|  7566 | JONES  |
+|  7654 | MARTIN |
+|  7698 | BLAKE  |
+|  7782 | CLARK  |
+|  7788 | SCOTT  |
+|  7839 | KING   |
+|  7876 | ADAMS  |
+|  7900 | JAMES  |
+|  7902 | FORD   |
+|  7934 | MILLER |
++-------+--------+
+
+# End is_distinct_from.ost

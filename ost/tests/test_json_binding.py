@@ -45,6 +45,10 @@ datasets:
         datatype: Integer
         expression:
           sql: COUNT(*)
+metrics:
+  - name: order
+    expression:
+      sql: '1'
 """
 
 
@@ -81,6 +85,10 @@ def test_name_that_is_not_regular_is_quoted():
         {"name": '"Order Lines"."Line ""Kind"""', "expression": '"Order Lines"."Line ""Kind"""', "sql_name": 'Line "Kind"'},
         {"name": '"Order Lines".Total', "expression": '"Order Lines".Total', "sql_name": "Total"},
     ]
+
+
+def test_reserved_word_is_quoted_in_expression():
+    assert cols({"metrics": ["order"]}, "odd_model") == [{"name": '"order"', "expression": '"order"', "sql_name": "order"}]
 
 
 def test_alias_names_its_column():
@@ -161,3 +169,26 @@ def test_execute_json_raises_section_8_errors_first():
     output = run(script, root=COMPLIANCE, script_dir=COMPLIANCE).output
     assert "> error: E_NAME_NOT_FOUND" in output
     assert "E_NAME_COLLISION" not in output
+
+
+def test_execute_json_quotes_reserved_metric_name():
+    script = """modelInline("m", {_|
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: SELECT 1 AS amount UNION ALL SELECT 2 AS amount
+    fields:
+      - name: amount
+        expression: {sql: amount}
+metrics:
+  - name: order
+    expression: {sql: SUM(orders.amount)}
+|_});
+executeJson("m", {"metrics": ["order"]});
+"""
+    output = run(script).output
+
+    assert '"expression": "\\"order\\""' in output
+    assert '"sql_name": "order"' in output
+    assert '{"\\"order\\"": 3}' in output

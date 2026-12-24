@@ -650,6 +650,7 @@ def _ost(session: Session, script: str) -> str:
         )
         # A fatal error in the script fails the script that runs it.
         session._nested_errors.extend(m for _, m in result.fatal_errors)
+        session.skipped += result.skipped
         return result.output
     except ScriptError as e:
         p = e.problems[0]
@@ -707,6 +708,7 @@ class Session:
         # Fatal errors of scripts that the current command ran with the
         # ost function.
         self._nested_errors: list[str] = []
+        self.skipped = 0
         # Whether the previous command was a successful call to skip.
         self.skip_next = False
         # Whether a command follows the one that is running.
@@ -834,7 +836,13 @@ class Session:
         if cursor is None or cursor.description is None:
             return None
         columns = tuple(d[0] for d in cursor.description)
-        if statement.type not in ROW_STATEMENTS and not (statement.type in DML_STATEMENTS and columns != ("Count",)):
+        if statement.type in DML_STATEMENTS:
+            # DuckDB's implicit changed-row result is a one-column Count
+            # table. For statements with RETURNING, rowcount is -1, so a
+            # returned Count column can be distinguished from that result.
+            if columns == ("Count",) and con.rowcount != -1:
+                return None
+        elif statement.type not in ROW_STATEMENTS:
             return None
         type_names = [str(d[1]) for d in cursor.description]
         families = []
@@ -879,6 +887,7 @@ class Session:
         """
         if self.skip_next:
             # A skipped command keeps its expected output as written.
+            self.skipped += 1
             self.skip_next = False
             return command.expected
         self._nested_errors = []
@@ -933,6 +942,7 @@ class Result:
     input: str
     output: str
     fatal_errors: tuple[tuple[int, str], ...] = ()
+    skipped: int = 0
 
     @property
     def passed(self) -> bool:
@@ -978,4 +988,4 @@ def run(
                 echo(piece)
     finally:
         session.close()
-    return Result(path, text, "".join(pieces), tuple(session.fatal_errors))
+    return Result(path, text, "".join(pieces), tuple(session.fatal_errors), session.skipped)

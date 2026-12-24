@@ -41,6 +41,7 @@ Layout
 |------|----------|
 | [`retail/retail.sql`](retail/retail.sql) | Schema and data: customers, orders, returns, visits, and tickets (Appendix B.1, B.2, B.4, B.5) |
 | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | Ossie model over `retail.sql` |
+| [`retail/retail_keys.ossie.yaml`](retail/retail_keys.ossie.yaml) | Orders and customers with computed relationship fields |
 | [`stores/stores.sql`](stores/stores.sql) | Schema and data: store_sales, store_returns, item, date_dim, store, and customers (Appendix B.3; unmatched home rows) |
 | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | Ossie model over `stores.sql` with one path from `store_sales` to `date_dim` |
 | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | Same as `stores_model`, plus `store` to `date_dim` through `closing_date_id` |
@@ -63,6 +64,11 @@ model's spelling, equal names from aliases and from an entry listed twice,
 and an error of Section 8 before an error of the binding. `a29` to `a31` use
 the `history` data and test data that violates the declared cardinality
 (Section 4; Section 6, S2): with a dimension, with a filter, and with both.
+`a32` and `a33` use the `stores` data and test a filter on a row whose join
+found no match, or a NULL value (Section 3.4): a comparison removes the row,
+and `IS DISTINCT FROM` keeps it.
+`a34` repeats `a05` with expressions on both ends of the relationship
+([Name Resolution](../../core-spec/spec.md#name-resolution)).
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -84,12 +90,15 @@ A case loads its data with `connect` and its model with `modelFile`:
 | Data | Model | Cases |
 |------|-------|-------|
 | [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
-| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `e22`, `e23` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_keys.ossie.yaml`](retail/retail_keys.ossie.yaml) | `a34` |
+| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
-and visit matches a customer, so no NULL groups arise from unmatched home rows.
+and visit matches a customer in `retail_model`. In `retail_keys`, the field
+expressions leave two orders unmatched, one with a NULL key and one with a
+non-NULL key.
 
 `retail_model` declares `customers_to_visits` from `customers`, as
 `OneToMany`, where Appendix B declares each relationship from the dataset with

@@ -1,0 +1,107 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query: STARTSWITH and ENDSWITH match literal text
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# The prefix and the suffix are text, not patterns: "_" and "%" in them match
+# only themselves. A converter that writes STARTSWITH as LIKE, with the prefix
+# followed by "%", reads them as wildcards. A converter that uses CONTAINS
+# for ENDSWITH matches text in the middle of a name. Non-normative: an
+# engine without ENDSWITH needs a rewrite, for example with a LIKE pattern,
+# and these rows show whether the rewrite escapes its input.
+# The spec does not state NULL input or an empty prefix or suffix, so the
+# case does not test them.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/starts_with_ends_with.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "String Search" (L513-L521)
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# A prefix and a suffix are matched as text.
+# Question: For each employee name, does it start with "AL", "A_", "A%" or
+#   "LL", and does it end with "N" or "%N"?
+# Only ALLEN starts with "AL", so sw_al is TRUE for ALLEN alone. No name has
+# an underscore or a percent sign, so sw_underscore and sw_percent are FALSE
+# for every row, although "A_" and "A%" as LIKE patterns match ADAMS and
+# ALLEN. "LL" occurs inside ALLEN and MILLER but starts neither, so
+# sw_inside is FALSE for them where CONTAINS would give TRUE. ALLEN and
+# MARTIN end with "N", so ew_n is TRUE for them only. JONES, KING and TURNER
+# contain an "N" that is not last, and are FALSE. ew_percent is FALSE for
+# every row.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         STARTSWITH(ename, 'AL') AS sw_al,
+         STARTSWITH(ename, 'A_') AS sw_underscore,
+         STARTSWITH(ename, 'A%') AS sw_percent,
+         STARTSWITH(ename, 'LL') AS sw_inside,
+         ENDSWITH(ename, 'N') AS ew_n,
+         ENDSWITH(ename, '%N') AS ew_percent
+  FROM scott_model.emp
+  ORDER BY ename);
+> {_|
+SELECT
+  ename,
+  STARTS_WITH(ename, 'AL') AS sw_al,
+  STARTS_WITH(ename, 'A_') AS sw_underscore,
+  STARTS_WITH(ename, 'A%') AS sw_percent,
+  STARTS_WITH(ename, 'LL') AS sw_inside,
+  ENDS_WITH(ename, 'N') AS ew_n,
+  ENDS_WITH(ename, '%N') AS ew_percent
+FROM scott.emp
+ORDER BY
+  ename
+|_} : string
++--------+-------+---------------+------------+-----------+-------+------------+
+| ename  | sw_al | sw_underscore | sw_percent | sw_inside | ew_n  | ew_percent |
++--------+-------+---------------+------------+-----------+-------+------------+
+| ADAMS  | false | false         | false      | false     | false | false      |
+| ALLEN  | true  | false         | false      | false     | true  | false      |
+| BLAKE  | false | false         | false      | false     | false | false      |
+| CLARK  | false | false         | false      | false     | false | false      |
+| FORD   | false | false         | false      | false     | false | false      |
+| JAMES  | false | false         | false      | false     | false | false      |
+| JONES  | false | false         | false      | false     | false | false      |
+| KING   | false | false         | false      | false     | false | false      |
+| MARTIN | false | false         | false      | false     | true  | false      |
+| MILLER | false | false         | false      | false     | false | false      |
+| SCOTT  | false | false         | false      | false     | false | false      |
+| SMITH  | false | false         | false      | false     | false | false      |
+| TURNER | false | false         | false      | false     | false | false      |
+| WARD   | false | false         | false      | false     | false | false      |
++--------+-------+---------------+------------+-----------+-------+------------+
+
+# End starts_with_ends_with.ost

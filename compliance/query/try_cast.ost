@@ -1,0 +1,51 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Compliance query: TRY_CAST returns NULL when conversion fails
+# Reference: core-spec/expression_language.md, Type Conversion Functions
+#
+# TRY_CAST is recommended. A failed conversion of ALLEN must keep
+# the row. The numeric string and the NULL input are controls.
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+executeExpand(
+  SELECT empno,
+         TRY_CAST(CASE WHEN empno = 7369 THEN '42'
+                       WHEN empno = 7499 THEN ename
+                       ELSE NULL END AS INTEGER) AS converted
+  FROM scott_model.emp
+  WHERE empno IN (7369, 7499, 7521)
+  ORDER BY empno);
+> {_|
+SELECT
+  empno,
+  TRY_CAST(CASE WHEN empno = 7369 THEN '42' WHEN empno = 7499 THEN ename ELSE NULL END AS INT) AS converted
+FROM scott.emp
+WHERE
+  empno IN (7369, 7499, 7521)
+ORDER BY
+  empno
+|_} : string
++-------+-----------+
+| empno | converted |
++-------+-----------+
+|  7369 |        42 |
+|  7499 |           |
+|  7521 |           |
++-------+-----------+
