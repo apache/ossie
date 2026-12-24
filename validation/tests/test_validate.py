@@ -1569,6 +1569,11 @@ def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
         ("ARRAY[1, 2]", "POSTGRES"),
         ("x[1]", "POSTGRES"),
         ("{'a': 1}", "POSTGRES"),
+        ("x ->> 'a'", "POSTGRES"),
+        ("x -> 'a'", "POSTGRES"),
+        ("x ISNULL", "POSTGRES"),
+        ("x NOTNULL", "POSTGRES"),
+        ("x IS UNKNOWN", "POSTGRES"),
         ("SUM(amount) FILTER (amount > 0)", "DUCKDB"),
         ("x LIKE 'a!%' ESCAPE '!'", "POSTGRES"),
         ("*", "POSTGRES"),
@@ -1623,10 +1628,27 @@ def test_case_separator_check_is_portable_only() -> None:
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
-    ["COUNT(*)", "COUNT(source.*)", "a * b", "'a::b'", "x -- a::b", "ARRAY(1, 2)", "STRUCT(1, 2)", "'[a]'", '"a[b]"'],
+    [
+        "COUNT(*)",
+        "COUNT(source.*)",
+        "a * b",
+        "'a::b'",
+        "x -- a::b",
+        "ARRAY(1, 2)",
+        "STRUCT(1, 2)",
+        "'[a]'",
+        '"a[b]"',
+        "'a->>b'",
+        "'a->b'",
+        "x -- a->>b",
+        "x IS NULL",
+        "x IS NOT NULL",
+        '"ISNULL"',
+        '"UNKNOWN"',
+    ],
 )
 def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) -> None:
-    # `*` as a function's argument is valid, `::` or `[` inside a string, a
+    # `*` as a function's argument is valid, `::`, `[` or `->` inside a string, a
     # quoted name or a comment is no vendor syntax, and the grammar reads
     # ARRAY(...) and STRUCT(...) as ordinary calls.
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
@@ -1944,6 +1966,17 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         ('""', "quoted identifier cannot be empty"),
         ('x.""', "quoted identifier cannot be empty"),
         ('sum("")', "quoted identifier cannot be empty"),
+        (
+            "x ->> 'a'",
+            "'->' and '->>' JSON operators are not part of OSSIE_SQL_2026",
+        ),
+        (
+            "x -> 'a'",
+            "'->' and '->>' JSON operators are not part of OSSIE_SQL_2026",
+        ),
+        ("x ISNULL", "ISNULL is not part of OSSIE_SQL_2026; write IS NULL"),
+        ("x NOTNULL", "NOTNULL is not part of OSSIE_SQL_2026; write IS NOT NULL"),
+        ("x IS UNKNOWN", "UNKNOWN is not part of OSSIE_SQL_2026"),
     ],
     ids=[
         "interval-add",
@@ -2007,6 +2040,11 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         "empty-quoted-identifier",
         "empty-quoted-after-dot",
         "empty-quoted-function-arg",
+        "json-darrow",
+        "json-arrow",
+        "isnull",
+        "notnull",
+        "is-unknown",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
