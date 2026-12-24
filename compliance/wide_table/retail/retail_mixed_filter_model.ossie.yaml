@@ -1,0 +1,65 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# yaml-language-server: $schema=../../../core-spec/ossie-schema.json
+#
+# e34 uses the orders and customers of retail_model (Section 5.2).
+# Keep this metric on its own so only it can cause the expected error.
+
+version: 0.3.0.dev0
+name: retail_mixed_filter_model
+description: The aggregate filter reads both orders and customers
+datasets:
+  - name: customers
+    source: retail.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        datatype: String
+        expression:
+          sql: customer_id
+
+  - name: orders
+    source: retail.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        datatype: String
+        expression:
+          sql: order_id
+      - name: customer_id
+        datatype: String
+        expression:
+          sql: customer_id
+      - name: amount
+        datatype: Integer
+        expression:
+          sql: amount
+
+relationships:
+  - name: orders_to_customers
+    from: orders
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+
+metrics:
+  - name: c1_small_orders_via_customers
+    description: Rejected, the aggregate filter reads a field of customers
+    datatype: Integer
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE orders.amount < 200 AND customers.customer_id = 'C1')

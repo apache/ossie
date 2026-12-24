@@ -41,6 +41,8 @@ Layout
 |------|----------|
 | [`retail/retail.sql`](retail/retail.sql) | Schema and data: customers, orders, returns, visits, and tickets (Appendix B.1, B.2, B.4, B.5) |
 | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | Ossie model over `retail.sql` |
+| [`retail/retail_mixed_filter_model.ossie.yaml`](retail/retail_mixed_filter_model.ossie.yaml) | Aggregate filter on orders and customers |
+| [`retail/retail_foreign_filter_model.ossie.yaml`](retail/retail_foreign_filter_model.ossie.yaml) | Aggregate filter on customers alone |
 | [`stores/stores.sql`](stores/stores.sql) | Schema and data: store_sales, store_returns, item, date_dim, store, and customers (Appendix B.3; unmatched home rows) |
 | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | Ossie model over `stores.sql` with one path from `store_sales` to `date_dim` |
 | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | Same as `stores_model`, plus `store` to `date_dim` through `closing_date_id` |
@@ -66,6 +68,11 @@ the `history` data and test data that violates the declared cardinality
 `a32` and `a33` use the `stores` data and test a filter on a row whose join
 found no match, or a NULL value (Section 3.4): a comparison removes the row,
 and `IS DISTINCT FROM` keeps it.
+`a35`, `e34`, and `e35` test the `FILTER` on `SUM(orders.amount)` (Section 5.2).
+The predicate reads only `orders` in `a35`, both `orders` and `customers`
+in `e34`, and only `customers` in `e35`. The last two cases raise
+`E_AMBIGUOUS_MEASURE_GRAIN` (Section 8, row 12). Row 9 applies to the
+query's `filters` list.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -86,7 +93,9 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `a35`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_mixed_filter_model.ossie.yaml`](retail/retail_mixed_filter_model.ossie.yaml) | `e34` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_foreign_filter_model.ossie.yaml`](retail/retail_foreign_filter_model.ossie.yaml) | `e35` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
@@ -98,6 +107,13 @@ and visit matches a customer, so no NULL groups arise from unmatched home rows.
 `OneToMany`, where Appendix B declares each relationship from the dataset with
 the reference. A step crosses it from `visits` to `customers`, so the paths are
 those of Appendix B.
+
+In `a35` and `e34`, `orders.customer_id` and `customers.customer_id`
+form the join key, but only `orders.customer_id` belongs to the dataset
+that `SUM` reads. Cases `e34` and `e35` each have their own model.
+Both expect the same error code, so a check of the whole model could
+otherwise report the error for the wrong metric. As with the other
+error cases, the model must load before the query can test the error.
 
 The `stores` data matches Appendix B.3 without the closing-date relationship.
 Sale SS4 has a NULL `customer_id`, and customer C3 has a NULL `region`, so a
