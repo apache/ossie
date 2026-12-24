@@ -462,6 +462,45 @@ def test_measure_join_using_column_in_subqueries(subquery, catalog, connection):
     assert connection.execute(expand(query, catalog)).fetchall() == [(40, 10, 0)]
 
 
+@pytest.mark.parametrize("keys", ["e.deptno, d.deptno", "d.deptno, e.deptno"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        # No output is named deptno: the USING column.
+        "SELECT d.dname, AGG(e.emp_count) {source} ORDER BY deptno DESC",
+        # A term that is only a name: the output of that name, even in parentheses.
+        "SELECT e.deptno AS deptno, d.dname, AGG(e.emp_count) {source} ORDER BY (deptno) NULLS FIRST, 2",
+        "SELECT DISTINCT ON (deptno) e.deptno AS deptno, d.dname, AGG(e.emp_count) {source} ORDER BY deptno, 2",
+        # A name inside a larger term: the USING column.
+        "SELECT e.deptno AS deptno, d.dname, AGG(e.emp_count) {source} ORDER BY deptno + 0 NULLS FIRST, 2",
+        "SELECT DISTINCT ON (deptno + 0) e.deptno AS deptno, d.dname, AGG(e.emp_count) {source} ORDER BY deptno + 0, 2",
+    ],
+)
+def test_measure_join_using_column_in_order_by_and_distinct_on(query, keys, catalog, connection):
+    # With two departments without employees, e.deptno is NULL in two groups.
+    connection.execute("INSERT INTO scott.dept VALUES (50, 'EMPTY', 'NOWHERE')")
+    source = f"FROM scott_model.dept d LEFT JOIN scott_model.emp e USING (deptno) GROUP BY {keys}, d.dname"
+    query = query.format(source=source)
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.emp_count)", "COUNT(e.empno)")
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+def test_measure_join_using_column_in_order_by_subquery(catalog, connection):
+    # DuckDB rejects the plain query: deptno is not a grouping key in the subquery.
+    query = """
+        SELECT d.dname, AGG(e.emp_count)
+        FROM scott_model.dept d LEFT JOIN scott_model.emp e USING (deptno)
+        GROUP BY e.deptno, d.deptno, d.dname
+        ORDER BY (SELECT COUNT(*) FROM scott.salgrade WHERE grade < deptno / 10) DESC
+    """
+    assert connection.execute(expand(query, catalog)).fetchall() == [
+        ("OPERATIONS", 0),
+        ("SALES", 6),
+        ("RESEARCH", 5),
+        ("ACCOUNTING", 3),
+    ]
+
+
 def test_measure_join_compound_group_key_rewrite_respects_subquery_scope(catalog, connection):
     query = (
         "SELECT e.deptno + 1 AS group_key, AGG(e.sum_sal) AS total "
