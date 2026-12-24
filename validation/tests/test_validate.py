@@ -1645,6 +1645,10 @@ def test_case_separator_check_is_portable_only() -> None:
         "x IS NOT NULL",
         '"ISNULL"',
         '"UNKNOWN"',
+        "isnull",
+        "t.notnull",
+        "ISNULL(a, b)",
+        "unknown",
     ],
 )
 def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) -> None:
@@ -1977,6 +1981,7 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         ("x ISNULL", "ISNULL is not part of OSSIE_SQL_2026; write IS NULL"),
         ("x NOTNULL", "NOTNULL is not part of OSSIE_SQL_2026; write IS NOT NULL"),
         ("x IS UNKNOWN", "UNKNOWN is not part of OSSIE_SQL_2026"),
+        ("x IS NOT UNKNOWN", "UNKNOWN is not part of OSSIE_SQL_2026"),
     ],
     ids=[
         "interval-add",
@@ -2045,6 +2050,7 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         "isnull",
         "notnull",
         "is-unknown",
+        "is-not-unknown",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
