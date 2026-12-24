@@ -17,9 +17,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import math
 import re
+import threading
 from collections.abc import Iterator
 from enum import Enum
 from typing import Annotated, Any, Literal, Self
@@ -62,6 +65,31 @@ _JSON_TYPES = (bool, int, float, str, dict, list)
 # Properties whose value is an open object of arbitrary JSON.
 _JSON_OBJECTS = frozenset({"data", "annotations"})
 
+_sqlglot_probe = threading.local()
+
+
+class _SqlglotProbeFilter(logging.Filter):
+    """Hold back sqlglot warnings while this thread probes an expression."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR:
+            return True
+        return not getattr(_sqlglot_probe, "depth", 0)
+
+
+if sqlglot is not None:
+    logging.getLogger("sqlglot").addFilter(_SqlglotProbeFilter())
+
+
+@contextlib.contextmanager
+def _quiet_sqlglot():
+    depth = getattr(_sqlglot_probe, "depth", 0)
+    _sqlglot_probe.depth = depth + 1
+    try:
+        yield
+    finally:
+        _sqlglot_probe.depth = depth
+
 
 def _expression_is_empty(expression: str) -> bool:
     """Whether an expression holds nothing, matching `validate.expression_is_empty`.
@@ -72,7 +100,8 @@ def _expression_is_empty(expression: str) -> bool:
     if sqlglot is None:
         return not expression.strip()
     try:
-        return all(statement is None for statement in sqlglot.parse(expression))
+        with _quiet_sqlglot():
+            return all(statement is None for statement in sqlglot.parse(expression))
     except Exception:
         return False
 
@@ -83,7 +112,15 @@ def _reject_empty_expression(expression: str) -> str:
     return expression
 
 
+def _reject_blank(expression: str) -> str:
+    if not expression.strip():
+        raise ValueError("expression is empty")
+    return expression
+
+
 NonEmptyExpression = Annotated[str, Field(min_length=1), AfterValidator(_reject_empty_expression)]
+# A dialect entry is opaque, so its comment syntax is unknown: only whitespace is empty.
+OpaqueExpression = Annotated[str, Field(min_length=1), AfterValidator(_reject_blank)]
 
 
 def _cyclic(path: str) -> ValueError:
@@ -376,7 +413,7 @@ class OssieDialectExpression(BaseModel):
 
     # Free-form; see OssieDialect for the well-known values.
     dialect: str = Field(min_length=1)
-    expression: NonEmptyExpression
+    expression: OpaqueExpression
 
 
 class OssieExpression(BaseModel):

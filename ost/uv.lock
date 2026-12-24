@@ -27,7 +27,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8.0" }]
+dev = [
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "sqlglot", specifier = ">=30.19.0" },
+]
 
 [[package]]
 name = "apache-ossie-ost"
