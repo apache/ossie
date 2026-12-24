@@ -2265,6 +2265,46 @@ def test_cast_and_is_null_are_not_an_alias_root(expression: str, dialect: str) -
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(v AS DECIMAL(10 2,1))",
+        "CAST(v AS DECIMAL(10,2 2))",
+        "TRY_CAST(v AS DECIMAL(10 /* , */ 2))",
+        "CAST(v AS VARCHAR(1 2))",
+        "SUM(CAST(v AS DECIMAL(10, 2 /* gap */ 3)))",
+        "CAST(CAST(v AS DECIMAL(10 2)) AS INTEGER)",
+    ],
+)
+def test_portable_invalid_cast_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: missing comma between numeric type parameters"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(v AS DECIMAL(10,2))",
+        "TRY_CAST(v AS DECIMAL(10 /* 2 */, 2))",
+        "CAST(v AS VARCHAR(10))",
+        "CAST(CAST(v AS DECIMAL(10, 2)) AS INTEGER)",
+        "CAST('10 2' AS VARCHAR)",
+        'CAST("10 2" AS INTEGER)',
+        "'AS DECIMAL(10 2)'",
+    ],
+)
+def test_portable_valid_cast_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_cast_parameters_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(v AS DECIMAL(10 2,1))", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
     """Reject an Alias root in ANSI_SQL; #777 only walks aliases in OSSIE_SQL_2026."""
     dataset = {
