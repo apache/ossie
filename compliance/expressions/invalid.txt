@@ -35,6 +35,17 @@ CAST(x AS)
 order_date + INTERVAL '7 days'
 DATE_ADD(d, INTERVAL 7 DAY)
 
+# Each comma must follow a list item
+x IN (,1, 9)
+x NOT IN (1,,9)
+SUM(,x)
+COUNT(DISTINCT ,x)
+COALESCE(x,,,9)
+SUM(x) OVER (PARTITION BY ,y)
+ROW_NUMBER() OVER (ORDER BY x,,y)
+PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ,x)
+CAST(x AS DECIMAL(,2))
+
 # DISTINCT needs an argument
 SUM(DISTINCT)
 COUNT(DISTINCT)
@@ -78,6 +89,16 @@ x IS NOT DISTINCT FROM NOT a
 2 % NOT flag
 - NOT a
 + NOT a
+
+# A window frame has one bound after ROWS or RANGE, or two after BETWEEN (OssieExpression.g4, frameClause)
+SUM(x) OVER (ORDER BY x ROWS)
+SUM(x) OVER (ROWS)
+SUM(x) OVER (PARTITION BY y range)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN UNBOUNDED PRECEDING AND)
+SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND)
 
 # Only ROWS and RANGE introduce portable window frames
 SUM(x) OVER (ORDER BY x GROUPS 2)
