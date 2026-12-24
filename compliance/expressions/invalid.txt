@@ -50,6 +50,12 @@ ROW_NUMBER() OVER (ORDER BY x,,y)
 PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ,x)
 CAST(x AS DECIMAL(,2))
 
+# Numeric type parameters are separated by commas (OssieExpression.g4, dataType)
+CAST(x AS DECIMAL(10 2, 1))
+CAST(x AS DECIMAL(10 .2))
+CAST(x AS DECIMAL(1.2.3))
+CAST(x AS DECIMAL(.5.3))
+
 # DISTINCT needs an argument
 SUM(DISTINCT)
 COUNT(DISTINCT)

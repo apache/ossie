@@ -2056,16 +2056,27 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if ident.args.get("quoted") and ident.this == "":
                 return f"[SQL] {context}: quoted identifier cannot be empty"
 
-    # SQLGlot can discard the second number in DECIMAL(10 2, 1).
-    # Inspect the original arguments of AS type(...) before normalization.
+    # SQLGlot can discard the second number in DECIMAL(10 2, 1), or merge it
+    # into the first in DECIMAL(10 .2). Inspect the original arguments of
+    # AS type(...) before normalization. SQLGlot splits the grammar's NUMBER
+    # .5 into DOT and NUMBER. That form has no second dot, so .5.3 is two numbers.
     for i, token in enumerate(tokens):
         if token.token_type != TokenType.ALIAS or i + 2 >= len(tokens) or tokens[i + 2].token_type != TokenType.L_PAREN:
             continue
         for j in range(i + 3, len(tokens)):
             kind = tokens[j].token_type
-            if kind not in (TokenType.NUMBER, TokenType.COMMA):
+            previous = tokens[j - 1].token_type
+            if kind == TokenType.COMMA:
+                continue
+            if kind == TokenType.DOT and j + 1 < len(tokens) and tokens[j + 1].token_type == TokenType.NUMBER:
+                adjacent = previous == TokenType.NUMBER
+            elif kind == TokenType.NUMBER and previous == TokenType.DOT:
+                adjacent = "." in tokens[j].text
+            elif kind == TokenType.NUMBER:
+                adjacent = previous == TokenType.NUMBER
+            else:
                 break
-            if kind == TokenType.NUMBER and tokens[j - 1].token_type == TokenType.NUMBER:
+            if adjacent:
                 return f"[SQL] {context}: missing comma between numeric type parameters"
 
     for name, construct in _NON_PORTABLE_NODES:

@@ -2274,6 +2274,13 @@ def test_cast_and_is_null_are_not_an_alias_root(expression: str, dialect: str) -
         "CAST(v AS VARCHAR(1 2))",
         "SUM(CAST(v AS DECIMAL(10, 2 /* gap */ 3)))",
         "CAST(CAST(v AS DECIMAL(10 2)) AS INTEGER)",
+        "CAST(v AS DECIMAL(10 .2))",
+        "CAST(v AS DECIMAL(10 .2, 1))",
+        "CAST(v AS DECIMAL(10, 2 .5))",
+        "TRY_CAST(v AS DECIMAL(10 /* , */ .2))",
+        "CAST(v AS DECIMAL(1.2.3))",
+        "CAST(v AS DECIMAL(.5 2))",
+        "CAST(v AS DECIMAL(.5.3))",
     ],
 )
 def test_portable_invalid_cast_parameters(expression: str) -> None:
@@ -2290,6 +2297,8 @@ def test_portable_invalid_cast_parameters(expression: str) -> None:
         "TRY_CAST(v AS DECIMAL(10 /* 2 */, 2))",
         "CAST(v AS VARCHAR(10))",
         "CAST(CAST(v AS DECIMAL(10, 2)) AS INTEGER)",
+        "CAST(v AS DECIMAL(10, .5))",
+        "CAST(v AS DECIMAL(.5e3))",
         "CAST('10 2' AS VARCHAR)",
         'CAST("10 2" AS INTEGER)',
         "'AS DECIMAL(10 2)'",
