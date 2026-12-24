@@ -169,6 +169,32 @@ def _metric_owners(document):
     return {name: frozenset(datasets) for name, datasets in owners.items()}
 
 
+# Fold only plain SQL text. Keep delimited identifiers and string literals
+# verbatim, including doubled delimiters. A comment, dollar string, escape
+# or unfinished quote makes the source dialect-dependent, so compare it as-is.
+_SOURCE_TOKEN = re.compile(
+    r"""(?P<plain>[A-Za-z0-9_.,*()=<>+!|:;/\s-]+)"""
+    r"""|'(?:[^'\\]|'')*'|"(?:[^"\\]|"")*"|`(?:[^`\\]|``)*`|\[(?:[^\]]|\]\])*\]"""
+)
+
+
+def _query_source_key(text):
+    parts = []
+    pos = 0
+    while pos < len(text):
+        match = _SOURCE_TOKEN.match(text, pos)
+        if not match:
+            return text
+        token = match.group()
+        if match.lastgroup == "plain":
+            if "--" in token or "/*" in token:
+                return text
+            token = token.lower()
+        parts.append(token)
+        pos = match.end()
+    return "".join(parts)
+
+
 def _source_key(dataset):
     source = dataset.get("source")
     if isinstance(source, dict):
@@ -177,15 +203,8 @@ def _source_key(dataset):
     text = str(source or "").strip()
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*", text):
         return text.lower()
-    # A simple SELECT can differ only in keyword or unquoted name case.
-    # Leave quoted text, dollar strings, comments and dialect escapes intact.
-    if (
-        re.match(r"(?i)(?:SELECT|WITH)\b", text)
-        and re.fullmatch(r"[A-Za-z0-9_.,*()=<>+/\s-]+", text)
-        and "--" not in text
-        and "/*" not in text
-    ):
-        return text.lower()
+    if re.match(r"(?i)(?:SELECT|WITH)\b", text):
+        return _query_source_key(text)
     return text
 
 
