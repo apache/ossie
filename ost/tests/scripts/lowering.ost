@@ -62,6 +62,9 @@ datasets:
         datatype: Boolean
         expression:
           sql: is_urgent
+      - name: flag
+        expression:
+          sql: is_urgent
     metrics:
       - name: total_revenue
         expression:
@@ -900,6 +903,14 @@ lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(
 > error: E_INVALID_QUERY: filter is not a boolean expression: COALESCE(orders.amount, 0)
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.amount, 0)"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: NULLIF(orders.amount, 0)
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.is_urgent, orders.amount)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  NULLIF(orders.is_urgent, orders.amount)
+|_} : string
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount)"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: SUM(orders.amount)
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.is_urgent"]});
@@ -910,6 +921,8 @@ FROM shop_model.orders
 WHERE
   orders.is_urgent
 |_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.flag"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.flag
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NOT orders.is_urgent"]});
 > {_|
 SELECT

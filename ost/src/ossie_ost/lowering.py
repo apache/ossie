@@ -205,9 +205,10 @@ def _is_condition(node: exp.Expression) -> bool:
     """Whether an expression can be a boolean condition, by its form.
 
     A window is a condition so that row 8 reports it. ``CASE``, ``COALESCE``,
-    ``NULLIF``, ``IF`` and ``NVL2`` are conditions only when each result is.
-    A bare column is a condition by form; ``_check_filter`` rejects it when
-    the field's datatype is not Boolean.
+    ``IF`` and ``NVL2`` are conditions only when each result is. ``NULLIF``
+    is a condition when its first argument is; the compared value is not a
+    result. A bare column is a condition by form; ``_check_filter`` rejects
+    it when the field's datatype is not Boolean.
     """
     while isinstance(node, exp.Paren):
         node = node.this
@@ -246,9 +247,7 @@ def _is_condition(node: exp.Expression) -> bool:
         args = [node.this, *node.expressions]
         return all(part is not None and _is_condition(part) for part in args)
     if isinstance(node, exp.Nullif):
-        return (
-            node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
-        )
+        return node.this is not None and _is_condition(node.this)
     return False
 
 
@@ -293,8 +292,8 @@ def _condition_columns(node: exp.Expression) -> list[exp.Column]:
             if part is not None:
                 columns.extend(_condition_columns(part))
         return columns
-    if isinstance(node, exp.Nullif) and node.this is not None and node.expression is not None:
-        return _condition_columns(node.this) + _condition_columns(node.expression)
+    if isinstance(node, exp.Nullif) and node.this is not None:
+        return _condition_columns(node.this)
     return []
 
 
