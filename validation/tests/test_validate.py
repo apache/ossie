@@ -1607,9 +1607,45 @@ def test_portable_function_requires_its_closing_parenthesis(expression: str) -> 
     assert error == "[SQL] ctx: parentheses are unbalanced, close each '(' with ')'"
 
 
+_NONPORTABLE_SQL_DIALECTS = sorted(set(_VALIDATE.SQLGLOT_DIALECTS) - {_VALIDATE.PORTABLE_DIALECT})
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-def test_parenthesis_check_is_portable_only() -> None:
-    assert _VALIDATE.validate_sql_expression("CAST(x AS INT", "DUCKDB", "ctx") is None
+@pytest.mark.parametrize("dialect", _NONPORTABLE_SQL_DIALECTS)
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(x AS INT)",
+        "TRY_CAST(x AS VARCHAR(20))",
+        "EXTRACT(YEAR FROM order_date)",
+        "SUBSTRING(name, 1, 2)",
+    ],
+)
+def test_every_sql_dialect_requires_the_closing_parenthesis(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+    error = _VALIDATE.validate_sql_expression(expression[:-1], dialect, "ctx")
+    assert error == "[SQL] ctx: parentheses are unbalanced, close each '(' with ')'"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialect", "expression"),
+    [
+        ("BIGQUERY", "CONCAT(`weird(col`, name)"),
+        ("DATABRICKS", "CONCAT(`weird(col`, name)"),
+        ("CLICKHOUSE", "concat('a', name) # trailing ( comment"),
+        ("SNOWFLAKE", "CONCAT($$a (b$$, name)"),
+        ("POSTGRES", "CONCAT($$a (b$$, name)"),
+    ],
+)
+def test_parenthesis_check_reads_the_dialect_quoting(dialect: str, expression: str) -> None:
+    # sqlglot's default tokenizer would count the '(' in each of these.
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_parenthesis_check_skips_non_sql_dialects() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(x AS INT", "TABLEAU", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
