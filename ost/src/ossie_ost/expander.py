@@ -536,11 +536,27 @@ def _expand_select(
     output = _project_measures(select, alias, measures, result)
     if top:
         _hide_source_columns(select, measures)
+    if output and _passed_column_aliases(select):
+        raise ValueError("use AS in the SELECT list instead of a column list when a subquery or CTE carries measures")
     if output and select.args.get("distinct"):
         raise ValueError("DISTINCT over unevaluated measure " + ", ".join(output))
     if output and (set_op := _enclosing_set_operator(select)) is not None:
         raise ValueError(f"{_set_operator_label(set_op)} over unevaluated measure " + ", ".join(output))
     return output
+
+
+def _passed_column_aliases(select: exp.Select) -> list[str]:
+    """Return a column-list alias on the CTE or derived table of ``select``.
+
+    ``AS t(a, b)`` and ``WITH t(a, b) AS (...)`` name outputs by position.
+    Measure projection drops measures and appends their inputs, so that
+    list would rename the wrong columns. ``_expand_pivot`` rejects the
+    same form.
+    """
+    parent = select.parent
+    if isinstance(parent, (exp.Subquery, exp.CTE)):
+        return parent.alias_column_names
+    return []
 
 
 def _enclosing_set_operator(select: exp.Select) -> exp.Union | exp.Intersect | exp.Except | None:
