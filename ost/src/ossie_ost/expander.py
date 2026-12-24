@@ -1080,9 +1080,37 @@ def _expand_join(
 
     comparison_keys = {id(key): comparison_key(key) for key in keys}
 
-    def replace_keys(node: exp.Expression) -> exp.Expression:
+    # With both inputs grouped, a USING column refers to the preserved
+    # side even if the other key got the column name in "spine".
+    using_keys: dict[str, str] = {}
+    join = select.args["joins"][0]
+    if len(relations) == 2 and join.side in ("LEFT", "RIGHT"):
+        left, right = (relation.alias_or_name.lower() for relation in relations)
+        preserved = left if join.side == "LEFT" else right
+        for field in join.args.get("using") or []:
+            field_name = field.name.lower()
+            by_table = {
+                column.table.lower(): name
+                for key, name in zip(keys, names, strict=True)
+                if isinstance(column := key.unnest(), exp.Column) and column.name.lower() == field_name
+            }
+            if left in by_table and right in by_table:
+                using_keys[field_name] = by_table[preserved]
+
+    def is_using_column(node: exp.Expression) -> bool:
+        return isinstance(node, exp.Column) and not node.table and node.name.lower() in using_keys
+
+    def replace_keys(node: exp.Expression, clause: str) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
+        # ORDER BY can refer to a SELECT alias.
+        if clause != "order" and is_using_column(node):
+            name = using_keys[node.name.lower()]
+            if node.parent_select is not select:
+                # A subquery can define a local alias even without a FROM clause.
+                outer_keys[id(node)] = name
+                return node
+            return exp.column(name, spine_alias)
         for key, name in zip(keys, names, strict=True):
             if node == key and not any(may_bind_locally(column) for column in node.find_all(exp.Column)):
                 ref = exp.column(name, spine_alias)
@@ -1102,11 +1130,13 @@ def _expand_join(
         for child in value if isinstance(value, list) else [value]:
             if child is None:
                 continue
-            new = child.transform(replace_keys, copy=False)
+            column = child.unnest()
+            original = column if is_using_column(column) else child
+            new = child.transform(replace_keys, arg, copy=False)
             # A SELECT item that is a grouping key keeps its output name,
             # such as customer_id rather than g2.
-            if arg == "expressions" and isinstance(child, exp.Column) and new.alias_or_name != child.alias_or_name:
-                new = exp.alias_(new, child.this.copy())
+            if arg == "expressions" and isinstance(original, exp.Column) and new.unnest().alias_or_name != original.alias_or_name:
+                new = exp.alias_(new, original.this.copy())
             if new is not child:
                 child.replace(new)
 
