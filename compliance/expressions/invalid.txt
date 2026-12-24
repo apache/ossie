@@ -24,6 +24,8 @@ SUM(
 (a
 a b
 CASE WHEN a THEN b
+CASE WHEN a b END
+CASE x WHEN 1 2 END
 x BETWEEN 1
 x IN ()
 SELECT a FROM t
