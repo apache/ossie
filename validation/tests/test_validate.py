@@ -2273,6 +2273,9 @@ def _parse_ossie_sql(expression: str):
         "SUM(x) FILTER (WHERE v NOT NULL)",
         "NULL NOT NULL",
         "v is not /* gap */ not null",
+        "rows NOT NULL",
+        "range NOT NULL",
+        "SUM(x) OVER (ORDER BY y ROWS BETWEEN (v NOT NULL) PRECEDING AND CURRENT ROW)",
     ],
 )
 def test_portable_invalid_null_predicate(expression: str) -> None:
@@ -2306,6 +2309,10 @@ def test_portable_invalid_null_predicate(expression: str) -> None:
         "x IS NOT DISTINCT FROM NULL",
         "x IS /* NOT */ NOT NULL",
         "NOT (x IS NULL)",
+        "SUM(x) OVER (ORDER BY y ROWS NOT NULL PRECEDING)",
+        "SUM(x) OVER (ORDER BY y range not not null following)",
+        "SUM(x) OVER (ORDER BY y ROWS BETWEEN NOT NULL PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY y RANGE BETWEEN CURRENT ROW AND NOT NULL FOLLOWING)",
     ],
 )
 def test_portable_valid_null_predicate(expression: str) -> None:

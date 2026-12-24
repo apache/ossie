@@ -2017,6 +2017,15 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     reads ``x IS NOT NULL`` and ``x NOT IN (1, 2)`` as a Not above the
     predicate, not in one of its operands. Three of those slots are read from
     the tokens, because sqlglot does not keep them as they were written.
+
+    A NULL predicate is ``x IS NULL`` or ``x IS NOT NULL`` (OssieExpression.g4,
+    ``valueExpr IS NOT? NULL``). sqlglot also reads ``x NOT NULL`` as
+    ``x IS NOT NULL`` and accepts ``x IS NOT NOT NULL``, so both are rejected
+    from the tokens. Where an operand starts, ``NOT NULL`` is prefix negation
+    and stays valid: at the start of the text, or after a token such as ``(``,
+    a comma, ``AND``, ``OR``, a ``CASE`` keyword or ``BETWEEN``. ``ROWS`` and
+    ``RANGE`` count only before a frame bound (``ROWS NOT NULL PRECEDING``),
+    since a column may be named ``rows``.
     """
     if not SQLGLOT_AVAILABLE or not hasattr(tree, "find_all"):
         return None
@@ -2194,8 +2203,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         previous = tokens[start - 1].token_type
         if previous == TokenType.IS and i == start + 1:
             continue
+        # A frame bound is an expression too, as in ROWS NOT NULL PRECEDING.
+        # A column may be named rows or range, so ROWS and RANGE start one
+        # only when PRECEDING or FOLLOWING comes after NULL.
+        if (
+            previous in (TokenType.ROWS, TokenType.RANGE)
+            and i + 1 < len(tokens)
+            and tokens[i + 1].text.upper() in ("PRECEDING", "FOLLOWING")
+        ):
+            continue
         if previous not in (
             TokenType.L_PAREN,
+            TokenType.BETWEEN,
             TokenType.COMMA,
             TokenType.AND,
             TokenType.OR,
