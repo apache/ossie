@@ -170,7 +170,7 @@ Each relationship that is declared under a concept conforms to the following sch
 | `roles` | list | No | List of additional roles in this relationship |
 | `derived_by` | list | No | Expressions that derive links of this relationship; each must be non-empty and listed once |
 | `requires` | list | No | Expressions that constrain this relationship's population; each must be non-empty and listed once |
-| `verbalizes` | list | Yes | Patterns describing how to verbalize links; each must be non-empty and listed once |
+| `verbalizes` | list | Yes | Patterns describing how to verbalize links; each must be non-empty, listed once, and name every role once (see [Roles](#roles)) |
 | `iri` | string | No | Optional [global identifier](#global-identifiers) of this relationship; must be non-empty when present |
 | `annotations` | object | No | Open set of annotations for data not covered by this spec (see [Annotations](#annotations)) |
 
@@ -260,6 +260,11 @@ concepts:
 
 the role name `destination` distinguishes the second `Store`-playing role from the first in
 this relationship.
+
+Each `verbalizes` pattern names every role of its relationship exactly once, in any order:
+`{Player}` for a role without a name, the first role included, and `{Player:name}` for a named
+role. So `{Store:destination} receives shipments from {Store} in {NrDays}` is another valid
+pattern for `Store.ships_to_in_days`, while `{Store} ships to {Store} in {NrDays}` is not.
 
 Expressions that are used to define derived_by rules and requires constraints will refer to
 roles by name -- the name defaulting to the concept that plays the role unless an explicit
@@ -755,6 +760,8 @@ though `Store` plays a role in three of the relationships.
   - Breaking: names, IRIs, prefix IRIs and expressions can no longer be empty strings.
   - Breaking: `extends`, `identify_by`, `verbalizes`, and `requires` and `derived_by` wherever
     they appear, list each entry once; a repeated name or expression is no longer accepted.
+  - Breaking: each `verbalizes` pattern names every role of its relationship once, as
+    `{Player}` or `{Player:name}`.
   - Core ontology structure: Concepts, relationships, and business rules (requires and derived_by)
   - Schema mappings from one or more logical models into an ontology
   - Optional IRIs on concepts and relationships, with namespace prefixes declared at the top level

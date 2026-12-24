@@ -3630,13 +3630,19 @@ def _concept(name: str, **fields) -> dict:
     return {"name": name, "type": "EntityType", **fields}
 
 
-def _ontology_relationship(name: str, role: str, **fields) -> dict:
+def _ontology_relationship(name: str, role: str, owner: str = "Order", **fields) -> dict:
     return {
         "name": name,
         "roles": [{"concept": role}],
-        "verbalizes": [f"{{x}} {name} {{{role}}}"],
+        "verbalizes": [f"{{{owner}}} {name} {{{role}}}"],
         **fields,
     }
+
+
+def _reading(owner: str, roles: list[dict] | None) -> str:
+    """Return a verbalizes pattern that names the implicit role and each of roles once."""
+    placeholders = [f"{{{r['concept']}:{r['name']}}}" if "name" in r else f"{{{r['concept']}}}" for r in roles or []]
+    return " ".join([f"{{{owner}}}", "has", *placeholders])
 
 
 _UNPARSED = "[Reference] Warning: this validator has no parser for derived_by and requires; {} not syntax-checked"
@@ -3666,7 +3672,7 @@ def test_derived_by_and_requires_expressions_are_counted_in_one_warning() -> Non
         "total", "Integer", derived_by=["Order.net + Order.tax", "Order.gross"], requires=["Integer >= 0"]
     )
     order = _concept("Order", derived_by=["EXISTS ( Order.total )"], requires=["Order.total > 0"], relationships=[net, total])
-    price = _ontology_relationship("price", "Integer", requires=["Integer >= 0"])
+    price = _ontology_relationship("price", "Integer", owner="Item", requires=["Integer >= 0"])
     item = _concept(
         "Item",
         derived_by=["EXISTS ( Order.total )"],
@@ -3788,7 +3794,7 @@ def test_a_duplicate_concept_does_not_repeat_its_reference_errors() -> None:
 
 def test_duplicate_relationship_names_are_scoped_to_their_concept() -> None:
     order = _concept("Order", relationships=[_ontology_relationship("nr", "Integer"), _ontology_relationship("nr", "String")])
-    item = _concept("Item", relationships=[_ontology_relationship("nr", "Integer")])
+    item = _concept("Item", relationships=[_ontology_relationship("nr", "Integer", owner="Item")])
 
     errors = validate_ontology(_ontology([order, item]))
 
@@ -3806,7 +3812,7 @@ def test_duplicate_relationship_names_are_scoped_to_their_concept() -> None:
     ],
 )
 def test_relationship_roles_need_distinct_names(roles: list[dict], duplicate: str) -> None:
-    relationship = {"name": "assignment", "roles": roles, "verbalizes": ["{Employee} has an assignment"]}
+    relationship = {"name": "assignment", "roles": roles, "verbalizes": [_reading("Employee", roles)]}
     employee = _concept("Employee", relationships=[relationship])
 
     assert validate_ontology(_ontology([employee])) == [
@@ -3824,6 +3830,55 @@ def test_role_names_are_local_to_each_relationship() -> None:
         for name in ("reports_to", "reports_up_to")
     ]
     assert validate_ontology(_ontology([_concept("Employee", relationships=relationships)])) == []
+
+
+def _ships_to(*verbalizes: str) -> dict:
+    relationship = {"name": "ships_to", "roles": [{"concept": "Store", "name": "destination"}], "verbalizes": list(verbalizes)}
+    return _ontology([_concept("Store", relationships=[relationship])])
+
+
+@pytest.mark.parametrize(
+    "verbalizes",
+    [
+        ["{Store} ships to {Store:destination}"],
+        ["{Store} ships to {Store:destination}", "{Store:destination} receives from {Store}"],
+        ["{ Store } ships to { Store : destination }"],
+    ],
+)
+def test_verbalizes_names_each_role_once_in_any_order(verbalizes: list[str]) -> None:
+    assert validate_ontology(_ships_to(*verbalizes)) == []
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        (
+            "{Store} ships to {Warehouse}",
+            [
+                "'{Warehouse}' is not a role of the relationship ({Store}, {Store:destination})",
+                "does not name role '{Store:destination}'",
+            ],
+        ),
+        ("{Store} ships", ["does not name role '{Store:destination}'"]),
+        (
+            "{Store} ships to {Store}",
+            ["names role '{Store}' more than once", "does not name role '{Store:destination}'"],
+        ),
+    ],
+)
+def test_verbalizes_that_misses_or_repeats_a_role_is_reported(pattern: str, expected: list[str]) -> None:
+    errors = validate_ontology(_ships_to("{Store} ships to {Store:destination}", pattern))
+
+    assert errors == [f"[Reference] Relationship 'Store.ships_to' verbalizes -> 1: {e}" for e in expected]
+
+
+def test_verbalizes_of_a_unary_relationship_names_its_concept() -> None:
+    relationship = {"name": "active", "verbalizes": ["{Order} is active", "{Item} is active"]}
+
+    assert validate_ontology(_ontology([_concept("Order", relationships=[relationship])])) == [
+        "[Reference] Relationship 'Order.active' verbalizes -> 1: '{Item}' is not a role of the relationship ({Order})",
+        "[Reference] Relationship 'Order.active' verbalizes -> 1: does not name role '{Order}'",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -4069,7 +4124,7 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
                 "Code",
                 extends=["String"],
                 identify_by=["length"],
-                relationships=[_ontology_relationship("length", "Integer")],
+                relationships=[_ontology_relationship("length", "Integer", owner="Code")],
             ),
             "[Reference] Value type 'Code' cannot declare identify_by",
         ),
@@ -4086,7 +4141,9 @@ def test_long_value_type_chain_without_a_built_in_is_reported_once() -> None:
             "[Reference] Value type 'Code' cannot declare identify_by",
         ),
         (
-            _value_type("String", identify_by=["length"], relationships=[_ontology_relationship("length", "Integer")]),
+            _value_type(
+                "String", identify_by=["length"], relationships=[_ontology_relationship("length", "Integer", owner="String")]
+            ),
             "[Reference] Value type 'String' cannot declare identify_by",
         ),
     ],
@@ -4100,7 +4157,7 @@ def test_value_type_identify_by_is_not_reported_when_concept_type_is_ambiguous_o
     ambiguous = [_value_type("Party", identify_by=["nr"]), _concept("Party")]
     assert validate_ontology(_ontology(ambiguous)) == ["[Unique] Duplicate concept 'Party' in ontology 'o'"]
 
-    misdeclared_any = _value_type("Any", identify_by=["nr"], relationships=[_ontology_relationship("nr", "Integer")])
+    misdeclared_any = _value_type("Any", identify_by=["nr"], relationships=[_ontology_relationship("nr", "Integer", owner="Any")])
     assert validate_ontology(_ontology([misdeclared_any])) == ["[Reference] Built-in concept 'Any' is EntityType, not ValueType"]
 
 
@@ -4109,7 +4166,7 @@ def test_ontology_cli_rejects_value_type_with_identify_by(run_validator, offline
         "Code",
         extends=["String"],
         identify_by=["length"],
-        relationships=[_ontology_relationship("length", "Integer")],
+        relationships=[_ontology_relationship("length", "Integer", owner="Code")],
     )
 
     exit_code, output = run_validator(_ontology([code]), _ONTOLOGY_SCHEMA)
@@ -4120,7 +4177,7 @@ def test_ontology_cli_rejects_value_type_with_identify_by(run_validator, offline
 
 @pytest.mark.parametrize("roles", [None, [], [{"concept": "String"}, {"concept": "Date"}]])
 def test_identifying_relationships_must_be_binary(roles: list[dict] | None) -> None:
-    relationship = {"name": "code", "verbalizes": ["{Order} has a code"]}
+    relationship = {"name": "code", "verbalizes": [_reading("Order", roles)]}
     if roles is not None:
         relationship["roles"] = roles
     order = _concept("Order", identify_by=["nr", "code"], relationships=[_ontology_relationship("nr", "Integer"), relationship])
@@ -4133,7 +4190,7 @@ def test_identifying_relationships_must_be_binary(roles: list[dict] | None) -> N
 
 def test_identifying_relationship_uses_the_first_declaration_in_extends_order() -> None:
     party = _concept("Party", relationships=[{"name": "nr", "verbalizes": ["{Party} is numbered"]}])
-    account = _concept("Account", relationships=[_ontology_relationship("nr", "Integer")])
+    account = _concept("Account", relationships=[_ontology_relationship("nr", "Integer", owner="Account")])
     customer = _concept("Customer", extends=["Party", "Account"], identify_by=["nr"])
 
     assert validate_ontology(_ontology([customer, account, party])) == [
@@ -4145,7 +4202,7 @@ def test_identifying_relationship_uses_the_first_declaration_in_extends_order() 
 
 
 def test_identify_by_resolves_relationships_declared_on_a_supertype() -> None:
-    party = _concept("Party", relationships=[_ontology_relationship("nr", "Integer")])
+    party = _concept("Party", relationships=[_ontology_relationship("nr", "Integer", owner="Party")])
     person = _concept("Person", extends=["Party"], identify_by=["nr"])
 
     assert validate_ontology(_ontology([party, person])) == []
@@ -4318,7 +4375,7 @@ def test_ontology_checks_tolerate_malformed_shapes() -> None:
     ],
 )
 def test_ontology_relationship_multiplicity_accepts_matching_arity(roles: list[dict] | None, multiplicity: str | None) -> None:
-    relationship: dict = {"name": "rel", "verbalizes": ["{Order} rel"]}
+    relationship: dict = {"name": "rel", "verbalizes": [_reading("Order", roles)]}
     if roles is not None:
         relationship["roles"] = roles
     if multiplicity is not None:
@@ -4360,7 +4417,7 @@ def test_ontology_relationship_multiplicity_accepts_matching_arity(roles: list[d
 def test_ontology_relationship_multiplicity_rejects_mismatched_arity(
     roles: list[dict] | None, multiplicity: str, expected: str
 ) -> None:
-    relationship: dict = {"name": "rel", "multiplicity": multiplicity, "verbalizes": ["{Order} rel"]}
+    relationship: dict = {"name": "rel", "multiplicity": multiplicity, "verbalizes": [_reading("Order", roles)]}
     if roles is not None:
         relationship["roles"] = roles
 

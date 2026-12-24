@@ -50,14 +50,15 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 
 Ontology documents (--schema ontology/ontology.json) are checked for unique
 concept and relationship names, valid namespace-prefix IRIs, and for extends,
-identify_by, roles and QName prefixes that resolve to something declared, and
-for EntityType / ValueType extends and identify_by rules and the arity each
-relationship multiplicity needs (ontology.md). The derived_by and requires
-expressions are not parsed: one that holds nothing is an error, and a document
-that has any others gets a warning that counts them. Each ontology_mappings
-semantic model gets the same core checks as a standalone model, and its
-concept_mappings the cross-checks of a mapping document against the ontology
-and that model, with the mapping path on every diagnostic.
+identify_by, roles and QName prefixes that resolve to something declared, for
+EntityType / ValueType extends and identify_by rules, the arity each
+relationship multiplicity needs, and verbalizes patterns that name each role of
+their relationship once (ontology.md). The derived_by and requires expressions
+are not parsed: one that holds nothing is an error, and a document that has any
+others gets a warning that counts them. Each ontology_mappings semantic model
+gets the same core checks as a standalone model, and its concept_mappings the
+cross-checks of a mapping document against the ontology and that model, with
+the mapping path on every diagnostic.
 
 Mapping documents (--schema ontology/mapping.json) are cross-checked against the
 ontology and semantic model each iri points at: the reference names the document
@@ -4020,6 +4021,44 @@ def _rule_expression_findings(data: dict, components: list[dict]) -> list[str]:
     return findings
 
 
+VERBALIZATION_ROLE = re.compile(r"\{([^:}]+?)(?::([^}]+))?\}")
+
+
+def verbalization_errors(rel_name: str, roles: list[tuple[str, str | None]], verbalizes: object) -> list[str]:
+    """Report the verbalizes patterns of a relationship that do not name each of its roles once.
+
+    roles holds (player, role name) for every role, the implicit first role
+    included with no name. A pattern names a role as {Player}, or as
+    {Player:name} when the role has a name (ontology.md, Roles), and may name
+    the roles in any order. The ontology parser in ossie-converters rejects a
+    pattern that names a role that is not there, names one twice, or leaves one
+    out, so a document that passes here also loads there.
+    """
+
+    def placeholder(role: tuple[str, str | None]) -> str:
+        player, name = role
+        return f"{{{player}:{name}}}" if name else f"{{{player}}}"
+
+    declared = ", ".join(placeholder(role) for role in roles)
+    errors = []
+    for index, pattern in enumerate(as_list(verbalizes)):
+        if not isinstance(pattern, str):
+            continue
+        where = f"[Reference] Relationship '{rel_name}' verbalizes -> {index}"
+        unnamed = list(roles)
+        for token in VERBALIZATION_ROLE.finditer(pattern):
+            role = (token.group(1).strip(), token.group(2).strip() if token.group(2) else None)
+            if role in unnamed:
+                unnamed.remove(role)
+            elif role in roles:
+                errors.append(f"{where}: names role '{placeholder(role)}' more than once")
+            else:
+                errors.append(f"{where}: '{token.group(0)}' is not a role of the relationship ({declared})")
+        for role in unnamed:
+            errors.append(f"{where}: does not name role '{placeholder(role)}'")
+    return errors
+
+
 def validate_ontology(data: dict) -> list[str]:
     """Validate the concepts and relationships of an ontology document.
 
@@ -4029,6 +4068,8 @@ def validate_ontology(data: dict) -> list[str]:
     identify_by, roles and QName prefixes resolve to something declared.
     Role names (defaulting to their concept) are unique within a relationship,
     including the implicit first role.
+    Each verbalizes pattern names every role of its relationship once
+    (verbalization_errors).
     Also enforces ontology.md extends rules: entity types extend only entity
     types, and every value type reaches a built-in value type. A value type that
     does not is reported at the top of its hierarchy rather than again for every
@@ -4195,6 +4236,12 @@ def validate_ontology(data: dict) -> list[str]:
                     errors.append(f"[Reference] Relationship '{rel_name}' has a role played by unknown concept '{role_concept}'")
             for duplicate in find_duplicates(role_names):
                 errors.append(f"[Unique] Duplicate role name '{duplicate}' in relationship '{rel_name}'")
+            roles = [(concept, None)] + [
+                (role["concept"], role.get("name"))
+                for role in as_list(raw_roles)
+                if isinstance(role, dict) and isinstance(role.get("concept"), str)
+            ]
+            errors.extend(verbalization_errors(rel_name, roles, relationship.get("verbalizes")))
             prefix = undeclared_qname_prefix(relationship.get("iri"), prefixes)
             if prefix:
                 errors.append(f"[Reference] Relationship '{rel_name}' iri uses undeclared prefix '{prefix}'")
