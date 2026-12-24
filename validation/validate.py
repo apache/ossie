@@ -1987,12 +1987,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
-    and `x[i]` subscripts, `{...}` literals, `LIKE ... ESCAPE`, and a `*` or
-    `t.*` outside a function call, so `COUNT(*)` stays valid while a bare `*` or
-    `t.*` expression does not. sqlglot parses `x::type` to the same Cast as
+    and `x[i]` subscripts, `{...}` literals, `x -> y` / `x ->> y` JSON
+    operators, `ISNULL` / `NOTNULL`, `IS UNKNOWN`, `LIKE ... ESCAPE`, and a `*`
+    or `t.*` outside a function call, so `COUNT(*)` stays valid while a bare `*`
+    or `t.*` expression does not. sqlglot parses `x::type` to the same Cast as
     `CAST(x AS type)`, `ARRAY[1]` to the same Array as `ARRAY(1)` and `{...}` to
     the same Struct as `STRUCT(...)`, and the grammar accepts the function-call
     forms as `name(args)`, so `::`, `[` and `{` are found in *text*'s tokens.
+    `ISNULL` and `IS UNKNOWN` parse as `IS NULL`, and `->` / `->>` as
+    `JSON_EXTRACT` / `JSON_EXTRACT_SCALAR`, so those are found in the tokens
+    too: the tree alone cannot tell them from the portable spellings.
 
     A quoted identifier cannot be empty (expression_language.md, ANSI SQL
     naming). sqlglot parses ``""`` as an identifier whose name is the empty
@@ -2034,6 +2038,14 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+        if TokenType.ARROW in token_types or TokenType.DARROW in token_types:
+            return f"[SQL] {context}: '->' and '->>' JSON operators are not part of OSSIE_SQL_2026"
+        if TokenType.ISNULL in token_types:
+            return f"[SQL] {context}: ISNULL is not part of OSSIE_SQL_2026; write IS NULL"
+        if TokenType.NOTNULL in token_types:
+            return f"[SQL] {context}: NOTNULL is not part of OSSIE_SQL_2026; write IS NOT NULL"
+        if TokenType.UNKNOWN in token_types:
+            return f"[SQL] {context}: UNKNOWN is not part of OSSIE_SQL_2026"
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
