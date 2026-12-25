@@ -48,6 +48,7 @@ from ossie.models import (
     OssieRole,
     OssieSemanticModel,
 )
+from ossie.ontology.converter._field_reference import quote_identifier
 from ossie.ontology.model import (
     Concept,
     ConceptMapping,
@@ -57,6 +58,7 @@ from ossie.ontology.model import (
     DatasetField,
     DialectExpressionSet,
     Dimension,
+    Formula,
     JoinPath,
     LinkMapping,
     Metric,
@@ -310,7 +312,7 @@ def _convert_object_mapping(
         referent_mappings = [_convert_referent_mapping(rm, ontology, rm_container) for rm in object_mapping.referent_mappings]
     return OssieObjectMapping(
         concept=object_mapping.concept.name if object_mapping.concept is not None else None,
-        expression=_render_mapping_expression(object_mapping.expression),
+        expression=_render_mapping_expression(object_mapping),
         referent_mappings=referent_mappings,
     )
 
@@ -332,28 +334,23 @@ def _convert_referent_mapping(
         ]
     return OssieReferentMapping(
         relationship=_relationship_reference(ontology, container, referent_mapping.relationship),
-        expression=_render_mapping_expression(referent_mapping.expression),
+        expression=_render_mapping_expression(referent_mapping),
         referent_mappings=nested,
     )
 
 
-def _render_mapping_expression(expr) -> str | None:
-    """Reconstruct the source string for a parsed mapping expression. The
-    runtime model carries either a `DatasetField` (single field reference)
-    or a `Formula` (richer expression); both round-trip back to the same
-    string the forward converter saw in the spec.
-    """
+def _render_mapping_expression(mapping: ObjectMapping | ReferentMapping) -> str | None:
+    """Render a field using its current names. Richer formulas keep their source text."""
+    expr = mapping.expression
     if expr is None:
         return None
-    from ossie.ontology.model import DatasetField as _DF
-    from ossie.ontology.model import Formula as _F
-
-    if isinstance(expr, _DF):
+    if isinstance(expr, DatasetField):
         ds = expr.dataset
+        if mapping.quote_identifiers:
+            column = quote_identifier(expr.name)
+            return f"{quote_identifier(ds.name)}.{column}" if ds is not None else column
         return f"{ds.name}.{expr.name}" if ds is not None else expr.name
-    if isinstance(expr, _F):
-        return expr.raw_expr
-    return str(expr)
+    return expr.raw_expr if isinstance(expr, Formula) else str(expr)
 
 
 def _convert_link_mapping(

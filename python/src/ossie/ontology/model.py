@@ -982,6 +982,8 @@ class ObjectMapping:
     concept: Concept | None = None
     expression: DatasetField | Formula | None = None
     referent_mappings: list[ReferentMapping] | None = None
+    # Quoting belongs to this reference. The same field can also be used unquoted.
+    quote_identifiers: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         has_expr = self.expression is not None
@@ -1004,6 +1006,8 @@ class ReferentMapping:
     relationship: Relationship
     expression: DatasetField | Formula | None = None
     referent_mappings: list[ReferentMapping] | None = None
+    # Quoting belongs to this reference. The same field can also be used unquoted.
+    quote_identifiers: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         has_expr = self.expression is not None
