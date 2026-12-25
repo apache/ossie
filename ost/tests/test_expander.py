@@ -208,6 +208,28 @@ def test_star_retains_fields_and_renamed_measures(items, outer, expected, staff_
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == expected
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT dept, COUNT(*) FROM (SELECT sum_sal, deptno FROM m.staff) AS t(total, dept) GROUP BY dept",
+        "WITH t(total, dept) AS (SELECT sum_sal, deptno FROM m.staff) SELECT dept, COUNT(*) FROM t GROUP BY dept",
+    ],
+)
+def test_column_list_on_a_query_that_carries_measures_is_rejected(sql):
+    with pytest.raises(ValueError, match="column list"):
+        expand(sql, staff_catalog())
+
+
+def test_select_list_aliases_keep_grouping_off_a_measure_input(staff_connection):
+    sql = "SELECT dept, COUNT(*) FROM (SELECT sum_sal AS total, deptno AS dept FROM m.staff) t GROUP BY dept ORDER BY dept"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(10, 2), (20, 1)]
+
+
+def test_column_list_without_measures_still_renames(staff_connection):
+    sql = "SELECT dept, COUNT(*) FROM (SELECT deptno FROM m.staff) AS t(dept) GROUP BY dept ORDER BY dept"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(10, 2), (20, 1)]
+
+
 @pytest.mark.parametrize("composite", [False, True])
 @pytest.mark.parametrize(
     "declared, reference, expression",
