@@ -15,7 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import logging
 from collections.abc import Callable
+from contextlib import contextmanager
 
 import pytest
 import yaml
@@ -195,6 +197,19 @@ def test_expression_empty_sql_is_rejected() -> None:
         OssieExpression(sql="")
 
 
+@pytest.mark.parametrize("blank", ["   ", "\n"])
+def test_expression_whitespace_sql_is_rejected(blank: str) -> None:
+    with pytest.raises(ValidationError, match="expression is empty"):
+        OssieExpression(sql=blank)
+
+
+@pytest.mark.parametrize("blank", [";", ";;", "-- comment only", "/* comment only */"])
+def test_expression_comment_or_semicolon_sql_is_rejected(blank: str) -> None:
+    pytest.importorskip("sqlglot")
+    with pytest.raises(ValidationError, match="expression is empty"):
+        OssieExpression(sql=blank)
+
+
 def test_dialect_expression_empty_dialect_is_rejected() -> None:
     # `dialect` has min_length 1, matching the schema, so an empty dialect is rejected.
     with pytest.raises(ValidationError):
@@ -205,6 +220,67 @@ def test_dialect_expression_empty_expression_is_rejected() -> None:
     # The per-dialect `expression` has min_length 1, matching the schema.
     with pytest.raises(ValidationError):
         OssieDialectExpression(dialect="ANSI_SQL", expression="")
+
+
+@pytest.mark.parametrize("blank", ["   ", "\n"])
+def test_dialect_expression_whitespace_is_rejected(blank: str) -> None:
+    with pytest.raises(ValidationError, match="expression is empty"):
+        OssieDialectExpression(dialect="ANSI_SQL", expression=blank)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "expression"),
+    [("MYSQL", "--price"), ("DAX", "-- x"), ("ACME", "-- x"), ("SNOWFLAKE", "// todo")],
+)
+def test_dialect_expression_is_opaque(dialect: str, expression: str) -> None:
+    # `--price` is two minus signs in MySQL, so no SQL dialect is assumed here.
+    entry = OssieDialectExpression(dialect=dialect, expression=expression)
+    assert entry.expression == expression
+
+
+def test_expression_keeps_opaque_mysql_dialect_entry() -> None:
+    expr = OssieExpression(
+        sql="price",
+        nonportable_dialects=[{"dialect": "MYSQL", "expression": "--price"}],
+    )
+    assert expr.sql == "price"
+    assert expr.nonportable_dialects is not None
+    assert expr.nonportable_dialects[0].expression == "--price"
+
+
+@contextmanager
+def _sqlglot_log():
+    logger = logging.getLogger("sqlglot")
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Collect()
+    previous = logger.level
+    logger.setLevel(logging.WARNING)
+    logger.addHandler(handler)
+    try:
+        yield records
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous)
+
+
+def test_sqlglot_warns_about_drop_star_on_its_own() -> None:
+    sqlglot = pytest.importorskip("sqlglot")
+    with _sqlglot_log() as records:
+        sqlglot.parse("drop * 2")
+    assert [record.getMessage() for record in records] != []
+
+
+def test_keyword_column_sql_emptiness_leaves_no_parser_warning() -> None:
+    pytest.importorskip("sqlglot")
+    with _sqlglot_log() as records:
+        expr = OssieExpression(sql="drop * 2")
+    assert expr.sql == "drop * 2"
+    assert [record.getMessage() for record in records] == []
 
 
 def test_nonportable_extension_empty_vendor_name_is_rejected() -> None:

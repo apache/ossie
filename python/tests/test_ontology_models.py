@@ -385,6 +385,69 @@ def test_empty_strings_are_rejected(model: type, data: dict) -> None:
         model.model_validate(data)
 
 
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (OssieObjectMapping, {"expression": "   "}),
+        (OssieReferentMapping, {"relationship": "at", "expression": "   "}),
+        (OssieConceptComponent, {"name": "Event", "type": "EntityType", "requires": ["   "]}),
+        (OssieConceptComponent, {"name": "Event", "type": "EntityType", "derived_by": ["\n"]}),
+        (
+            OssieOntologyRelationship,
+            {"name": "total", "verbalizes": ["has total"], "derived_by": ["   "]},
+        ),
+        (
+            OssieOntologyRelationship,
+            {"name": "total", "verbalizes": ["has total"], "requires": ["  "]},
+        ),
+    ],
+    ids=[
+        "object-mapping",
+        "referent-mapping",
+        "concept-requires",
+        "concept-derived_by",
+        "relationship-derived_by",
+        "relationship-requires",
+    ],
+)
+def test_whitespace_expressions_are_rejected(model: type, data: dict) -> None:
+    with pytest.raises(ValidationError, match="expression is empty"):
+        model.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (OssieObjectMapping, {"expression": "-- nothing"}),
+        (OssieObjectMapping, {"expression": ";"}),
+        (OssieObjectMapping, {"expression": "/* later */"}),
+        (OssieReferentMapping, {"relationship": "at", "expression": "-- c"}),
+        (OssieConceptComponent, {"name": "Event", "type": "EntityType", "requires": ["-- todo"]}),
+        (
+            OssieOntologyModel,
+            {
+                "version": "0.3.0.dev0",
+                "name": "o",
+                "requires": [";"],
+                "concepts": [{"name": "Event", "type": "EntityType"}],
+            },
+        ),
+    ],
+    ids=[
+        "object-comment",
+        "object-semicolon",
+        "object-block",
+        "referent-comment",
+        "concept-requires-comment",
+        "ontology-requires-semicolon",
+    ],
+)
+def test_comment_or_semicolon_expressions_are_rejected(model: type, data: dict) -> None:
+    pytest.importorskip("sqlglot")
+    with pytest.raises(ValidationError, match="expression is empty"):
+        model.model_validate(data)
+
+
 def test_empty_ontology_name_and_prefix_are_rejected(ontology_data: dict) -> None:
     for key, value in [("name", ""), ("prefixes", {"ex": ""})]:
         data = ontology_data | {key: value}
