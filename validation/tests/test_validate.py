@@ -1333,6 +1333,45 @@ def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str, diale
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
+    [
+        "CASE WHEN x > 2 x ELSE 0 END",
+        "CASE x WHEN 7 10 ELSE 0 END",
+        "SUM(CASE WHEN x > 2 /* THEN */ x ELSE 0 END)",
+        "CASE WHEN x > 7 THEN x WHEN x > 2 1 ELSE 0 END",
+        "CASE WHEN x > 7 x WHEN x > 2 THEN 1 ELSE 0 END",
+        "CASE WHEN x IS NULL 'THEN' ELSE 'ok' END",
+        "CASE WHEN x > 2 THEN CASE WHEN x = 7 1 ELSE 2 END END",
+        "CASE WHEN x > 2 CASE WHEN x = 7 THEN 1 ELSE 2 END END",
+    ],
+)
+def test_each_portable_case_branch_requires_then(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    assert error == "[SQL] ctx: each WHEN needs THEN, as in CASE WHEN a THEN b END"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CASE x WHEN 1 THEN 0 WHEN 2 THEN 1 END",
+        "SUM(CASE WHEN x > 2 /* WHEN */ then x ELSE 0 END)",
+        """CASE WHEN "WHEN" = 'THEN' THEN "END" ELSE 'WHEN' END""",
+        "CASE WHEN CASE WHEN x > 2 THEN TRUE ELSE FALSE END THEN 1 ELSE 0 END",
+        "CASE WHEN x = 1 THEN CASE y WHEN 2 THEN 3 END ELSE 0 END",
+    ],
+)
+def test_portable_case_keeps_nested_and_quoted_keywords(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_case_separator_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CASE WHEN x > 2 x ELSE 0 END", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
     ["COUNT(*)", "COUNT(source.*)", "a * b", "'a::b'", "x -- a::b", "ARRAY(1, 2)", "STRUCT(1, 2)", "'[a]'", '"a[b]"'],
 )
 def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) -> None:
@@ -1547,6 +1586,30 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
     assert error == f"[SQL] ctx: {detail}"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(x AS INT)",
+        "CAST(ROUND(x, 0) AS DECIMAL(12, 2))",
+        "TRY_CAST(x AS VARCHAR(20))",
+        "EXTRACT(YEAR FROM DATE '2024-02-03')",
+        "POSITION(')' IN 'abc')",
+        "SUBSTRING('a(''b', 1, 2)",
+        'CAST(")" AS INT /* ) */)',
+    ],
+)
+def test_portable_function_requires_its_closing_parenthesis(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+    error = _VALIDATE.validate_sql_expression(expression[:-1], "OSSIE_SQL_2026", "ctx")
+    assert error == "[SQL] ctx: parentheses are unbalanced, close each '(' with ')'"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_parenthesis_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(x AS INT", "DUCKDB", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -2202,6 +2265,46 @@ def test_cast_and_is_null_are_not_an_alias_root(expression: str, dialect: str) -
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(v AS DECIMAL(10 2,1))",
+        "CAST(v AS DECIMAL(10,2 2))",
+        "TRY_CAST(v AS DECIMAL(10 /* , */ 2))",
+        "CAST(v AS VARCHAR(1 2))",
+        "SUM(CAST(v AS DECIMAL(10, 2 /* gap */ 3)))",
+        "CAST(CAST(v AS DECIMAL(10 2)) AS INTEGER)",
+    ],
+)
+def test_portable_invalid_cast_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: missing comma between numeric type parameters"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(v AS DECIMAL(10,2))",
+        "TRY_CAST(v AS DECIMAL(10 /* 2 */, 2))",
+        "CAST(v AS VARCHAR(10))",
+        "CAST(CAST(v AS DECIMAL(10, 2)) AS INTEGER)",
+        "CAST('10 2' AS VARCHAR)",
+        'CAST("10 2" AS INTEGER)',
+        "'AS DECIMAL(10 2)'",
+    ],
+)
+def test_portable_valid_cast_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_cast_parameters_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(v AS DECIMAL(10 2,1))", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_validate_sql_rejects_an_alias_root_in_ansi_sql() -> None:
     """Reject an Alias root in ANSI_SQL; #777 only walks aliases in OSSIE_SQL_2026."""
     dataset = {
@@ -2258,6 +2361,63 @@ def test_alias_root_does_not_report_the_alias_as_an_undeclared_field() -> None:
 def _parse_ossie_sql(expression: str):
     """Parse *expression* the way the validator parses an OSSIE_SQL_2026 body."""
     return _VALIDATE.sqlglot.parse_one(expression, dialect=_VALIDATE.SQLGLOT_DIALECTS[_VALIDATE.PORTABLE_DIALECT])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "v NOT NULL",
+        "v IS NOT NOT NULL",
+        "v IS NOT NOT NOT NULL",
+        '"x" /* IS */ NOT NULL',
+        "COALESCE(x, 0) NOT NULL",
+        "CASE WHEN x NOT NULL THEN 1 END",
+        "SUM(x) FILTER (WHERE v NOT NULL)",
+        "NULL NOT NULL",
+        "v is not /* gap */ not null",
+    ],
+)
+def test_portable_invalid_null_predicate(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: write IS NULL or IS NOT NULL for a NULL predicate"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "v IS NULL",
+        "v IS NOT NULL",
+        "NOT NULL",
+        "NOT NOT NULL",
+        "CASE NOT NULL WHEN TRUE THEN NOT NULL ELSE NOT NULL END",
+        "v AND NOT NULL",
+        "COALESCE(v, NOT NULL)",
+        "COUNT(DISTINCT NOT NULL)",
+        "COUNT(*) FILTER (WHERE NOT NULL)",
+        "SUM(x) OVER (PARTITION BY NOT NULL ORDER BY NOT NULL)",
+        "EXTRACT(DAY FROM NOT NULL)",
+        "POSITION(x IN NOT NULL)",
+        "x OR NOT NULL",
+        "CASE WHEN NOT NULL THEN 1 ELSE 0 END",
+        "COALESCE(NOT NULL, FALSE)",
+        "'x NOT NULL'",
+        '"x NOT NULL"',
+        "SUM(x) FILTER (WHERE x IS NOT NULL)",
+        "x IS NOT DISTINCT FROM NULL",
+        "x IS /* NOT */ NOT NULL",
+        "NOT (x IS NULL)",
+    ],
+)
+def test_portable_valid_null_predicate(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_null_predicate_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("v NOT NULL", "DUCKDB", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")

@@ -2034,6 +2034,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+        # sqlglot can supply a missing ')' for CAST and other calls. Check
+        # the source tokens so quoted text and comments do not affect depth.
+        depth = 0
+        for token in tokens:
+            if token.token_type == TokenType.L_PAREN:
+                depth += 1
+            elif token.token_type == TokenType.R_PAREN:
+                depth -= 1
+                if depth < 0:
+                    break
+        if depth:
+            return f"[SQL] {context}: parentheses are unbalanced, close each '(' with ')'"
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
@@ -2043,6 +2055,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         for ident in tree.find_all(ident_cls):
             if ident.args.get("quoted") and ident.this == "":
                 return f"[SQL] {context}: quoted identifier cannot be empty"
+
+    # SQLGlot can discard the second number in DECIMAL(10 2, 1).
+    # Inspect the original arguments of AS type(...) before normalization.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.ALIAS or i + 2 >= len(tokens) or tokens[i + 2].token_type != TokenType.L_PAREN:
+            continue
+        for j in range(i + 3, len(tokens)):
+            kind = tokens[j].token_type
+            if kind not in (TokenType.NUMBER, TokenType.COMMA):
+                break
+            if kind == TokenType.NUMBER and tokens[j - 1].token_type == TokenType.NUMBER:
+                return f"[SQL] {context}: missing comma between numeric type parameters"
 
     for name, construct in _NON_PORTABLE_NODES:
         node_cls = getattr(exp, name, None)
@@ -2063,6 +2087,23 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             node = star.parent if isinstance(star.parent, exp.Column) else star
             if not isinstance(node.parent, exp.Func):
                 return f"[SQL] {context}: '*' is only valid as the argument of a function call, as in COUNT(*)"
+
+    # sqlglot can build a complete CASE from "WHEN x > 2 x". Check
+    # each branch in the source, keeping nested CASE expressions separate.
+    pending_then: list[bool] = []
+    for token in tokens:
+        kind = token.token_type
+        if kind == TokenType.CASE:
+            pending_then.append(False)
+        elif pending_then:
+            if pending_then[-1] and kind in (TokenType.WHEN, TokenType.ELSE, TokenType.END):
+                return f"[SQL] {context}: each WHEN needs THEN, as in CASE WHEN a THEN b END"
+            if kind == TokenType.WHEN:
+                pending_then[-1] = True
+            elif kind == TokenType.THEN:
+                pending_then[-1] = False
+            elif kind == TokenType.END:
+                pending_then.pop()
 
     interval_cls = getattr(exp, "Interval", None)
     if interval_cls is not None and next(tree.find_all(interval_cls), None) is not None:
@@ -2180,6 +2221,38 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         )
     if _not_as_value(tree, tokens):
         return f"[SQL] {context}: NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)"
+
+    # SQLGlot supplies IS in "x NOT NULL" and accepts repeated NOT after IS.
+    # At the start of an expression, NOT NULL is ordinary prefix negation.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.NULL or not i or tokens[i - 1].token_type != TokenType.NOT:
+            continue
+        start = i - 1
+        while start and tokens[start - 1].token_type == TokenType.NOT:
+            start -= 1
+        if not start:
+            continue
+        previous = tokens[start - 1].token_type
+        if previous == TokenType.IS and i == start + 1:
+            continue
+        if previous not in (
+            TokenType.L_PAREN,
+            TokenType.COMMA,
+            TokenType.AND,
+            TokenType.OR,
+            TokenType.CASE,
+            TokenType.WHEN,
+            TokenType.THEN,
+            TokenType.ELSE,
+            TokenType.DISTINCT,
+            TokenType.WHERE,
+            TokenType.ORDER_BY,
+            TokenType.PARTITION_BY,
+            TokenType.FROM,
+            TokenType.IN,
+        ):
+            return f"[SQL] {context}: write IS NULL or IS NOT NULL for a NULL predicate"
+
     return None
 
 

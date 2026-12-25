@@ -24,12 +24,16 @@ SUM(
 (a
 a b
 CASE WHEN a THEN b
+CASE WHEN a b END
+CASE x WHEN 1 2 END
 x BETWEEN 1
 x IN ()
 SELECT a FROM t
 a IS
 'unterminated
 CAST(x AS)
+CAST(x AS INT
+CAST(x AS DECIMAL(10, 2)
 
 # INTERVAL is not part of OSSIE_SQL_2026, date arithmetic uses DATEADD(part, amount, date_expr)
 order_date + INTERVAL '7 days'
