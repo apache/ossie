@@ -611,6 +611,23 @@ def test_a_bare_key_must_match_the_column_datatype(tmp_path: Path, datatype: str
     )
 
 
+@pytest.mark.parametrize("identifier", ["nr", "Store.nr"])
+@pytest.mark.parametrize("expression", ["T.id", "id"])
+def test_restating_an_inherited_key_keeps_the_datatype_check(tmp_path: Path, identifier: str, expression: str):
+    store = _keyed_entity("Store", "StoreNr")
+    outlet = {"name": "Outlet", "type": "EntityType", "extends": ["Store"], "identify_by": [identifier]}
+    concepts = [*_KEY_TYPES, store, outlet]
+    mappings = [_key("Outlet", {"expression": expression})]
+
+    path = _write_mapped_spec(tmp_path, concepts, mappings, datatype="String")
+    with pytest.raises(ValueError, match=r"Field 'T\.id' is declared 'String' but this mapping reads it as 'StoreNr'"):
+        OssieParser().parse(path)
+
+    path = _write_mapped_spec(tmp_path, concepts, mappings, datatype="Integer")
+    model = OssieParser().parse(path)
+    assert model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(model)
+
+
 @pytest.mark.parametrize("datatype", ["DateTime", "DateTimeTz"])
 def test_a_timestamp_column_can_key_a_datetime_value_type(tmp_path: Path, datatype: str):
     """`DateTimeTz` is read as `DateTime`, as pyrel declares the column."""
