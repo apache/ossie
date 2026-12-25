@@ -19,7 +19,7 @@
 
 import re
 
-from ossie.ontology.model import DatasetField, SemanticModel
+from ossie.ontology.model import DatasetField, Formula, QuotedReference, SemanticModel
 
 _REGULAR = r"[^\W\d][\w$]*"
 _IDENTIFIER = rf'(?:{_REGULAR}|"(?:[^"]|"")+")'
@@ -52,6 +52,23 @@ def quoted_field(expression: str, model: SemanticModel) -> DatasetField | None:
     if len(fields) > 1:
         raise ValueError(f"Field reference '{expression}' is ambiguous.")
     return fields[0] if fields else None
+
+
+def quoted_reference(
+    expression: DatasetField | Formula | None, source: str | None, model: SemanticModel
+) -> QuotedReference | None:
+    """Choose how to render a resolved field without introducing an ambiguous qualifier."""
+    if not isinstance(expression, DatasetField) or not source or '"' not in source:
+        return None
+    owner = expression.dataset
+    if owner is None:
+        return "bare"
+    # A qualified lookup already rejects a collision. Only a unique bare
+    # field can have resolved when another dataset has the same SQL name.
+    name = _declared_name(owner.name)
+    if any(ds is not owner and _declared_name(ds.name) == name for ds in model.datasets):
+        return "bare"
+    return "qualified"
 
 
 def quote_identifier(name: str) -> str:

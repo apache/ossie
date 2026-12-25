@@ -636,6 +636,39 @@ def test_quoted_field_does_not_pick_the_first_dataset(tmp_path: Path, expression
         OssieParser().parse(path)
 
 
+@pytest.mark.parametrize("referent", [False, True])
+@pytest.mark.parametrize(
+    "owner, other, expected",
+    [
+        ("orders", "Orders", '"ID"'),
+        ("straße", "STRASSE", '"ID"'),
+        ("demo/orders", "demo/Orders", '"demo/orders"."ID"'),
+        ("orders", "items", '"ORDERS"."ID"'),
+    ],
+)
+def test_bare_quoted_key_round_trips_with_case_variants(tmp_path: Path, referent: bool, owner: str, other: str, expected: str):
+    key = {"expression": '"ID"'}
+    if referent:
+        key = {"referent_mappings": [{"relationship": "nr", **key}]}
+    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store", key)])
+    data = yaml.safe_load(path.read_text())
+    datasets = data["ontology_mappings"][0]["semantic_model"]["datasets"]
+    datasets[0]["name"] = owner
+    datasets.insert(0, {"name": other, "source": "db.other", "fields": [{"name": "code", "expression": {"sql": "code"}}]})
+    path.write_text(yaml.safe_dump(data))
+
+    for _ in range(2):
+        model = OssieParser().parse(path)
+        mapping = model.ontology_mappings[0]
+        obj = mapping.concept_mappings[0].object_mappings[0]
+        field = obj.referent_mappings[0].expression if referent else obj.expression
+        assert field is mapping.semantic_model.lookup_dataset(owner).field("id")
+        exported = OssieToSpecConverter.convert(model)
+        saved = exported.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+        assert (saved.referent_mappings[0].expression if referent else saved.expression) == expected
+        path.write_text(exported.to_ossie_yaml())
+
+
 def test_datatype_survives_a_round_trip(tmp_path: Path):
     """`datatype` on a field and on a metric is read, and written back out."""
     metric = {

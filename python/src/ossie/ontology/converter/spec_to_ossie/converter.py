@@ -41,7 +41,7 @@ from ossie.models import (
     OssieSemanticModel,
 )
 from ossie.ontology.common.graph import topological_sort
-from ossie.ontology.converter._field_reference import quoted_field
+from ossie.ontology.converter._field_reference import quoted_field, quoted_reference
 from ossie.ontology.expr.factory import FormulaParserFactory, MappingFormulaParserFactory
 from ossie.ontology.expr.formula.validator import MappingFormulaValidator
 from ossie.ontology.model import (
@@ -323,7 +323,7 @@ class SpecToOssieConverter:
             concept=concept,
             expression=expression,
             referent_mappings=referent_mappings,
-            quote_identifiers=isinstance(expression, DatasetField) and '"' in (om_spec.expression or ""),
+            quoted_reference=quoted_reference(expression, om_spec.expression, semantic_model),
         )
 
     def _convert_referent_mapping(
@@ -357,7 +357,7 @@ class SpecToOssieConverter:
             relationship=rel,
             expression=expression,
             referent_mappings=nested,
-            quote_identifiers=isinstance(expression, DatasetField) and '"' in (rm_spec.expression or ""),
+            quoted_reference=quoted_reference(expression, rm_spec.expression, semantic_model),
         )
 
     def _convert_link_mapping(

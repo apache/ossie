@@ -346,9 +346,11 @@ def _render_mapping_expression(mapping: ObjectMapping | ReferentMapping) -> str 
         return None
     if isinstance(expr, DatasetField):
         ds = expr.dataset
-        if mapping.quote_identifiers:
+        if mapping.quoted_reference is not None:
             column = quote_identifier(expr.name)
-            return f"{quote_identifier(ds.name)}.{column}" if ds is not None else column
+            if mapping.quoted_reference == "bare" or ds is None:
+                return column
+            return f"{quote_identifier(ds.name)}.{column}"
         return f"{ds.name}.{expr.name}" if ds is not None else expr.name
     return expr.raw_expr if isinstance(expr, Formula) else str(expr)
 
