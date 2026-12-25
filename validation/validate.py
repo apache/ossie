@@ -556,21 +556,25 @@ def _load_document(text: str, path: Path):
 # Resolve those URLs onto files in this checkout only when a reference needs
 # them. The decorator parses and caches each retrieved schema across calls.
 _REPO_ROOT = Path(__file__).parent.parent.resolve()
-_SCHEMA_BASES = (
-    "https://raw.githubusercontent.com/apache/ossie/main/",
-    "https://github.com/apache/ossie/",
-)
+_RAW_URL_RE = re.compile(r"^https://raw\.githubusercontent\.com/apache/ossie/[^/]+/")
+_SCHEMA_BASES = ("https://github.com/apache/ossie/",)
 
 
 @to_cached_resource()
 def _retrieve_local_schema(uri: str) -> str:
     """Read a referenced Ossie schema from this checkout."""
-    for base in _SCHEMA_BASES:
-        if uri.startswith(base):
-            path = (_REPO_ROOT / uri[len(base) :]).resolve()
-            if path.is_relative_to(_REPO_ROOT):
-                return path.read_text(encoding="utf-8")
-            break
+    match = _RAW_URL_RE.match(uri)
+    if match:
+        rel = uri[match.end():]
+    else:
+        rel = next(
+            (uri[len(base) :] for base in _SCHEMA_BASES if uri.startswith(base)),
+            None,
+        )
+    if rel is not None:
+        path = (_REPO_ROOT / rel).resolve()
+        if path.is_relative_to(_REPO_ROOT):
+            return path.read_text(encoding="utf-8")
     raise NoSuchResource(ref=uri)
 
 

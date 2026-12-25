@@ -146,6 +146,8 @@ refuses to package a commit where any of these machine-readable versions differs
 - `core-spec/ossie-schema.json`
 - `ontology/ontology.json` and `ontology/mapping.json`
 
+Also replace `main` with this release's tag (apache-ossie-<version>-incubating) in the four `$ref` URLs in `ontology/ontology.json` (lines near `AIContext` and the top-level schema ref) and `ontology/mapping.json` (the `ConceptMapping` and `nonportable_extensions` refs), so a released copy of these files keeps pointing at the commit it shipped with instead of a moving branch.
+
 It also refuses to sign a development or pre-release version such as `0.3.0.dev0`. Only an
 unsigned dry run (`-s`) accepts one.
 
