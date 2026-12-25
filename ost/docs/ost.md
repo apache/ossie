@@ -102,8 +102,10 @@ scripts and generate the same output.
 
 `--timeout` *seconds*
 : Interrupt any command that runs for longer than *seconds* (default
-  60). The value must be finite, non-negative, and within the platform's
-  timer range. A timeout is a fatal error (see *Errors*).
+  60). *seconds* must be finite, non-negative, and at most Python's
+  [`threading.TIMEOUT_MAX`](https://docs.python.org/3/library/threading.html#threading.TIMEOUT_MAX),
+  which is 9223372036 (about 292 years) on Linux and macOS. A timeout
+  is a fatal error (see *Errors*).
 
 If any script fails, `ost` prints `ost: there were failures`, then,
 for each script that fails, its fatal errors (see *Errors*), and a
@@ -861,6 +863,8 @@ the script's directory, if any (see *FILE ACCESS*).
 If *text* is malformed, `run` raises `ossie_ost.ScriptError`, whose
 `problems` field is a list of `Problem(line, column, message)`, and
 whose string form is the lines that the command line would print.
+If *timeout* is not a number of seconds that `--timeout` accepts,
+`run` raises `ValueError` before it parses *text*.
 
 ## FILES
 
