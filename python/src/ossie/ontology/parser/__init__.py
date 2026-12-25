@@ -47,7 +47,7 @@ class OssieParser:
         self._formula_factory = formula_factory or FormulaParserFactory()
         self._mapping_formula_factory = mapping_formula_factory or MappingFormulaParserFactory()
 
-    def parse(self, path: Path) -> OssieOntology:
+    def parse(self, path: str | Path) -> OssieOntology:
         self._spec = OssieParser.load_data(path)
         self._model = SpecToOssieConverter(
             formula_factory=self._formula_factory, mapping_formula_factory=self._mapping_formula_factory
@@ -55,7 +55,8 @@ class OssieParser:
         return self._model
 
     @staticmethod
-    def load_data(path: Path) -> OssieOntologyModel:
+    def load_data(path: str | Path) -> OssieOntologyModel:
+        path = Path(path)
         # Ossie always expects a single spec file.
         if not path.is_file():
             raise ValueError(f"Expected a single Ossie spec file, but '{path}' is not a file")
