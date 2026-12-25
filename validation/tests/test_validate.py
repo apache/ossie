@@ -1180,6 +1180,12 @@ def test_pyiceberg_is_skipped_rather_than_parsed_as_sql() -> None:
     assert "PYICEBERG" not in _VALIDATE.SQLGLOT_DIALECTS
 
 
+def test_qlik_expression_is_skipped_rather_than_parsed_as_sql() -> None:
+    # Qlik expressions are not SQL.
+    assert "QLIK_EXPRESSION" in _VALIDATE.NON_SQL_DIALECTS
+    assert "QLIK_EXPRESSION" not in _VALIDATE.SQLGLOT_DIALECTS
+
+
 def _registered_dialects() -> set[str]:
     """Return the tokens in the table of extensions/nonportable_dialects.md."""
     registry = Path(__file__).parents[2] / "extensions" / "nonportable_dialects.md"
