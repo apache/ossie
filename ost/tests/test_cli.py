@@ -295,6 +295,22 @@ def test_timeout(cwd, capsys):
     assert out.startswith("ost: there were failures\na.ost:1: timeout after 0.1 seconds\n")
 
 
+@pytest.mark.parametrize("timeout", ["nan", "inf", "-inf", "-0.1", "1e300"])
+def test_invalid_timeout_is_a_usage_error(timeout, capsys):
+    with pytest.raises(SystemExit) as error:
+        run_main([f"--timeout={timeout}", "a.ost"])
+
+    assert error.value.code == 2
+    assert "within the supported timer range" in capsys.readouterr().err
+
+
+def test_negative_zero_timeout_is_reported_as_zero(cwd, capsys):
+    (cwd / "a.ost").write_text("select 1;\n")
+
+    assert run_main(["--timeout=-0.0", "a.ost"]) == 1
+    assert "timeout after 0 seconds" in capsys.readouterr().out
+
+
 def test_malformed(cwd, capsys):
     (cwd / "a.ost").write_text("plus(1, 2;\n")
     (cwd / "b.ost").write_text(FAIL)
