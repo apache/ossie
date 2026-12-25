@@ -1274,6 +1274,33 @@ def test_a_pyiceberg_expression_is_carried_without_a_warning() -> None:
     assert _VALIDATE.validate_sql(_document([dataset], [])) == []
 
 
+def _qlik_document(sql: str) -> dict:
+    # A field with both forms: the portable `sql`, and a Qlik chart expression
+    # using set analysis, which sqlglot cannot read.
+    expression = {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": "QLIK_EXPRESSION", "expression": "Sum({<Year={2025}>} Sales)"}],
+    }
+    dataset = {**_ORDERS, "fields": [{"name": "amount", "expression": expression}]}
+    return _document([dataset], [])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_qlik_expression_is_carried_next_to_the_portable_sql() -> None:
+    # The Qlik form is carried silently: an unregistered dialect would get the
+    # unchecked-dialect warning, and parsing set analysis as SQL would fail.
+    assert _VALIDATE.validate_sql(_qlik_document("amount")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_portable_sql_is_still_checked_next_to_a_qlik_expression() -> None:
+    # Carrying the Qlik form must not skip the whole field: the `sql` next to
+    # it is still parsed, so a broken one is an error.
+    assert _VALIDATE.validate_sql(_qlik_document("COALESCE(amount,,0)")) == [
+        "[SQL] Field 'orders.amount' in model 'm' (OSSIE_SQL_2026): missing expression before a comma"
+    ]
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_validates_a_valid_ossie_sql_2026_expression() -> None:
     error = _VALIDATE.validate_sql_expression("SUM(amount)", "OSSIE_SQL_2026", "ctx")
