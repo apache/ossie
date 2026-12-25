@@ -1319,6 +1319,7 @@ def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
         ("ARRAY[1, 2]", "POSTGRES"),
         ("x[1]", "POSTGRES"),
         ("{'a': 1}", "POSTGRES"),
+        ("SUM(amount) FILTER (amount > 0)", "DUCKDB"),
         ("x LIKE 'a!%' ESCAPE '!'", "POSTGRES"),
         ("*", "POSTGRES"),
         ("t.*", "POSTGRES"),
@@ -1383,11 +1384,33 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    "expression",
+    [
+        "FILTER(a, b)",
+        "COALESCE(FILTER(a, b), 0)",
+        "SUM(x) FILTER (/* predicate */ WHERE filter > 0)",
+        "COUNT(*) FILTER (WHERE name = ') FILTER (x)')",
+    ],
+)
+def test_portable_filter_distinguishes_the_clause_from_names_and_strings(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     ("expression", "detail"),
     [
         ("order_date + INTERVAL '7 days'", "INTERVAL is not part of OSSIE_SQL_2026"),
         ("DATE_ADD(d, INTERVAL 7 DAY)", "INTERVAL is not part of OSSIE_SQL_2026"),
         ("INTERVAL '7 days'", "INTERVAL is not part of OSSIE_SQL_2026"),
+        (
+            "COUNT(*) FILTER (WHERE a) + SUM(x) filter (/* WHERE */ (x > 0))",
+            "FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)",
+        ),
+        (
+            'COUNT(*) FILTER ("where" > 0)',
+            "FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)",
+        ),
         ("x IN ()", "IN list must contain at least one value"),
         ("x NOT IN ()", "IN list must contain at least one value"),
         ("a b", "expected an expression, found an alias"),
@@ -1536,6 +1559,8 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "interval-add",
         "date-add-interval",
         "bare-interval",
+        "second-filter-without-where",
+        "filter-quoted-where",
         "empty-in",
         "empty-not-in",
         "juxtaposition",
