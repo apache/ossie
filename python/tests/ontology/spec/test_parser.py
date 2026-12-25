@@ -44,6 +44,7 @@ from ossie.ontology.model import (
     DatasetField,
     DataType,
     Formula,
+    MappingFormulaFactory,
     OntologyComponent,
     OssieOntology,
     Relationship,
@@ -808,6 +809,45 @@ def test_a_column_without_a_portable_datatype_is_not_checked(tmp_path: Path, dat
     )
 
     OssieParser().parse(path)
+
+
+@pytest.mark.parametrize("expression", ["(T.id)", " ( ( T.id ) ) "])
+@pytest.mark.parametrize("referent", [False, True])
+def test_parenthesized_column_keeps_the_key_datatype_check(tmp_path: Path, expression: str, referent: bool):
+    key = {"expression": expression}
+    if referent:
+        key = {"referent_mappings": [{"relationship": "nr", **key}]}
+    concepts = [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")]
+    mappings = [_key("Store", key)]
+    path = _write_mapped_spec(tmp_path, concepts, mappings, datatype="String")
+    with pytest.raises(ValueError, match=r"Field 'T\.id' is declared 'String' but this mapping reads it as 'StoreNr'"):
+        OssieParser().parse(path)
+
+    path = _write_mapped_spec(tmp_path, concepts, mappings, datatype="Integer")
+    exported = OssieToSpecConverter.convert(OssieParser().parse(path))
+    obj = exported.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+    assert (obj.referent_mappings[0].expression if referent else obj.expression) == expression
+
+
+def test_parenthesized_column_with_a_raw_mapping_factory_stays_unparsed(tmp_path: Path):
+    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr", {"expression": "(T.id)"})], datatype="String")
+    model = OssieParser(mapping_formula_factory=MappingFormulaFactory()).parse(path)
+    expression = model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression
+    assert expression.raw_expr == "(T.id)"
+
+
+def test_a_parenthesized_calculation_is_not_a_direct_column(tmp_path: Path):
+    # An Integer column can participate in a calculation read as a Decimal.
+    path = _write_mapped_spec(
+        tmp_path,
+        [{"name": "Amount", "type": "ValueType", "extends": ["Decimal"]}],
+        [_key("Amount", {"expression": "(T.id + 0.5)"})],
+        datatype="Integer",
+    )
+    model = OssieParser().parse(path)
+    expression = model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression
+    assert isinstance(expression, Formula)
+    assert expression.raw_expr == "(T.id + 0.5)"
 
 
 # ----- value-type wrappers in mapping expressions ------------------------
