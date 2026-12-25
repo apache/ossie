@@ -2156,6 +2156,12 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if node.args.get("this") is None and not node.args.get("expressions"):
                 return f"[SQL] {context}: DISTINCT requires an argument"
 
+    # sqlglot drops an empty PARTITION BY, leaving the same window as
+    # OVER () or OVER (ORDER BY ...). An omitted clause is valid.
+    for keyword, following in zip(tokens, tokens[1:], strict=False):
+        if keyword.token_type == TokenType.PARTITION_BY and following.token_type in (TokenType.R_PAREN, TokenType.ORDER_BY):
+            return f"[SQL] {context}: PARTITION BY requires at least one expression"
+
     # The portable frameClause ends at the last bound, even for EXCLUDE NO OTHERS.
     for frame in tree.find_all(exp.WindowSpec):
         if frame.args.get("exclude") is not None:
