@@ -1,0 +1,1485 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: 0.3.0.dev0
+name: tpch_ontology
+description: Business concepts of the tpch semantic model
+concepts:
+- name: Customer
+  type: EntityType
+  description: A customer entity including identity, contact information, account
+    balance, and market segment classification.
+  identify_by:
+  - customer_key
+  relationships:
+  - name: address
+    description: The customer's street address as a free-text field.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customer} has address {String}'
+  - name: market_segment
+    description: The market segment classification to which the customer belongs,
+      such as FURNITURE, MACHINERY, or BUILDING.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customer} has market segment {String}'
+  - name: customer_name
+    description: The customer's name, formatted as a standardized label combining
+      the 'Customer#' prefix with a zero-padded customer number.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customer} has customer name {String}'
+  - name: phone_number
+    description: The customer's telephone number stored in a formatted string with
+      country and area code segments.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customer} has phone number {String}'
+  - name: customer_key
+    description: The unique numeric identifier assigned to each customer, serving
+      as the primary key for the customer record.
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Customer} is identified by customer key {Integer}'
+  - name: comment
+    description: A free-text comment field containing additional descriptive notes
+      about the customer.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customer} has comment {String}'
+  - name: account_balance
+    description: The customer's account balance expressed as a monetary amount.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customer} has account balance {Decimal}'
+  - name: nation
+    roles:
+    - concept: Nation
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Customer} has {Nation}'
+- name: Nation
+  type: EntityType
+  description: A country or nation entity with its identifier, name, and descriptive
+    comment.
+  identify_by:
+  - nation_key
+  relationships:
+  - name: nation_name
+    description: The official name of the nation.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Nation} has nation name {String}'
+  - name: nation_key
+    description: The unique numeric identifier assigned to each nation in the table.
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Nation} is identified by nation key {Integer}'
+  - name: nation_comment
+    description: A free-text comment or note associated with the nation.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Nation} has nation comment {String}'
+  - name: region
+    roles:
+    - concept: Region
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Nation} has {Region}'
+- name: OrderLineItem
+  type: EntityType
+  description: An individual line within an order representing a specific product
+    quantity, pricing, shipping, and fulfillment details.
+  identify_by:
+  - order
+  - line_number
+  relationships:
+  - name: receipt_date
+    description: 'The date on which the line item was received by the customer. —
+      format: YYYY-MM-DD'
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has receipt date {Date}'
+  - name: ship_mode
+    description: The transportation mode used to ship the line item, such as air,
+      truck, rail, or ship.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has ship mode {String}'
+  - name: tax_rate
+    description: The tax rate applied to the line item, expressed as a decimal fraction.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has tax rate {Decimal}'
+  - name: extended_price
+    description: The total gross price for the line item before discount and tax,
+      calculated as quantity times unit price.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has extended price {Decimal}'
+  - name: line_number
+    description: The sequential line item number identifying each individual line
+      within an order.
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has line number {Integer}'
+  - name: discount_rate
+    description: The discount rate applied to the line item, expressed as a decimal
+      fraction of the extended price.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has discount rate {Decimal}'
+  - name: quantity
+    description: The number of units of the product ordered on this line item.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has quantity {Decimal}'
+  - name: line_status
+    description: A single-character code indicating whether the line item is fulfilled/filled
+      (F) or open (O).
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has line status {String}'
+  - name: commit_date
+    description: 'The committed delivery date promised for the line item. — format:
+      YYYY-MM-DD'
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has commit date {Date}'
+  - name: return_flag
+    description: A single-character code indicating the return status of the line
+      item, such as returned, accepted, or not returned.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has return flag {String}'
+  - name: shipping_instructions
+    description: The shipping handling instruction for the line item, such as deliver
+      in person or collect COD.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has shipping instructions {String}'
+  - name: comment
+    description: A free-text comment or note associated with the line item.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has comment {String}'
+  - name: ship_date
+    description: 'The date on which the line item was shipped. — format: YYYY-MM-DD'
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has ship date {Date}'
+  - name: missing_line_status
+    description: Identifies order line items whose line status is unset. Line status
+      captures the fulfillment state of an individual line within an order, so a NULL
+      value marks a line item in an undefined state. Data consumers would use this
+      to surface incomplete records or exclude unprocessed line items from status-based
+      reporting.
+    roles:
+    - concept: Boolean
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has missing line status {Boolean}'
+  - name: missing_return_flag
+    description: Identifies order line items where the return flag has not been set.
+      For the Order Line Item term, the return flag typically indicates whether a
+      line was returned by the customer. A NULL value signals incomplete fulfillment/return
+      data, which a data consumer would apply when auditing data quality or isolating
+      line items whose return status is unknown.
+    roles:
+    - concept: Boolean
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has missing return flag {Boolean}'
+  - name: missing_shipping_instructions
+    description: Flags order line items that have no shipping instructions recorded.
+      Shipping instructions carry business meaning about how a line item should be
+      handled during fulfillment. A data consumer would apply this filter to find
+      line items needing default handling or to detect gaps in fulfillment setup.
+    roles:
+    - concept: Boolean
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has missing shipping instructions {Boolean}'
+  - name: part_supplier
+    roles:
+    - concept: PartSupplier
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has {PartSupplier}'
+  - name: order
+    roles:
+    - concept: Order
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has {Order}'
+  - name: part
+    roles:
+    - concept: Part
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has {Part}'
+  - name: supplier
+    roles:
+    - concept: Supplier
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has {Supplier}'
+- name: Order
+  type: EntityType
+  description: A customer order capturing its status, total value, priority, and processing
+    details.
+  identify_by:
+  - order_key
+  relationships:
+  - name: clerk
+    description: The identifier of the clerk who processed the order.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has clerk {String}'
+  - name: comment
+    description: A free-text comment or note associated with the order.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has comment {String}'
+  - name: order_key
+    description: The unique numeric identifier assigned to each customer order.
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Order} is identified by order key {Integer}'
+  - name: total_price
+    description: The total monetary value of the order, including all line items.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has total price {Decimal}'
+  - name: ship_priority
+    description: A numeric code indicating the shipping priority of the order.
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has ship priority {Integer}'
+  - name: order_status
+    description: A single-character code indicating the fulfillment status of the
+      order, such as F (fulfilled), O (open), or P (pending).
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has order status {String}'
+  - name: order_priority
+    description: The priority level assigned to the order, ranging from 1-URGENT to
+      5-LOW.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has order priority {String}'
+  - name: order_date
+    description: 'The date on which the order was placed. — format: YYYY-MM-DD'
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has order date {Date}'
+  - name: customer
+    roles:
+    - concept: Customer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has {Customer}'
+- name: Part
+  type: EntityType
+  description: A part in the product catalog, including its identification, classification,
+    packaging, and pricing details.
+  identify_by:
+  - part_key
+  relationships:
+  - name: container
+    description: The type and dimension of the container in which the part is packaged.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has container {String}'
+  - name: size
+    description: The numeric size measurement of the part.
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has size {Integer}'
+  - name: part_type
+    description: The classification of the part describing its grade, finish, and
+      material composition.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has part type {String}'
+  - name: part_name
+    description: The descriptive name of the part, typically composed of color and
+      material descriptor words.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has part name {String}'
+  - name: manufacturer
+    description: The manufacturer that produces the part, identified by a standardized
+      manufacturer code.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has manufacturer {String}'
+  - name: retail_price
+    description: The retail selling price of the part.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has retail price {Decimal}'
+  - name: brand
+    description: The brand under which the part is marketed, identified by a standardized
+      brand code.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has brand {String}'
+  - name: comment
+    description: A free-text comment or note associated with the part.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Part} has comment {String}'
+  - name: part_key
+    description: The unique numeric identifier assigned to each part in the catalog.
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Part} is identified by part key {Integer}'
+- name: PartSupplier
+  type: EntityType
+  description: Represents the supply relationship between a part and a supplier, including
+    availability, cost, and notes.
+  identify_by:
+  - part
+  - supplier
+  relationships:
+  - name: available_quantity
+    description: The quantity of the part currently available in stock from the associated
+      supplier.
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{PartSupplier} has available quantity {Integer}'
+  - name: comment
+    description: A free-text comment or note associated with the part-supplier relationship.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{PartSupplier} has comment {String}'
+  - name: supply_cost
+    description: The per-unit cost the supplier charges to provide the associated
+      part.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{PartSupplier} has supply cost {Decimal}'
+  - name: part
+    roles:
+    - concept: Part
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{PartSupplier} has {Part}'
+  - name: supplier
+    roles:
+    - concept: Supplier
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{PartSupplier} has {Supplier}'
+- name: Region
+  type: EntityType
+  description: A geographic region used to group nations.
+  identify_by:
+  - region_key
+  relationships:
+  - name: comment
+    description: A free-text comment or note associated with the region.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Region} has comment {String}'
+  - name: region_key
+    description: The unique numeric identifier assigned to each region.
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Region} is identified by region key {Integer}'
+  - name: region_name
+    description: The name of the geographic region, such as AFRICA, AMERICA, or EUROPE.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Region} has region name {String}'
+- name: Supplier
+  type: EntityType
+  description: A business entity that provides goods or services, including its contact
+    information and account standing.
+  identify_by:
+  - supplier_key
+  relationships:
+  - name: supplier_name
+    description: The business name of the supplier.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Supplier} has supplier name {String}'
+  - name: phone_number
+    description: The contact telephone number of the supplier.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Supplier} has phone number {String}'
+  - name: account_balance
+    description: The supplier's account balance, which may be positive or negative.
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Supplier} has account balance {Decimal}'
+  - name: comment
+    description: A free-text comment or remark associated with the supplier.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Supplier} has comment {String}'
+  - name: address
+    description: The street or physical address of the supplier.
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Supplier} has address {String}'
+  - name: supplier_key
+    description: The unique numeric identifier (primary key) assigned to each supplier.
+    roles:
+    - concept: Integer
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Supplier} is identified by supplier key {Integer}'
+  - name: nation
+    roles:
+    - concept: Nation
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Supplier} has {Nation}'
+ontology_mappings:
+- name: tpch_mapping
+  description: Maps the tpch_ontology onto the tpch semantic model
+  semantic_model:
+    version: 0.3.0.dev0
+    name: tpch
+    datasets:
+    - name: customer
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER
+      description: A customer entity including identity, contact information, account
+        balance, and market segment classification.
+      primary_key:
+      - customer_key
+      fields:
+      - name: address
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_ADDRESS
+        datatype: String
+        description: The customer's street address as a free-text field.
+      - name: market_segment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_MKTSEGMENT
+        datatype: String
+        description: The market segment classification to which the customer belongs,
+          such as FURNITURE, MACHINERY, or BUILDING.
+      - name: customer_name
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_NAME
+        datatype: String
+        description: The customer's name, formatted as a standardized label combining
+          the 'Customer#' prefix with a zero-padded customer number.
+      - name: phone_number
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_PHONE
+        datatype: String
+        description: The customer's telephone number stored in a formatted string
+          with country and area code segments.
+      - name: customer_key
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_CUSTKEY
+        datatype: Integer
+        description: The unique numeric identifier assigned to each customer, serving
+          as the primary key for the customer record.
+      - name: comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_COMMENT
+        datatype: String
+        description: A free-text comment field containing additional descriptive notes
+          about the customer.
+      - name: account_balance
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_ACCTBAL
+        datatype: Decimal
+        description: The customer's account balance expressed as a monetary amount.
+      - name: c_nationkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: C_NATIONKEY
+        datatype: Integer
+    - name: nation
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.NATION
+      description: A country or nation entity with its identifier, name, and descriptive
+        comment.
+      primary_key:
+      - nation_key
+      fields:
+      - name: nation_name
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: N_NAME
+        datatype: String
+        description: The official name of the nation.
+      - name: nation_key
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: N_NATIONKEY
+        datatype: Integer
+        description: The unique numeric identifier assigned to each nation in the
+          table.
+      - name: nation_comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: N_COMMENT
+        datatype: String
+        description: A free-text comment or note associated with the nation.
+      - name: n_regionkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: N_REGIONKEY
+        datatype: Integer
+    - name: order_line_item
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.LINEITEM
+      description: An individual line within an order representing a specific product
+        quantity, pricing, shipping, and fulfillment details.
+      primary_key:
+      - l_orderkey
+      - line_number
+      fields:
+      - name: receipt_date
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_RECEIPTDATE
+        datatype: Date
+        description: 'The date on which the line item was received by the customer.
+          — format: YYYY-MM-DD'
+      - name: ship_mode
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_SHIPMODE
+        datatype: String
+        description: The transportation mode used to ship the line item, such as air,
+          truck, rail, or ship.
+      - name: tax_rate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_TAX
+        datatype: Decimal
+        description: The tax rate applied to the line item, expressed as a decimal
+          fraction.
+      - name: extended_price
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_EXTENDEDPRICE
+        datatype: Decimal
+        description: The total gross price for the line item before discount and tax,
+          calculated as quantity times unit price.
+      - name: line_number
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_LINENUMBER
+        datatype: Integer
+        description: The sequential line item number identifying each individual line
+          within an order.
+      - name: discount_rate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_DISCOUNT
+        datatype: Decimal
+        description: The discount rate applied to the line item, expressed as a decimal
+          fraction of the extended price.
+      - name: quantity
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_QUANTITY
+        datatype: Decimal
+        description: The number of units of the product ordered on this line item.
+      - name: line_status
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_LINESTATUS
+        datatype: String
+        description: A single-character code indicating whether the line item is fulfilled/filled
+          (F) or open (O).
+      - name: commit_date
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_COMMITDATE
+        datatype: Date
+        description: 'The committed delivery date promised for the line item. — format:
+          YYYY-MM-DD'
+      - name: return_flag
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_RETURNFLAG
+        datatype: String
+        description: A single-character code indicating the return status of the line
+          item, such as returned, accepted, or not returned.
+      - name: shipping_instructions
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_SHIPINSTRUCT
+        datatype: String
+        description: The shipping handling instruction for the line item, such as
+          deliver in person or collect COD.
+      - name: comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_COMMENT
+        datatype: String
+        description: A free-text comment or note associated with the line item.
+      - name: ship_date
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_SHIPDATE
+        datatype: Date
+        description: 'The date on which the line item was shipped. — format: YYYY-MM-DD'
+      - name: missing_line_status
+        expression:
+          nonportable_dialects:
+          - dialect: SNOWFLAKE
+            expression: '"L_LINESTATUS" IS NULL'
+        datatype: Boolean
+        description: Identifies order line items whose line status is unset. Line
+          status captures the fulfillment state of an individual line within an order,
+          so a NULL value marks a line item in an undefined state. Data consumers
+          would use this to surface incomplete records or exclude unprocessed line
+          items from status-based reporting.
+      - name: missing_return_flag
+        expression:
+          nonportable_dialects:
+          - dialect: SNOWFLAKE
+            expression: '"L_RETURNFLAG" IS NULL'
+        datatype: Boolean
+        description: Identifies order line items where the return flag has not been
+          set. For the Order Line Item term, the return flag typically indicates whether
+          a line was returned by the customer. A NULL value signals incomplete fulfillment/return
+          data, which a data consumer would apply when auditing data quality or isolating
+          line items whose return status is unknown.
+      - name: missing_shipping_instructions
+        expression:
+          nonportable_dialects:
+          - dialect: SNOWFLAKE
+            expression: '"L_SHIPINSTRUCT" IS NULL'
+        datatype: Boolean
+        description: Flags order line items that have no shipping instructions recorded.
+          Shipping instructions carry business meaning about how a line item should
+          be handled during fulfillment. A data consumer would apply this filter to
+          find line items needing default handling or to detect gaps in fulfillment
+          setup.
+      - name: l_orderkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_ORDERKEY
+        datatype: Integer
+      - name: l_partkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_PARTKEY
+        datatype: Integer
+      - name: l_suppkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: L_SUPPKEY
+        datatype: Integer
+    - name: order
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.ORDERS
+      description: A customer order capturing its status, total value, priority, and
+        processing details.
+      primary_key:
+      - order_key
+      fields:
+      - name: clerk
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_CLERK
+        datatype: String
+        description: The identifier of the clerk who processed the order.
+      - name: comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_COMMENT
+        datatype: String
+        description: A free-text comment or note associated with the order.
+      - name: order_key
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_ORDERKEY
+        datatype: Integer
+        description: The unique numeric identifier assigned to each customer order.
+      - name: total_price
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_TOTALPRICE
+        datatype: Decimal
+        description: The total monetary value of the order, including all line items.
+      - name: ship_priority
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_SHIPPRIORITY
+        datatype: Integer
+        description: A numeric code indicating the shipping priority of the order.
+      - name: order_status
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_ORDERSTATUS
+        datatype: String
+        description: A single-character code indicating the fulfillment status of
+          the order, such as F (fulfilled), O (open), or P (pending).
+      - name: order_priority
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_ORDERPRIORITY
+        datatype: String
+        description: The priority level assigned to the order, ranging from 1-URGENT
+          to 5-LOW.
+      - name: order_date
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_ORDERDATE
+        datatype: Date
+        description: 'The date on which the order was placed. — format: YYYY-MM-DD'
+      - name: o_custkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: O_CUSTKEY
+        datatype: Integer
+    - name: part
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.PART
+      description: A part in the product catalog, including its identification, classification,
+        packaging, and pricing details.
+      primary_key:
+      - part_key
+      fields:
+      - name: container
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_CONTAINER
+        datatype: String
+        description: The type and dimension of the container in which the part is
+          packaged.
+      - name: size
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_SIZE
+        datatype: Integer
+        description: The numeric size measurement of the part.
+      - name: part_type
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_TYPE
+        datatype: String
+        description: The classification of the part describing its grade, finish,
+          and material composition.
+      - name: part_name
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_NAME
+        datatype: String
+        description: The descriptive name of the part, typically composed of color
+          and material descriptor words.
+      - name: manufacturer
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_MFGR
+        datatype: String
+        description: The manufacturer that produces the part, identified by a standardized
+          manufacturer code.
+      - name: retail_price
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_RETAILPRICE
+        datatype: Decimal
+        description: The retail selling price of the part.
+      - name: brand
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_BRAND
+        datatype: String
+        description: The brand under which the part is marketed, identified by a standardized
+          brand code.
+      - name: comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_COMMENT
+        datatype: String
+        description: A free-text comment or note associated with the part.
+      - name: part_key
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: P_PARTKEY
+        datatype: Integer
+        description: The unique numeric identifier assigned to each part in the catalog.
+    - name: part_supplier
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.PARTSUPP
+      description: Represents the supply relationship between a part and a supplier,
+        including availability, cost, and notes.
+      primary_key:
+      - ps_partkey
+      - ps_suppkey
+      fields:
+      - name: available_quantity
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: PS_AVAILQTY
+        datatype: Integer
+        description: The quantity of the part currently available in stock from the
+          associated supplier.
+      - name: comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: PS_COMMENT
+        datatype: String
+        description: A free-text comment or note associated with the part-supplier
+          relationship.
+      - name: supply_cost
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: PS_SUPPLYCOST
+        datatype: Decimal
+        description: The per-unit cost the supplier charges to provide the associated
+          part.
+      - name: ps_partkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: PS_PARTKEY
+        datatype: Integer
+      - name: ps_suppkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: PS_SUPPKEY
+        datatype: Integer
+    - name: region
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.REGION
+      description: A geographic region used to group nations.
+      primary_key:
+      - region_key
+      fields:
+      - name: comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: R_COMMENT
+        datatype: String
+        description: A free-text comment or note associated with the region.
+      - name: region_key
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: R_REGIONKEY
+        datatype: Integer
+        description: The unique numeric identifier assigned to each region.
+      - name: region_name
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: R_NAME
+        datatype: String
+        description: The name of the geographic region, such as AFRICA, AMERICA, or
+          EUROPE.
+    - name: supplier
+      source: SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.SUPPLIER
+      description: A business entity that provides goods or services, including its
+        contact information and account standing.
+      primary_key:
+      - supplier_key
+      fields:
+      - name: supplier_name
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: S_NAME
+        datatype: String
+        description: The business name of the supplier.
+      - name: phone_number
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: S_PHONE
+        datatype: String
+        description: The contact telephone number of the supplier.
+      - name: account_balance
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: S_ACCTBAL
+        datatype: Decimal
+        description: The supplier's account balance, which may be positive or negative.
+      - name: comment
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: S_COMMENT
+        datatype: String
+        description: A free-text comment or remark associated with the supplier.
+      - name: address
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: S_ADDRESS
+        datatype: String
+        description: The street or physical address of the supplier.
+      - name: supplier_key
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: S_SUPPKEY
+        datatype: Integer
+        description: The unique numeric identifier (primary key) assigned to each
+          supplier.
+      - name: s_nationkey
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: S_NATIONKEY
+        datatype: Integer
+    relationships:
+    - name: order_line_item_l_partkey_l_suppkey_to_part_supplier
+      from: order_line_item
+      to: part_supplier
+      from_columns:
+      - l_partkey
+      - l_suppkey
+      to_columns:
+      - ps_partkey
+      - ps_suppkey
+    - name: part_supplier_ps_partkey_to_part
+      from: part_supplier
+      to: part
+      from_columns:
+      - ps_partkey
+      to_columns:
+      - part_key
+    - name: order_line_item_l_orderkey_to_order
+      from: order_line_item
+      to: order
+      from_columns:
+      - l_orderkey
+      to_columns:
+      - order_key
+    - name: supplier_s_nationkey_to_nation
+      from: supplier
+      to: nation
+      from_columns:
+      - s_nationkey
+      to_columns:
+      - nation_key
+    - name: order_line_item_l_partkey_to_part
+      from: order_line_item
+      to: part
+      from_columns:
+      - l_partkey
+      to_columns:
+      - part_key
+    - name: order_o_custkey_to_customer
+      from: order
+      to: customer
+      from_columns:
+      - o_custkey
+      to_columns:
+      - customer_key
+    - name: part_supplier_ps_suppkey_to_supplier
+      from: part_supplier
+      to: supplier
+      from_columns:
+      - ps_suppkey
+      to_columns:
+      - supplier_key
+    - name: customer_c_nationkey_to_nation
+      from: customer
+      to: nation
+      from_columns:
+      - c_nationkey
+      to_columns:
+      - nation_key
+    - name: nation_n_regionkey_to_region
+      from: nation
+      to: region
+      from_columns:
+      - n_regionkey
+      to_columns:
+      - region_key
+    - name: order_line_item_l_suppkey_to_supplier
+      from: order_line_item
+      to: supplier
+      from_columns:
+      - l_suppkey
+      to_columns:
+      - supplier_key
+  concept_mappings:
+  - concept: Customer
+    object_mappings:
+    - expression: customer.customer_key
+    link_mappings:
+    - object_mapping:
+        expression: customer.customer_key
+      children:
+      - object_mapping:
+          concept: String
+          expression: customer.address
+        relationship: address
+      - object_mapping:
+          concept: String
+          expression: customer.market_segment
+        relationship: market_segment
+      - object_mapping:
+          concept: String
+          expression: customer.customer_name
+        relationship: customer_name
+      - object_mapping:
+          concept: String
+          expression: customer.phone_number
+        relationship: phone_number
+      - object_mapping:
+          concept: String
+          expression: customer.comment
+        relationship: comment
+      - object_mapping:
+          concept: Decimal
+          expression: customer.account_balance
+        relationship: account_balance
+      - object_mapping:
+          concept: Nation
+          expression: customer.c_nationkey
+        relationship: nation
+  - concept: Nation
+    object_mappings:
+    - expression: nation.nation_key
+    link_mappings:
+    - object_mapping:
+        expression: nation.nation_key
+      children:
+      - object_mapping:
+          concept: String
+          expression: nation.nation_name
+        relationship: nation_name
+      - object_mapping:
+          concept: String
+          expression: nation.nation_comment
+        relationship: nation_comment
+      - object_mapping:
+          concept: Region
+          expression: nation.n_regionkey
+        relationship: region
+  - concept: OrderLineItem
+    object_mappings:
+    - referent_mappings:
+      - relationship: order
+        referent_mappings:
+        - relationship: order_key
+          expression: order_line_item.l_orderkey
+      - relationship: line_number
+        expression: order_line_item.line_number
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: order
+          referent_mappings:
+          - relationship: order_key
+            expression: order_line_item.l_orderkey
+        - relationship: line_number
+          expression: order_line_item.line_number
+      children:
+      - object_mapping:
+          concept: Date
+          expression: order_line_item.receipt_date
+        relationship: receipt_date
+      - object_mapping:
+          concept: String
+          expression: order_line_item.ship_mode
+        relationship: ship_mode
+      - object_mapping:
+          concept: Decimal
+          expression: order_line_item.tax_rate
+        relationship: tax_rate
+      - object_mapping:
+          concept: Decimal
+          expression: order_line_item.extended_price
+        relationship: extended_price
+      - object_mapping:
+          concept: Decimal
+          expression: order_line_item.discount_rate
+        relationship: discount_rate
+      - object_mapping:
+          concept: Decimal
+          expression: order_line_item.quantity
+        relationship: quantity
+      - object_mapping:
+          concept: String
+          expression: order_line_item.line_status
+        relationship: line_status
+      - object_mapping:
+          concept: Date
+          expression: order_line_item.commit_date
+        relationship: commit_date
+      - object_mapping:
+          concept: String
+          expression: order_line_item.return_flag
+        relationship: return_flag
+      - object_mapping:
+          concept: String
+          expression: order_line_item.shipping_instructions
+        relationship: shipping_instructions
+      - object_mapping:
+          concept: String
+          expression: order_line_item.comment
+        relationship: comment
+      - object_mapping:
+          concept: Date
+          expression: order_line_item.ship_date
+        relationship: ship_date
+      - object_mapping:
+          concept: Boolean
+          expression: order_line_item.missing_line_status
+        relationship: missing_line_status
+      - object_mapping:
+          concept: Boolean
+          expression: order_line_item.missing_return_flag
+        relationship: missing_return_flag
+      - object_mapping:
+          concept: Boolean
+          expression: order_line_item.missing_shipping_instructions
+        relationship: missing_shipping_instructions
+      - object_mapping:
+          concept: PartSupplier
+          referent_mappings:
+          - relationship: part
+            referent_mappings:
+            - relationship: part_key
+              expression: order_line_item.l_partkey
+          - relationship: supplier
+            referent_mappings:
+            - relationship: supplier_key
+              expression: order_line_item.l_suppkey
+        relationship: part_supplier
+      - object_mapping:
+          concept: Part
+          expression: order_line_item.l_partkey
+        relationship: part
+      - object_mapping:
+          concept: Supplier
+          expression: order_line_item.l_suppkey
+        relationship: supplier
+  - concept: Order
+    object_mappings:
+    - expression: order.order_key
+    link_mappings:
+    - object_mapping:
+        expression: order.order_key
+      children:
+      - object_mapping:
+          concept: String
+          expression: order.clerk
+        relationship: clerk
+      - object_mapping:
+          concept: String
+          expression: order.comment
+        relationship: comment
+      - object_mapping:
+          concept: Decimal
+          expression: order.total_price
+        relationship: total_price
+      - object_mapping:
+          concept: Integer
+          expression: order.ship_priority
+        relationship: ship_priority
+      - object_mapping:
+          concept: String
+          expression: order.order_status
+        relationship: order_status
+      - object_mapping:
+          concept: String
+          expression: order.order_priority
+        relationship: order_priority
+      - object_mapping:
+          concept: Date
+          expression: order.order_date
+        relationship: order_date
+      - object_mapping:
+          concept: Customer
+          expression: order.o_custkey
+        relationship: customer
+  - concept: Part
+    object_mappings:
+    - expression: part.part_key
+    link_mappings:
+    - object_mapping:
+        expression: part.part_key
+      children:
+      - object_mapping:
+          concept: String
+          expression: part.container
+        relationship: container
+      - object_mapping:
+          concept: Integer
+          expression: part.size
+        relationship: size
+      - object_mapping:
+          concept: String
+          expression: part.part_type
+        relationship: part_type
+      - object_mapping:
+          concept: String
+          expression: part.part_name
+        relationship: part_name
+      - object_mapping:
+          concept: String
+          expression: part.manufacturer
+        relationship: manufacturer
+      - object_mapping:
+          concept: Decimal
+          expression: part.retail_price
+        relationship: retail_price
+      - object_mapping:
+          concept: String
+          expression: part.brand
+        relationship: brand
+      - object_mapping:
+          concept: String
+          expression: part.comment
+        relationship: comment
+  - concept: PartSupplier
+    object_mappings:
+    - referent_mappings:
+      - relationship: part
+        referent_mappings:
+        - relationship: part_key
+          expression: part_supplier.ps_partkey
+      - relationship: supplier
+        referent_mappings:
+        - relationship: supplier_key
+          expression: part_supplier.ps_suppkey
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: part
+          referent_mappings:
+          - relationship: part_key
+            expression: part_supplier.ps_partkey
+        - relationship: supplier
+          referent_mappings:
+          - relationship: supplier_key
+            expression: part_supplier.ps_suppkey
+      children:
+      - object_mapping:
+          concept: Integer
+          expression: part_supplier.available_quantity
+        relationship: available_quantity
+      - object_mapping:
+          concept: String
+          expression: part_supplier.comment
+        relationship: comment
+      - object_mapping:
+          concept: Decimal
+          expression: part_supplier.supply_cost
+        relationship: supply_cost
+  - concept: Region
+    object_mappings:
+    - expression: region.region_key
+    link_mappings:
+    - object_mapping:
+        expression: region.region_key
+      children:
+      - object_mapping:
+          concept: String
+          expression: region.comment
+        relationship: comment
+      - object_mapping:
+          concept: String
+          expression: region.region_name
+        relationship: region_name
+  - concept: Supplier
+    object_mappings:
+    - expression: supplier.supplier_key
+    link_mappings:
+    - object_mapping:
+        expression: supplier.supplier_key
+      children:
+      - object_mapping:
+          concept: String
+          expression: supplier.supplier_name
+        relationship: supplier_name
+      - object_mapping:
+          concept: String
+          expression: supplier.phone_number
+        relationship: phone_number
+      - object_mapping:
+          concept: Decimal
+          expression: supplier.account_balance
+        relationship: account_balance
+      - object_mapping:
+          concept: String
+          expression: supplier.comment
+        relationship: comment
+      - object_mapping:
+          concept: String
+          expression: supplier.address
+        relationship: address
+      - object_mapping:
+          concept: Nation
+          expression: supplier.s_nationkey
+        relationship: nation

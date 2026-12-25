@@ -70,6 +70,37 @@ referenced documents nor checks their names. `validation/validate.py` does both 
 An ontology file therefore loads with `OssieOntologyModel.from_ossie_yaml(text)`, and a
 mapping file with `OssieMappingDocument.from_ossie_yaml(text)`, under the same checks.
 
+## Ontology model
+
+`ossie.ontology` turns an `OssieOntologyModel` into a resolved object model:
+concepts linked to their supertypes, relationships to the concepts that play their
+roles, and mappings to the datasets and fields they read. Names are resolved when
+the model is built, so an unresolved reference fails there. The package was moved
+from the `ontology` package of apache/ossie-converters, and keeps its API under the
+new name: `ossie_ontology.X` is now `ossie.ontology.X`.
+
+```python
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
+from ossie.ontology.parser import OssieParser
+```
+
+`OssieParser().parse(path)` reads a YAML or JSON ontology file and builds the model.
+`SpecToOssieConverter` builds it from an `OssieOntologyModel`, and
+`OssieToSpecConverter` writes it back. `OntologyReasoner` (`ossie.ontology.reasoner`)
+answers which relationships identify a concept and how concepts sit in the type
+hierarchy.
+
+`OssieParser` parses and validates `derived_by` and `requires` expressions into
+an AST by default. To keep formulas as raw text instead, pass the plain
+`FormulaFactory` and `MappingFormulaFactory` from `ossie.ontology.model`.
+`SpecToOssieConverter` takes the same argument and defaults the same way.
+
+When reading a field expression, the SQL parser skips `OSSIE_SQL_2026` entries
+in `nonportable_dialects`. If only opaque entries are present, it reports the
+field name and a missing usable SQL expression. An empty expression retains the
+existing fallback to the field's own column name.
+
 ## Development
 
 ### Prerequisites
@@ -84,4 +115,15 @@ uv sync
 ### Generating package distributions
 ```bash
 uv build
+```
+
+### Running the tests
+```bash
+uv run pytest
+```
+
+The ontology tests compare some output with snapshots under
+`tests/ontology/spec/snapshots/`. After an intentional output change, regenerate them:
+```bash
+uv run pytest tests/ontology --snapshot-update
 ```
