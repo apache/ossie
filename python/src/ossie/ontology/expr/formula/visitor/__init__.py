@@ -32,6 +32,7 @@ from ossie.ontology.expr.formula.model import (
     DotJoinHandle,
     Exists,
     FactRef,
+    Length,
     LiteralHandle,
     Negation,
     RelationshipRefHandle,
@@ -71,6 +72,9 @@ class GenericVisitor(ABC, Generic[Result]):
     @abstractmethod
     def visit_binop(self, node: BinOp, parent: Node | None) -> Result:
         pass
+
+    def visit_length(self, node: Length, parent: Node | None) -> Result:
+        raise NotImplementedError("This visitor does not support LENGTH")
 
     @abstractmethod
     def visit_negation(self, node: Negation, parent: Node | None) -> Result:
@@ -167,6 +171,9 @@ class Visitor(GenericVisitor[None]):
 
     def visit_binop(self, node: BinOp, parent: Node | None):
         pass
+
+    def visit_length(self, node: Length, parent: Node | None):
+        self._walk_node(node.argument, node)
 
     def visit_negation(self, node: Negation, parent: Node | None):
         self._walk_node(node._arg, node)

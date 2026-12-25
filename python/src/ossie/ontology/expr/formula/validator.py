@@ -24,6 +24,7 @@ from ossie.ontology.expr.formula.model import (
     FactRef,
     Formula,
     FormulaExpressionInfo,
+    LiteralHandle,
     RelationshipRefHandle,
     VarHandle,
 )
@@ -67,6 +68,7 @@ class FormulaValidator:
                 if vh not in body_var_handles and not formula.is_formula_target(vh):
                     raise ValueError(f"Var '{vh.name()}' in the head not found in the body of the formula '{formula.raw_expr}'")
         FormulaValidator._validate_unresolved_var_handles(body_var_handles, formula.raw_expr)
+        FormulaValidator._validate_lengths(ontology, formula, body_var_handles)
         FormulaValidator._validate_fact_refs(
             ontology,
             reasoner,
@@ -75,6 +77,24 @@ class FormulaValidator:
             body_var_handles,
             formula.raw_expr,
         )
+
+    @staticmethod
+    def _validate_lengths(ontology: OntologyComponent, formula: Formula, variables: dict[VarHandle, VarType]) -> None:
+        string = ontology.lookup_concept("String")
+        for call in formula.expr_info().lengths:
+            arg = call.argument
+            if isinstance(arg, LiteralHandle) and isinstance(arg._val, str):
+                continue
+            concept = None
+            if isinstance(arg, ConceptRefHandle):
+                concept = arg._concept
+            elif isinstance(arg, VarHandle):
+                concept = variables.get(arg)
+            # A value type can reach String through more than one parent.
+            if isinstance(concept, Concept) and string is not None and string.is_builtin:
+                if concept is string or OntologyReasoner.in_subtype_closure(concept, string):
+                    continue
+            raise ValueError(f"LENGTH expects a String argument in the formula '{formula.raw_expr}'")
 
     @staticmethod
     def _validate_argument_counts(formula: Formula) -> None:
