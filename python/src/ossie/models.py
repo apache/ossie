@@ -21,9 +21,11 @@ import json
 import math
 import re
 from collections.abc import Iterator
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Annotated, Any, Literal, Self
 
+import simplejson
 import yaml
 from pydantic import (
     AfterValidator,
@@ -43,6 +45,7 @@ from ossie._loading import UniqueKeyLoader, unique_json_object
 
 _AI_CONTEXT_FIELDS = frozenset({"instructions", "synonyms", "examples"})
 _AI_CONTEXT_EXTRAS = TypeAdapter(dict[str, Any])
+_JSON_VALUE = TypeAdapter(Any)
 
 #: Paths listed in a diagnostic before the rest are counted instead.
 _MAX_REPORTED = 20
@@ -53,9 +56,65 @@ _NON_FINITE = "property holds a number JSON cannot represent, so it cannot round
 _NOT_JSON = "property holds a value JSON cannot represent, so it cannot round-trip"
 _NOT_STRING_KEY = "mapping key is not a string, which JSON cannot represent"
 
-_JSON_TYPES = (bool, int, float, str, dict, list)
+_JSON_TYPES = (bool, int, float, Decimal, str, dict, list)
 # Properties whose value is an open object of arbitrary JSON.
 _JSON_OBJECTS = frozenset({"data", "annotations"})
+
+
+def _contains_decimal(value: Any, active: set[int] | None = None) -> bool:
+    """Return whether a value contains a ``Decimal``."""
+    if isinstance(value, Decimal):
+        return True
+    if not isinstance(value, (dict, list, tuple, set, frozenset)):
+        return False
+    active = active if active is not None else set()
+    if id(value) in active:
+        raise _cyclic("")
+    active.add(id(value))
+    items = value.values() if isinstance(value, dict) else value
+    try:
+        return any(_contains_decimal(item, active) for item in items)
+    finally:
+        active.remove(id(value))
+
+
+def _json_key(key: Any) -> str:
+    """Apply Pydantic's existing JSON-key conversion to a free-form mapping key."""
+    return next(iter(json.loads(_JSON_VALUE.dump_json({key: None}))))
+
+
+def _json_ready(value: Any) -> Any:
+    """Convert free-form values for ``simplejson`` while retaining ``Decimal``."""
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {(key if isinstance(key, str) else _json_key(key)): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, Enum):
+        return _json_ready(value.value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return _json_ready(_JSON_VALUE.dump_python(value, mode="json"))
+
+
+def _parse_decimal_float(value: str) -> float | Decimal:
+    """Keep a float when it round-trips exactly, otherwise retain its decimal value."""
+    try:
+        decimal = Decimal(value)
+    except InvalidOperation as exc:
+        raise ValueError("number outside the supported decimal range") from exc
+    if not decimal.is_finite():  # InvalidOperation may be untrapped in the caller's context.
+        raise ValueError("number outside the supported decimal range")
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return decimal
+    if math.isfinite(number) and Decimal(repr(number)) == decimal:
+        return number
+    return decimal
 
 
 def _cyclic(path: str) -> ValueError:
@@ -102,6 +161,8 @@ def _invalid_below(
     shaped `[*previous, *previous]` expands to 2^n copies of the anchored subtree.
     """
     if isinstance(node, float) and not math.isfinite(node):
+        return [(path or "the root", _NON_FINITE)]
+    if isinstance(node, Decimal) and not node.is_finite():
         return [(path or "the root", _NON_FINITE)]
     # Pydantic would decode !!binary into a string or turn an unordered
     # !!set into a list. Only free-form ai_context extras allow YAML types.
@@ -579,6 +640,29 @@ OssieVersion = Literal["0.3.0.dev0"]
 _YAML_12_NUMBER = re.compile(r"0o[0-7]+|[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
 
 
+class _DocumentLoader(UniqueKeyLoader):
+    """Keep decimal YAML float scalars exact in document input."""
+
+    def construct_decimal(self, node: yaml.ScalarNode) -> float | Decimal:
+        text = self.construct_scalar(node).replace("_", "")
+        if ":" in text or text.lstrip("+-").lower() in (".inf", ".nan"):
+            return self.construct_yaml_float(node)
+        # An explicit !!float can also use Python's non-finite spellings.
+        # Let the document check report their path just as it does for .inf and .nan.
+        if text.strip().lstrip("+-").lower() in ("inf", "infinity", "nan"):
+            return float(text)
+        try:
+            return _parse_decimal_float(text)
+        except ValueError:
+            # An explicit !!float tag can contain invalid syntax. Let float
+            # diagnose it, but never use its rounded result for a range error.
+            float(text)
+            raise
+
+
+_DocumentLoader.add_constructor("tag:yaml.org,2002:float", _DocumentLoader.construct_decimal)
+
+
 class _DocumentDumper(yaml.SafeDumper):
     """Preserve string keys and values across YAML readers."""
 
@@ -593,6 +677,13 @@ class _DocumentDumper(yaml.SafeDumper):
             elif _YAML_12_NUMBER.fullmatch(value):
                 style = "'"
         return super().represent_scalar(tag, value, style)
+
+
+def _represent_decimal(dumper: yaml.SafeDumper, value: Decimal) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:float", str(value))
+
+
+_DocumentDumper.add_representer(Decimal, _represent_decimal)
 
 
 class OssieDocument(BaseModel):
@@ -625,19 +716,38 @@ class OssieDocument(BaseModel):
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
         data = self.model_dump(mode="json", **kwargs)
+        python_data = self.model_dump(mode="python", **kwargs)
+        if _contains_decimal(python_data):
+            data = _json_ready(python_data)
         return yaml.dump(data, Dumper=_DocumentDumper, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def to_ossie_json(self, **kwargs: Any) -> str:
         """Serialize to Ossie JSON using aliases and omitting optional fields set to None.
 
         Null-valued AI context extras are preserved. Both defaults can be overridden
-        through kwargs. With ``by_alias=False`` a relationship is written with the
-        Python field name ``from_dataset``; that output is not an Ossie document, and
-        :meth:`from_ossie_json` rejects it.
+        through kwargs. JSON decimal values under open objects remain JSON numbers
+        without losing precision. With ``by_alias=False`` a relationship is written
+        with the Python field name ``from_dataset``; that output is not an Ossie
+        document, and :meth:`from_ossie_json` rejects it.
         """
         kwargs.setdefault("by_alias", True)
         kwargs.setdefault("exclude_none", True)
-        return self.model_dump_json(**kwargs)
+        indent = kwargs.pop("indent", None)
+        ensure_ascii = kwargs.pop("ensure_ascii", None)
+        data = self.model_dump(mode="python", **kwargs)
+        if not _contains_decimal(data):
+            options = {"indent": indent}
+            if ensure_ascii is not None:
+                options["ensure_ascii"] = ensure_ascii
+            return self.model_dump_json(**kwargs, **options)
+        return simplejson.dumps(
+            _json_ready(data),
+            indent=indent,
+            ensure_ascii=False if ensure_ascii is None else ensure_ascii,
+            separators=(",", ":") if indent is None else None,
+            use_decimal=True,
+            ignore_nan=True,
+        )
 
     @classmethod
     def from_ossie_yaml(cls, text: str) -> Self:
@@ -660,6 +770,9 @@ class OssieDocument(BaseModel):
         ontology's ``annotations`` is kept; they hold arbitrary JSON. YAML merge
         overrides remain supported. The field types reject the rest of the schema.
 
+        Decimal numbers in open objects use a Python float when its decimal text
+        round-trips, and a Decimal otherwise.
+
         A diagnostic lists at most :data:`_MAX_REPORTED` paths and counts the rest, so
         fixing the ones named can reveal more on the next run.
 
@@ -671,7 +784,7 @@ class OssieDocument(BaseModel):
         out, is a property of the models rather than of parsing, and is not in scope
         here.
         """
-        return cls._from_document(yaml.load(text, Loader=UniqueKeyLoader))
+        return cls._from_document(yaml.load(text, Loader=_DocumentLoader))
 
     @classmethod
     def from_ossie_json(cls, text: str) -> Self:
@@ -679,9 +792,12 @@ class OssieDocument(BaseModel):
 
         The counterpart of :meth:`to_ossie_json`; see :meth:`from_ossie_yaml` for what
         is and is not checked. A leading byte order mark is skipped, as
-        :meth:`from_ossie_yaml` does and RFC 8259 allows.
+        :meth:`from_ossie_yaml` does and RFC 8259 allows. Numbers in open
+        objects can be Decimal when a float would lose precision.
         """
-        return cls._from_document(json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object))
+        return cls._from_document(
+            json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object, parse_float=_parse_decimal_float)
+        )
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:
