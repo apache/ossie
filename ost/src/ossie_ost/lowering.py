@@ -460,6 +460,9 @@ def _is_windowed(call: exp.Expression) -> bool:
 def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
     """Check the metric's query level, leaving subqueries to the database."""
     for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        # An aggregate or a window cannot contain a window, even in its FILTER or window definition.
+        if isinstance(node, exp.Window) and any(_is_aggregate(a) or isinstance(a, exp.Window) for a in _ancestors(node)):
+            raise ValueError(f"metric {metric} has a nested window function: {node.sql(dialect=Sql)}")
         if not _is_aggregate(node) or _is_windowed(node):
             continue
         # A window may consume grouped results, but its FILTER still takes a row predicate.

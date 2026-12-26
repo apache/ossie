@@ -77,6 +77,18 @@ datasets:
       - name: nested_window_filter
         expression:
           sql: SUM(MAX(amount)) FILTER (WHERE MAX(amount) > 0) OVER ()
+      - name: windowed_argument
+        expression:
+          sql: SUM(MAX(amount) OVER ())
+      - name: lag_argument
+        expression:
+          sql: SUM(amount - LAG(amount) OVER (ORDER BY order_id))
+      - name: windowed_filter
+        expression:
+          sql: SUM(amount) FILTER (WHERE SUM(amount) OVER () > 0)
+      - name: window_in_window
+        expression:
+          sql: SUM(SUM(amount) OVER ()) OVER ()
       - name: revenue_or_zero
         expression:
           sql: COALESCE(SUM(amount), 0)
@@ -197,6 +209,9 @@ metrics:
   - name: via_measure
     expression:
       sql: AGG(orders.nested_amount)
+  - name: via_windowed_measure
+    expression:
+      sql: AGG(orders.windowed_argument)
   - name: net_revenue
     expression:
       sql: AGG(orders.total_revenue) - COALESCE(AGG(returns.total_returns), 0)
@@ -830,6 +845,19 @@ FROM shop_model.orders
 +--------------+-----------------------+
 lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
 > error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
+
+# An aggregate or a window cannot contain a window function at the same
+# query level, in an argument, a FILTER or through AGG.
+lower("shop_model", {"metrics": ["orders.windowed_argument"]});
+> error: metric orders.windowed_argument has a nested window function: MAX(amount) OVER ()
+executeLower("shop_model", {"metrics": ["orders.lag_argument"]});
+> error: metric orders.lag_argument has a nested window function: LAG(amount) OVER (ORDER BY order_id)
+executeJson("shop_model", {"metrics": ["orders.windowed_filter"]});
+> error: metric orders.windowed_filter has a nested window function: SUM(amount) OVER ()
+lower("shop_model", {"metrics": ["orders.window_in_window"]});
+> error: metric orders.window_in_window has a nested window function: SUM(amount) OVER ()
+lower("shop_model", {"metrics": ["via_windowed_measure"]});
+> error: metric orders.windowed_argument has a nested window function: MAX(amount) OVER ()
 
 # A grain error in another metric still takes precedence (row 12).
 lower("shop_model", {"metrics": ["bare_argument", "row_count"]});
