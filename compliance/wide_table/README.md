@@ -72,6 +72,10 @@ and `IS DISTINCT FROM` keeps it.
 `a34` repeats `a05` with expressions on both ends of the relationship
 ([Name Resolution](../../core-spec/spec.md#name-resolution)).
 
+[`a44`](a44_filter_on_branch_home.ost) applies the same region filter to
+both branches of `stores_model`: the sales branch joins `customers`, and
+the other branch reads `customers` directly (Sections 3.4 and 5.4).
+
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
 (see "Comparing results") or raises the error with the expected code.
@@ -96,6 +100,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e34` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
+| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | [`a44`](a44_filter_on_branch_home.ost) (filter on the branch home) |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
 and visit matches a customer in `retail_model`. In `retail_keys`, the field
