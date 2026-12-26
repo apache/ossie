@@ -1,0 +1,71 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance queries: function name casing and unary operator precedence
+#
+# Spec: core-spec/expression_language.md, "Namespacing and Identifier
+# Resolution" and "Operator Precedence"
+# ============================================================================
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# SUM, sum and Sum resolve to the same aggregate function.
+executeExpand(
+  SELECT SUM(deptno) AS upper_case,
+         sum(deptno) AS lower_case,
+         Sum(deptno) AS mixed_case
+  FROM scott_model.dept);
+> {_|
+SELECT
+  SUM(deptno) AS upper_case,
+  SUM(deptno) AS lower_case,
+  SUM(deptno) AS mixed_case
+FROM scott.dept
+|_} : string
++------------+------------+------------+
+| upper_case | lower_case | mixed_case |
++------------+------------+------------+
+|        100 |        100 |        100 |
++------------+------------+------------+
+
+# Unary signs bind before multiplication, which binds before addition.
+executeExpand(
+  SELECT deptno,
+         -deptno * 2 + 5 AS negative,
+         +deptno * 2 - 5 AS positive
+  FROM scott_model.dept
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  -deptno * 2 + 5 AS negative,
+  deptno * 2 - 5 AS positive
+FROM scott.dept
+ORDER BY
+  deptno
+|_} : string
++--------+----------+----------+
+| deptno | negative | positive |
++--------+----------+----------+
+|     10 |      -15 |       15 |
+|     20 |      -35 |       35 |
+|     30 |      -55 |       55 |
+|     40 |      -75 |       75 |
++--------+----------+----------+
+
+# End function_case_unary.ost

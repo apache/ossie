@@ -119,6 +119,7 @@ query, rather than a rule of the Relational Query Interface:
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
 [`decimal_division.ost`](decimal_division.ost),
 [`distinct_join.ost`](distinct_join.ost),
+[`function_case_unary.ost`](function_case_unary.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
 [`integer_true_division.ost`](integer_true_division.ost),
 [`is_distinct_from.ost`](is_distinct_from.ost),
