@@ -1,0 +1,105 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Wide table compliance case a43
+#
+# A test case for core-spec/wide_table_semantics.md, the Wide Table Query
+# Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
+# executeLower is the query under test, in the JSON query representation of
+# Section 3.7.
+# executeLower lowers it to a Layer 2 query (Section 5), expands that query
+# with the view expander (apache/ossie#502), and executes the expansion. The
+# table that follows is the expected result. README.md gives the rules for
+# cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a43_null_metric_value.ost
+# ============================================================================
+
+# The "retail" fixture has the tables and values of retail/retail.sql.
+connect("retail");
+set("doubleDigits", 2);
+
+# The model is retail/retail_model.ossie.yaml.
+modelFile("retail_model", "retail/retail_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# a43. A NULL metric value differs from a missing branch row.
+# Question: What are sales and reported visits by customer region?
+# The visits metric suppresses a count of one. WEST has one visit, so
+# its value is NULL. EAST has no visits, so its value is NULLIF(0, 1),
+# or 0. NORTH has two visits and no orders. Replacing every NULL metric
+# value with its empty-input value would report 0 for WEST.
+# Spec: 5.2, 5.5
+# ----------------------------------------------------------------------------
+executeLower("retail_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_revenue", "visits.reported_visits"]
+});
+> {_|
+WITH b_orders AS (
+  SELECT
+    customers.region,
+    AGG(orders.total_revenue) AS total_revenue
+  FROM retail_model.orders
+  LEFT JOIN retail_model.customers
+    ON orders.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), b_visits AS (
+  SELECT
+    customers.region,
+    1 AS present,
+    AGG(visits.reported_visits) AS reported_visits
+  FROM retail_model.visits
+  LEFT JOIN retail_model.customers
+    ON visits.customer_id = customers.customer_id
+  GROUP BY
+    customers.region
+), keys AS (
+  SELECT
+    region
+  FROM b_orders
+  UNION
+  SELECT
+    region
+  FROM b_visits
+)
+SELECT
+  keys.region,
+  b_orders.total_revenue,
+  CASE
+    WHEN b_visits.present IS NULL
+    THEN NULLIF(0, 1)
+    ELSE b_visits.reported_visits
+  END AS reported_visits
+FROM keys
+LEFT JOIN b_orders
+  ON b_orders.region IS NOT DISTINCT FROM keys.region
+LEFT JOIN b_visits
+  ON b_visits.region IS NOT DISTINCT FROM keys.region
+|_} : string
++--------+---------------+-----------------+
+| region | total_revenue | reported_visits |
++--------+---------------+-----------------+
+| EAST   |           350 |               0 |
+| WEST   |           300 |                 |
+| NORTH  |               |               2 |
++--------+---------------+-----------------+
+
+# End a43_null_metric_value.ost
