@@ -1,0 +1,134 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: the fallback for ROUND on exact decimals
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# ROUND breaks ties away from zero. The equivalent expression in Numeric
+# Semantics scales the absolute value, rounds it and restores the sign.
+# The ties at 0.125 distinguish this rule from rounding to even. Both
+# sets of inputs use exact decimal literals.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/round_fallback.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Numeric Semantics"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Compare the fallback formula with ROUND at two decimal places.
+# Question: How do the two expressions round exact ties and their neighbors?
+# The first SELECT checks both signs of a tie and its neighbors.
+# The second checks both signs of the decimal ties at 0.285 and 1.005.
+# ----------------------------------------------------------------------------
+executeExpand(
+  WITH inputs AS (
+    SELECT CASE deptno
+             WHEN 10 THEN -0.125
+             WHEN 20 THEN  0.125
+             WHEN 30 THEN  0.124
+             WHEN 40 THEN  0.126
+           END AS x
+    FROM scott_model.dept
+    UNION ALL
+    SELECT CASE deptno
+             WHEN 10 THEN -0.285
+             WHEN 20 THEN  0.285
+             WHEN 30 THEN -1.005
+             WHEN 40 THEN  1.005
+           END AS x
+    FROM scott_model.dept
+  ), scaled AS (
+    SELECT x, ABS(x) * 100 AS y
+    FROM inputs
+  )
+  SELECT x, ROUND(x, 2) AS rounded,
+         SIGN(x) * (FLOOR(y) + CASE WHEN y - FLOOR(y) >= 0.5 THEN 1 ELSE 0 END) / 100 AS fallback
+  FROM scaled
+  ORDER BY x);
+> {_|
+WITH inputs AS (
+  SELECT
+    CASE deptno
+      WHEN 10
+      THEN -0.125
+      WHEN 20
+      THEN 0.125
+      WHEN 30
+      THEN 0.124
+      WHEN 40
+      THEN 0.126
+    END AS x
+  FROM scott.dept
+  UNION ALL
+  SELECT
+    CASE deptno
+      WHEN 10
+      THEN -0.285
+      WHEN 20
+      THEN 0.285
+      WHEN 30
+      THEN -1.005
+      WHEN 40
+      THEN 1.005
+    END AS x
+  FROM scott.dept
+), scaled AS (
+  SELECT
+    x,
+    ABS(x) * 100 AS y
+  FROM inputs
+)
+SELECT
+  x,
+  ROUND(x, 2) AS rounded,
+  SIGN(x) * (
+    FLOOR(y) + CASE WHEN y - FLOOR(y) >= 0.5 THEN 1 ELSE 0 END
+  ) / 100 AS fallback
+FROM scaled
+ORDER BY
+  x
+|_} : string
++--------+---------+----------+
+| x      | rounded | fallback |
++--------+---------+----------+
+| -1.005 |   -1.01 |    -1.01 |
+| -0.285 |   -0.29 |    -0.29 |
+| -0.125 |   -0.13 |    -0.13 |
+|  0.124 |    0.12 |     0.12 |
+|  0.125 |    0.13 |     0.13 |
+|  0.126 |    0.13 |     0.13 |
+|  0.285 |    0.29 |     0.29 |
+|  1.005 |    1.01 |     1.01 |
++--------+---------+----------+
+
+# End round_fallback.ost

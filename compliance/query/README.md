@@ -178,6 +178,8 @@ implementation-defined, a case follows the expression language. For example,
 `DAYOFWEEK` is the ISO 8601 day number, `ROUND` breaks ties half away from
 zero, and `/` keeps the fractional part of a quotient of two integers (see
 [Numeric Semantics](../../core-spec/expression_language.md#numeric-semantics)).
+[`round_fallback.ost`](round_fallback.ost) checks the equivalent expression
+for engines that round ties to even or lack two-argument `ROUND`.
 
 A case MUST NOT return an exact numeric whose scale is implementation-defined,
 such as `AVG` over an exact numeric, or a quotient of two exact numerics such
