@@ -606,6 +606,45 @@ that are deterministic:
   or a view, so one that calls `METRIC()` over tables alone is
   executed as written, and the database answers it.
 
+  In a join that evaluates measures, a bare `GROUP BY` name refers
+  to an input column before a SELECT alias. When the input columns
+  are unknown, for example with `JOIN (SELECT * FROM scott.dept) d`,
+  the expander keeps the name as an input reference. An output-only
+  alias such as `label` in `SELECT 'all' AS label, AGG(e.sum_sal)`
+  can then fail to bind. Use `GROUP BY 1` or repeat the expression
+  as `GROUP BY 'all'` in that case.
+
+  The OST session looks up physical columns on its DuckDB connection.
+  When calling Python's `expand(sql, catalog)` directly, you can supply
+  the same information before opening a connection. The lookup receives
+  a quoted table name and returns its complete column list in order, or
+  `None` if the columns are unknown. Run this example from the repository root.
+
+  ```python
+  from pathlib import Path
+  from ossie_ost.expander import Catalog, expand
+
+  model = Path("compliance/query/scott/scott_model.ossie.yaml").read_text()
+  query = """
+      SELECT d.dname AS n, AGG(e.sum_sal) AS total
+      FROM scott_model.emp e JOIN scott.dept d ON e.deptno = d.deptno
+  """
+
+  columns = {'"scott"."dept"': ["deptno", "dname", "loc"]}
+  catalog = Catalog(table_columns=columns.get)
+  catalog.add_model("scott_model", model)
+  by_alias = expand(query + " GROUP BY n ORDER BY 1", catalog)
+
+  # Without a lookup, qualify the column used for grouping.
+  catalog = Catalog()
+  catalog.add_model("scott_model", model)
+  by_column = expand(query + " GROUP BY d.dname ORDER BY 1", catalog)
+  ```
+
+  Executing either expanded query on the SCOTT fixture gives the same
+  department totals as the OST session for ACCOUNTING (8750.00),
+  RESEARCH (10875.00) and SALES (9400.00).
+
 `executeExpand(sql)`
 : Expands the query *sql*, as `expand` does, and executes the
   expansion. The output has two parts: the expansion, as a string,

@@ -703,7 +703,7 @@ class Session:
         self.script_dir = Path(script_dir).resolve() if script_dir is not None else None
         self.functions = {**BUILTINS, **(extra or {})}
         self.properties: dict[str, object] = dict(PROPERTIES)
-        self.catalog = Catalog()
+        self.catalog = Catalog(table_columns=self._table_columns)
         self.fatal_errors: list[tuple[int, str]] = []
         # Fatal errors of scripts that the current command ran with the
         # ost function.
@@ -720,6 +720,12 @@ class Session:
         if self._connection is None:
             self.connect("empty")
         return self._connection
+
+    def _table_columns(self, name: str) -> list[str] | None:
+        try:
+            return self.connection.table(name).columns
+        except duckdb.CatalogException:
+            return None
 
     def connect(self, name: str) -> None:
         if name == "empty":
