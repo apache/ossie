@@ -310,6 +310,19 @@ def test_measure_join_keeps_group_row_visible_to_subqueries(catalog, connection)
     assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
 
 
+@pytest.mark.parametrize("row", ["to_json(g)::VARCHAR", "(g)['dname']", "struct_extract(g, 'loc')"])
+def test_measure_join_keeps_whole_group_row_beside_nested_local_column(row, catalog, connection):
+    query = f"""
+        SELECT g.deptno, AGG(e.emp_count),
+               (SELECT {row} || (SELECT COUNT(*) FROM (SELECT 1 AS g) t WHERE g.deptno = 10))
+        FROM scott_model.dept g JOIN scott_model.emp e ON e.deptno = g.deptno
+        GROUP BY g.deptno, g.dname, g.loc ORDER BY 1
+    """
+    reference = query.replace("scott_model.", "scott.").replace("AGG(e.emp_count)", "COUNT(*)")
+
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
 @pytest.mark.parametrize("projection", ["COLUMNS(*)", "COLUMNS('.*')"])
 def test_measure_join_keeps_group_row_out_of_columns(projection, catalog, connection):
     query = f"""
@@ -484,6 +497,25 @@ def test_measure_join_compound_group_key_rewrite_respects_subquery_scope(catalog
     )
 
     assert connection.execute(expand(query, catalog)).fetchall() == [(11, 8750), (21, 10875), (31, 9400)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(SELECT {'deptno': 40} AS d) t",
+        "(WITH s AS (SELECT {'deptno': 40} AS x) SELECT x AS d FROM s) t",
+        "(VALUES ({'deptno': 40})) t(d)",
+    ],
+)
+def test_measure_join_compound_group_key_leaves_local_struct_field(source, catalog, connection):
+    # The expander cannot tell whether d is a struct, so it leaves d.deptno + 1 to DuckDB.
+    query = f"""
+        SELECT d.deptno + 1 AS k, AGG(e.emp_count), (SELECT d.deptno + 1 FROM {source})
+        FROM scott_model.dept d JOIN scott_model.emp e ON e.deptno = d.deptno
+        GROUP BY d.deptno + 1 ORDER BY 1
+    """
+
+    assert connection.execute(expand(query, catalog)).fetchall() == [(11, 3, 41), (21, 5, 41), (31, 6, 41)]
 
 
 @pytest.mark.parametrize(
