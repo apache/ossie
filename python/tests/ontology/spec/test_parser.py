@@ -251,6 +251,16 @@ def test_load_data_reads_json(tmp_path: Path):
     assert OssieParser.load_data(path) == OssieOntologyModel.model_validate(_MINIMAL_SPEC)
 
 
+def test_load_data_accepts_str_path(tmp_path: Path):
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(_MINIMAL_SPEC))
+    assert OssieParser.load_data(str(path)) == OssieOntologyModel.model_validate(_MINIMAL_SPEC)
+
+
+def test_parse_accepts_str_path(flights_path: Path):
+    assert OssieParser().parse(str(flights_path)).name == "Flights"
+
+
 def test_parse_of_flights_as_json(flights_path: Path, tmp_path: Path):
     # The parser selects JSON vs YAML from the file suffix; a .json rendering of
     # the same spec must produce an equivalent model.
