@@ -1,0 +1,156 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: AND, OR and NOT on TRUE and FALSE operands
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# The spec lists AND, OR and NOT as the logical operators, for logical AND,
+# logical OR and logical negation. The cases below use operands that are
+# never NULL, and they put each operand in parentheses, so they depend
+# neither on the result of a logical operator with a NULL operand nor on
+# operator precedence. The first case has rows for all four combinations
+# of two operands, so an engine that reads AND as OR, OR as exclusive OR,
+# or ignores NOT gives a different result.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/logical_operators.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Supported SQL Constructs"
+#     and "Boolean Functions"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# The truth tables of AND, OR and NOT.
+# Question: For each employee of departments 10 and 30, is the salary at
+#   least 2000, is the department 30, are both true, is either true, and is
+#   the salary below 2000?
+# BLAKE has both (TRUE, TRUE), CLARK and KING only the salary (TRUE, FALSE),
+# ALLEN, JAMES, MARTIN, TURNER and WARD only the department (FALSE, TRUE),
+# and MILLER neither (FALSE, FALSE). AND is TRUE only for BLAKE; read as OR
+# it would be TRUE for every row but MILLER's. OR is FALSE only for MILLER;
+# read as exclusive OR it would also be FALSE for BLAKE. NOT turns each
+# high_sal around; an engine that ignores it gives high_sal again.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         (sal >= 2000) AS high_sal,
+         (deptno = 30) AS dept_30,
+         (sal >= 2000) AND (deptno = 30) AS both_true,
+         (sal >= 2000) OR (deptno = 30) AS either_true,
+         NOT (sal >= 2000) AS not_high_sal
+  FROM scott_model.emp
+  WHERE deptno IN (10, 30)
+  ORDER BY ename);
+> {_|
+SELECT
+  ename,
+  (
+    sal >= 2000
+  ) AS high_sal,
+  (
+    deptno = 30
+  ) AS dept_30,
+  (
+    sal >= 2000
+  ) AND (
+    deptno = 30
+  ) AS both_true,
+  (
+    sal >= 2000
+  ) OR (
+    deptno = 30
+  ) AS either_true,
+  NOT (
+    sal >= 2000
+  ) AS not_high_sal
+FROM scott.emp
+WHERE
+  deptno IN (10, 30)
+ORDER BY
+  ename
+|_} : string
++--------+----------+---------+-----------+-------------+--------------+
+| ename  | high_sal | dept_30 | both_true | either_true | not_high_sal |
++--------+----------+---------+-----------+-------------+--------------+
+| ALLEN  | false    | true    | false     | true        | true         |
+| BLAKE  | true     | true    | true      | true        | false        |
+| CLARK  | true     | false   | false     | true        | false        |
+| JAMES  | false    | true    | false     | true        | true         |
+| KING   | true     | false   | false     | true        | false        |
+| MARTIN | false    | true    | false     | true        | true         |
+| MILLER | false    | false   | false     | false       | true         |
+| TURNER | false    | true    | false     | true        | true         |
+| WARD   | false    | true    | false     | true        | true         |
++--------+----------+---------+-----------+-------------+--------------+
+
+# ----------------------------------------------------------------------------
+# OR and NOT in a WHERE clause.
+# Question: Which employees are in department 10, or have a salary that is
+#   not below 3000?
+# Department 10 is CLARK, KING and MILLER. FORD, KING and SCOTT earn at
+# least 3000. KING satisfies both operands and is kept once. Exclusive OR
+# would drop KING, and ignoring NOT would keep every employee of department
+# 10 or below 3000 instead of FORD and SCOTT.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename, deptno, sal
+  FROM scott_model.emp
+  WHERE (deptno = 10) OR (NOT (sal < 3000))
+  ORDER BY ename);
+> {_|
+SELECT
+  ename,
+  deptno,
+  sal
+FROM scott.emp
+WHERE
+  (
+    deptno = 10
+  ) OR (
+    NOT (
+      sal < 3000
+    )
+  )
+ORDER BY
+  ename
+|_} : string
++--------+--------+---------+
+| ename  | deptno | sal     |
++--------+--------+---------+
+| CLARK  |     10 | 2450.00 |
+| FORD   |     20 | 3000.00 |
+| KING   |     10 | 5000.00 |
+| MILLER |     10 | 1300.00 |
+| SCOTT  |     20 | 3000.00 |
++--------+--------+---------+
+
+# End logical_operators.ost

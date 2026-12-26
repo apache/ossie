@@ -123,6 +123,7 @@ query, rather than a rule of the Relational Query Interface:
 [`integer_true_division.ost`](integer_true_division.ost),
 [`is_distinct_from.ost`](is_distinct_from.ost),
 [`lag_lead.ost`](lag_lead.ost),
+[`logical_operators.ost`](logical_operators.ost),
 [`min_max.ost`](min_max.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`ranking.ost`](ranking.ost),
