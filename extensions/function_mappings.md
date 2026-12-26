@@ -53,6 +53,7 @@ This section maps Ossie standard functions to their equivalents in popular BI to
 | `STDDEV(x)` | `STDEV(x)` | N/A | `STDEV.S(x)` | `StdDev(x)` |
 | `STDDEV_POP(x)` | `STDEVP(x)` | `STDDEV(X)` | `STDEV.P(x)` | N/A |
 | `VARIANCE(x)` | `VAR(x)` | N/A | `VAR.S(x)` | `Variance(x)` |
+| `VAR_POP(x)` | `VARP(x)` | `VARIANCE(X)` | `VAR.P(x)` | `VariancePop(x)` |
 | `MEDIAN(x)` | `MEDIAN(x)` | `MEDIAN(X)` | `MEDIAN(x)` | `Median(x)` |
 | `PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY x)` | `PERCENTILE(x, 0.75)` | `PERCENTILE(X, 75)` | `PERCENTILE.INC(x, 0.75)` | `Percentile(x, 0.75)` |
 
