@@ -2160,6 +2160,15 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     if tokens and tree.find(exp.Between) is not None:
         required = sum(1 for _ in tree.find_all(exp.And, exp.Between))
         required += sum(frame.args.get("end") is not None for frame in tree.find_all(exp.WindowSpec))
+        # sqlglot builds exp.And for an unqualified "AND"(a, b) call, which
+        # consumes no AND token. Qualified calls stay anonymous functions.
+        required -= sum(
+            token.token_type == TokenType.IDENTIFIER
+            and token.text.upper() == "AND"
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and (i == 0 or tokens[i - 1].token_type != TokenType.DOT)
+            for i, token in enumerate(tokens[:-1])
+        )
         if sum(token.token_type == TokenType.AND for token in tokens) < required:
             return f"[SQL] {context}: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
 
