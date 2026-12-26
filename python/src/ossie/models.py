@@ -20,9 +20,10 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Iterator
 from enum import Enum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, TypeVar
 
 import yaml
 from pydantic import (
@@ -464,19 +465,36 @@ OssieSource = Annotated[str, Field(min_length=1)] | OssieStructuredSource
 
 
 def _distinct(names: list[str]) -> list[str]:
-    """Mirror the schema's `uniqueItems`, which `Field` cannot express.
+    """Reject a list that holds the same name more than once.
 
-    Names are compared as written, as the keyword does, so this serves one key:
-    `primary_key` and each definition inside `unique_keys`. The ontology's name and
-    expression lists (`extends`, `identify_by`, `derived_by`, `requires`,
-    `verbalizes`) use it the same way.
+    This mirrors the schema's `uniqueItems`, which `Field` cannot express, on
+    `primary_key`, on each definition inside `unique_keys`, and on the ontology's
+    name and expression lists (`extends`, `identify_by`, `derived_by`, `requires`,
+    `verbalizes`). Through `_distinct_names` it also mirrors the `[Unique]` checks
+    validate.py makes on member names, which no schema keyword can reach.
+
+    Names are compared as written, as `uniqueItems` and those checks do, so case
+    variants are distinct. Each repeated name is reported once, in order of first
+    appearance, as validate.py reports them.
     """
-    seen: set[str] = set()
-    for name in names:
-        if name in seen:
-            raise ValueError(f"repeats {name!r}")
-        seen.add(name)
+    repeated = [name for name, count in Counter(names).items() if count > 1]
+    if repeated:
+        raise ValueError(f"repeats {_listed([repr(name) for name in repeated])}")
     return names
+
+
+_Named = TypeVar("_Named")
+
+
+def _distinct_names(members: list[_Named]) -> list[_Named]:
+    """Reject a list of members, such as a dataset's fields, in which two share a name."""
+    _distinct([member.name for member in members])
+    return members
+
+
+# A list of members no two of which may share a name. As a field type, it puts
+# the list in the location of the error.
+DistinctlyNamed = Annotated[list[_Named], AfterValidator(_distinct_names)]
 
 
 class OssieDataset(BaseModel):
@@ -498,25 +516,22 @@ class OssieDataset(BaseModel):
     )
     description: str | None = None
     ai_context: OssieAIContext | None = None
-    fields: list[OssieField] | None = None
+    fields: DistinctlyNamed[OssieField] | None = None
     # Dataset-scoped: expressions reference this dataset's declared fields by single-part
     # (unqualified) name and its source columns as source.column.
-    metrics: list[OssieMetric] | None = None
+    metrics: DistinctlyNamed[OssieMetric] | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
     @model_validator(mode="after")
-    def _require_unique_member_names(self) -> Self:
-        if self.fields:
-            _distinct([field.name for field in self.fields])
-        if self.metrics:
-            _distinct([metric.name for metric in self.metrics])
-        if self.fields and self.metrics:
-            field_names = {field.name for field in self.fields}
-            for name in sorted({metric.name for metric in self.metrics} & field_names):
-                raise ValueError(
-                    f"name {name!r} is used by both a field and a dataset-scoped metric; "
-                    f"a dataset's fields and metrics share one namespace"
-                )
+    def _require_fields_and_metrics_to_share_no_name(self) -> Self:
+        field_names = {field.name for field in self.fields or ()}
+        shared = sorted(field_names & {metric.name for metric in self.metrics or ()})
+        if shared:
+            listed = _listed([repr(name) for name in shared])
+            used = f"name {listed} is" if len(shared) == 1 else f"names {listed} are"
+            raise ValueError(
+                f"{used} used by both a field and a dataset-scoped metric; a dataset's fields and metrics share one namespace"
+            )
         return self
 
 
@@ -720,20 +735,11 @@ class OssieSemanticModel(OssieDocument):
     name: str = Field(..., min_length=1)
     description: str | None = None
     ai_context: OssieAIContext | None = None
-    datasets: list[OssieDataset] = Field(..., min_length=1)
-    relationships: list[OssieRelationship] | None = None
+    datasets: DistinctlyNamed[OssieDataset] = Field(..., min_length=1)
+    relationships: DistinctlyNamed[OssieRelationship] | None = None
     # Model-scoped: expressions reference fields by multi-part name (dataset.field) and may span datasets.
-    metrics: list[OssieMetric] | None = None
+    metrics: DistinctlyNamed[OssieMetric] | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
-
-    @model_validator(mode="after")
-    def _require_unique_names(self) -> Self:
-        _distinct([dataset.name for dataset in self.datasets])
-        if self.metrics:
-            _distinct([metric.name for metric in self.metrics])
-        if self.relationships:
-            _distinct([relationship.name for relationship in self.relationships])
-        return self
 
 
 def _require_any(model: BaseModel, *names: str) -> None:
@@ -817,15 +823,9 @@ class OssieConceptComponent(BaseModel):
     derived_by: DistinctNames | None = None
     identify_by: DistinctNames | None = None
     requires: DistinctNames | None = None
-    relationships: list[OssieOntologyRelationship] | None = None
+    relationships: DistinctlyNamed[OssieOntologyRelationship] | None = None
     annotations: dict[str, Any] | None = None
     iri: NonEmptyStr | None = None
-
-    @model_validator(mode="after")
-    def _require_unique_relationship_names(self) -> Self:
-        if self.relationships:
-            _distinct([relationship.name for relationship in self.relationships])
-        return self
 
 
 # ---------------------------------------------------------------------------
@@ -940,17 +940,12 @@ class OssieOntologyModel(OssieDocument):
     description: str | None = None
     ai_context: OssieAIContext | None = None
     requires: DistinctNames | None = None
-    concepts: list[OssieConceptComponent] = Field(..., min_length=1)
+    concepts: DistinctlyNamed[OssieConceptComponent] = Field(..., min_length=1)
     # Deprecated by the schema; see `OssieOntologyMapping`.
     ontology_mappings: list[OssieOntologyMapping] | None = None
     annotations: dict[str, Any] | None = None
     # Namespace prefix -> the IRI it abbreviates, for `iri` values written as QNames.
     prefixes: dict[str, NonEmptyStr] | None = None
-
-    @model_validator(mode="after")
-    def _require_unique_concept_names(self) -> Self:
-        _distinct([concept.name for concept in self.concepts])
-        return self
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:

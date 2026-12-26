@@ -715,7 +715,7 @@ def _named_metric(name: str) -> OssieMetric:
 
 
 @pytest.mark.parametrize(
-    ("build", "match"),
+    ("build", "loc", "message"),
     [
         (
             lambda: OssieDataset(
@@ -723,6 +723,7 @@ def _named_metric(name: str) -> OssieMetric:
                 source="db.s.orders",
                 fields=[_named_field("amount"), _named_field("amount")],
             ),
+            ("fields",),
             "repeats 'amount'",
         ),
         (
@@ -732,6 +733,7 @@ def _named_metric(name: str) -> OssieMetric:
                 fields=[_named_field("amount")],
                 metrics=[_named_metric("revenue"), _named_metric("revenue")],
             ),
+            ("metrics",),
             "repeats 'revenue'",
         ),
         (
@@ -741,7 +743,9 @@ def _named_metric(name: str) -> OssieMetric:
                 fields=[_named_field("total")],
                 metrics=[_named_metric("total")],
             ),
-            "both a field and a dataset-scoped metric",
+            (),
+            "name 'total' is used by both a field and a dataset-scoped metric; "
+            "a dataset's fields and metrics share one namespace",
         ),
         (
             lambda: OssieSemanticModel(
@@ -751,6 +755,7 @@ def _named_metric(name: str) -> OssieMetric:
                     OssieDataset(name="orders", source="db.s.orders_v2"),
                 ],
             ),
+            ("datasets",),
             "repeats 'orders'",
         ),
         (
@@ -759,6 +764,7 @@ def _named_metric(name: str) -> OssieMetric:
                 datasets=[OssieDataset(name="orders", source="db.s.orders")],
                 metrics=[_named_metric("revenue"), _named_metric("revenue")],
             ),
+            ("metrics",),
             "repeats 'revenue'",
         ),
         (
@@ -773,6 +779,7 @@ def _named_metric(name: str) -> OssieMetric:
                     _relationship(name="orders_to_customers"),
                 ],
             ),
+            ("relationships",),
             "repeats 'orders_to_customers'",
         ),
     ],
@@ -785,9 +792,56 @@ def _named_metric(name: str) -> OssieMetric:
         "duplicate-relationship",
     ],
 )
-def test_exact_duplicate_member_names_are_rejected(build: Callable[[], object], match: str) -> None:
-    with pytest.raises(ValidationError, match=match):
+def test_exact_duplicate_member_names_are_rejected(build: Callable[[], object], loc: tuple[str, ...], message: str) -> None:
+    """Each error names the list that holds the repeat, not only the model."""
+    with pytest.raises(ValidationError) as error:
         build()
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [(loc, f"Value error, {message}")]
+
+
+def test_every_repeated_member_name_is_reported_once() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieSemanticModel(
+            name="m",
+            datasets=[
+                OssieDataset(name="orders", source="db.s.orders"),
+                OssieDataset(name="customers", source="db.s.customers"),
+                OssieDataset(name="orders", source="db.s.orders_v2"),
+                OssieDataset(name="customers", source="db.s.customers_v2"),
+                OssieDataset(name="orders", source="db.s.orders_v3"),
+            ],
+        )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [
+        (("datasets",), "Value error, repeats 'orders', 'customers'")
+    ]
+
+
+def test_a_repeated_field_does_not_hide_a_repeated_metric() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieDataset(
+            name="orders",
+            source="db.s.orders",
+            fields=[_named_field("amount"), _named_field("amount")],
+            metrics=[_named_metric("revenue"), _named_metric("revenue")],
+        )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [
+        (("fields",), "Value error, repeats 'amount'"),
+        (("metrics",), "Value error, repeats 'revenue'"),
+    ]
+
+
+def test_every_name_shared_by_a_field_and_a_metric_is_reported() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieDataset(
+            name="orders",
+            source="db.s.orders",
+            fields=[_named_field("total"), _named_field("count"), _named_field("region")],
+            metrics=[_named_metric("total"), _named_metric("count")],
+        )
+    assert [item["msg"] for item in error.value.errors()] == [
+        "Value error, names 'count', 'total' are used by both a field and a dataset-scoped metric; "
+        "a dataset's fields and metrics share one namespace"
+    ]
 
 
 def test_case_variant_member_names_are_still_accepted() -> None:

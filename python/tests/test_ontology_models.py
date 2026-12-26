@@ -502,7 +502,7 @@ def test_repeated_ontology_requires_is_rejected(ontology_data: dict) -> None:
 
 
 def test_duplicate_concept_names_are_rejected() -> None:
-    with pytest.raises(ValidationError, match="repeats 'Order'"):
+    with pytest.raises(ValidationError) as error:
         OssieOntologyModel.model_validate(
             {
                 "name": "sales",
@@ -512,10 +512,11 @@ def test_duplicate_concept_names_are_rejected() -> None:
                 ],
             }
         )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [(("concepts",), "Value error, repeats 'Order'")]
 
 
 def test_duplicate_relationship_names_within_a_concept_are_rejected() -> None:
-    with pytest.raises(ValidationError, match="repeats 'placed_by'"):
+    with pytest.raises(ValidationError) as error:
         OssieConceptComponent.model_validate(
             {
                 "name": "Order",
@@ -526,6 +527,9 @@ def test_duplicate_relationship_names_within_a_concept_are_rejected() -> None:
                 ],
             }
         )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [
+        (("relationships",), "Value error, repeats 'placed_by'")
+    ]
 
 
 def test_case_variant_concept_and_relationship_names_are_still_accepted() -> None:
