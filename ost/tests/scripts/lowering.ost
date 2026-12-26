@@ -68,6 +68,9 @@ datasets:
       - name: nested_amount
         expression:
           sql: SUM(COALESCE(MAX(amount), 0))
+      - name: nested_within_window
+        expression:
+          sql: SUM(AGG(nested_amount)) OVER ()
       - name: window_total
         expression:
           sql: SUM(MAX(amount)) OVER ()
@@ -135,6 +138,15 @@ datasets:
       - name: window_defined_in_subquery
         expression:
           sql: (SELECT COUNT(*) OVER w FROM shop.tickets WINDOW w AS (ORDER BY ticket_id) LIMIT 1)
+      - name: window_name_within_window
+        expression:
+          sql: SUM(AGG(tickets.window_name_count)) OVER ()
+      - name: ticket_count_within_window
+        expression:
+          sql: SUM(AGG(ticket_count)) OVER ()
+      - name: reads_itself_within_window
+        expression:
+          sql: SUM(AGG(reads_itself_within_window)) OVER ()
 relationships:
   - name: orders_to_customers
     from: orders
@@ -197,6 +209,9 @@ metrics:
   - name: via_measure
     expression:
       sql: AGG(orders.nested_amount)
+  - name: window_name_through_window
+    expression:
+      sql: AGG(tickets.window_name_within_window) + 1
   - name: net_revenue
     expression:
       sql: AGG(orders.total_revenue) - COALESCE(AGG(returns.total_returns), 0)
@@ -765,6 +780,27 @@ SELECT
   AGG(tickets.window_defined_in_subquery) AS window_defined_in_subquery
 FROM shop_model.tickets
 |_} : string
+# The check reaches each metric read through AGG, wherever the AGG is.
+# The empty-input value replaces a windowed aggregate whole, so it does
+# not reach an AGG in the aggregate's argument; the check still does,
+# from a dataset metric and from a model metric. A metric that reads
+# itself ends the walk.
+lower("shop_model", {"metrics": ["tickets.window_name_within_window"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["window_name_through_window"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.ticket_count_within_window"]});
+> {_|
+SELECT
+  AGG(tickets.ticket_count_within_window) AS ticket_count_within_window
+FROM shop_model.tickets
+|_} : string
+lower("shop_model", {"metrics": ["tickets.reads_itself_within_window"]});
+> {_|
+SELECT
+  AGG(tickets.reads_itself_within_window) AS reads_itself_within_window
+FROM shop_model.tickets
+|_} : string
 # Row 9 before row 10.
 lower("shop_model", {
   "metrics": ["amount_less_order"],
@@ -809,10 +845,13 @@ lower("shop_model", {"metrics": ["nested_filtered_median"]});
 lower("shop_model", {"metrics": ["nested_agg"]});
 > error: metric nested_agg has a nested aggregate: SUM(orders.amount)
 
-# A measure has the same check when named directly or through AGG.
+# A measure has the same check when named directly or through AGG,
+# including AGG in the argument of a windowed aggregate.
 lower("shop_model", {"metrics": ["orders.nested_amount"]});
 > error: metric orders.nested_amount has a nested aggregate: MAX(amount)
 lower("shop_model", {"metrics": ["via_measure"]});
+> error: metric orders.nested_amount has a nested aggregate: MAX(amount)
+lower("shop_model", {"metrics": ["orders.nested_within_window"]});
 > error: metric orders.nested_amount has a nested aggregate: MAX(amount)
 
 # A window can sum grouped results, but its FILTER cannot contain an aggregate.
