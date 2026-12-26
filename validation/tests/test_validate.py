@@ -1560,6 +1560,13 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         ('""', "quoted identifier cannot be empty"),
         ('x.""', "quoted identifier cannot be empty"),
         ('sum("")', "quoted identifier cannot be empty"),
+        ("1e", "malformed numeric literal"),
+        ("1..2", "malformed numeric literal"),
+        ("1.2.3", "malformed numeric literal"),
+        (".5.", "malformed numeric literal"),
+        (".5.5", "malformed numeric literal"),
+        ("1.5.e3", "malformed numeric literal"),
+        ("x.5", "malformed numeric literal"),
     ],
     ids=[
         "interval-add",
@@ -1611,6 +1618,13 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         "empty-quoted-identifier",
         "empty-quoted-after-dot",
         "empty-quoted-function-arg",
+        "incomplete-exponent",
+        "double-dot-number",
+        "two-dots-in-number",
+        "trailing-dot-after-fraction",
+        "two-dots-after-leading-dot",
+        "number-dot-name",
+        "name-dot-number",
     ],
 )
 def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, detail: str) -> None:
@@ -1693,6 +1707,47 @@ def test_parenthesis_check_is_portable_only() -> None:
 )
 def test_parenthesized_comparisons_stay_portable(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "1.",
+        ".5",
+        "10.",
+        "1e10",
+        "1.5E-3",
+        "1e+1",
+        "1e-1",
+        "1e10+1",
+        "1e10-1",
+        "1e10+1*2",
+        ".5e2+3.4",
+        "1e+10+1",
+        "1e10+1e10-1",
+        "1E10+1e10-1.",
+        "1e10+2e5-3",
+        "1e10+1e10+1",
+    ],
+)
+def test_grammar_number_literals_stay_portable(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("glued", "spaced"),
+    [
+        ("1e10+1*2", "1e10 + 1 * 2"),
+        ("1e10+1e10-1", "1e10 + 1e10 - 1"),
+    ],
+)
+def test_glued_exponent_operator_matches_spaced_parse(glued: str, spaced: str) -> None:
+    sqlglot = pytest.importorskip("sqlglot")
+
+    rewritten = _VALIDATE._split_glued_exponent_operators(glued)
+    assert sqlglot.parse_one(rewritten) == sqlglot.parse_one(spaced)
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
