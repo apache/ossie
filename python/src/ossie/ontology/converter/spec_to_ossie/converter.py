@@ -455,7 +455,12 @@ class SpecToOssieConverter:
             return self._mapping_formula_factory(raw_expr=expression, ontology=ontology, semantic_model=semantic_model)
 
         formula = self._mapping_formula_factory(raw_expr=expression, ontology=ontology, semantic_model=semantic_model)
-        _check_value_type_wrapper(formula, expression, expected_type)
+        # Parentheses bypass the simple reference patterns but disappear in the parsed expression.
+        field = MappingFormulaValidator.direct_field(formula)
+        if field is not None:
+            _check_field_datatype(field, expected_type)
+        else:
+            _check_value_type_wrapper(formula, expression, expected_type)
         return formula
 
     # ----- Structural helpers --------------------------
