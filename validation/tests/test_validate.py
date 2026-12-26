@@ -25,6 +25,7 @@ import sys
 import threading
 import urllib.request
 from datetime import UTC, date, datetime
+from decimal import InvalidOperation, localcontext
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -73,6 +74,118 @@ def test_invalid_json_reports_the_file_without_falling_back_to_yaml(tmp_path, co
     assert f"Invalid JSON: {path}" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("number", ["1.0e+1000000000000000000", "1.0e-10000000000000000000"])
+@pytest.mark.parametrize("source", ["model.json", "model.yaml", "schema.json"])
+@pytest.mark.parametrize("trap", [True, False])
+def test_cli_rejects_out_of_range_decimal(tmp_path, monkeypatch, capsys, number, source, trap):
+    model = tmp_path / ("model.yaml" if source == "model.yaml" else "model.json")
+    schema = tmp_path / "schema.json"
+    model.write_text("0" if source == "schema.json" else number, encoding="utf-8")
+    bound = number if source == "schema.json" else "0"
+    schema.write_text('{"maximum": ' + bound + '}', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), "--schema", str(schema), str(model)])
+
+    with localcontext() as context:
+        context.traps[InvalidOperation] = trap
+        with pytest.raises(SystemExit) as caught:
+            _VALIDATE.main()
+
+    assert caught.value.code == 1
+    output = capsys.readouterr().out
+    assert source in output
+    assert "outside the supported decimal range" in output
+
+
+@pytest.mark.parametrize(
+    ("value", "schema", "expected_exit"),
+    [
+        ("0.29", '{"properties": {"value": {"multipleOf": 0.01}}}', 0),
+        ("0.291", '{"properties": {"value": {"multipleOf": 0.01}}}', 1),
+        ("1.0000000000000001", '{"properties": {"value": {"maximum": 1}}}', 1),
+        ("1.0000000000000001", '{"properties": {"value": {"type": "integer"}}}', 1),
+        ("1.0", '{"properties": {"value": {"type": "integer"}}}', 0),
+        ("1e0", '{"properties": {"value": {"type": "integer"}}}', 0),
+        ("1e-400", '{"properties": {"value": {"exclusiveMinimum": 0}}}', 0),
+        ("[9007199254740992.0, 9007199254740993.0]", '{"properties": {"value": {"uniqueItems": true}}}', 0),
+        (
+            "1.00000000000000005",
+            '{"properties": {"value": {"maximum": 1.0000000000000001}}}',
+            0,
+        ),
+        (
+            "1.0000000000000000000000000001",
+            '{"properties": {"value": {"multipleOf": 0.0000000000000000000000000001}}}',
+            0,
+        ),
+        (
+            "1.00000000000000000000000000015",
+            '{"properties": {"value": {"multipleOf": 0.0000000000000000000000000001}}}',
+            1,
+        ),
+        (
+            "0.29",
+            '{"$defs": {"cent": {"multipleOf": 0.01}}, "properties": {"value": {"$ref": "#/$defs/cent"}}}',
+            0,
+        ),
+    ],
+)
+def test_cli_compares_json_numbers_exactly(tmp_path, monkeypatch, capsys, value, schema, expected_exit):
+    """JSON documents and custom schemas retain decimal values for validation."""
+    model_path = tmp_path / "model.json"
+    schema_path = tmp_path / "schema.json"
+    model_path.write_text(f'{{"value": {value}}}', encoding="utf-8")
+    schema_path.write_text(schema, encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model_path), "--schema", str(schema_path)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == expected_exit
+
+
+@pytest.mark.parametrize(
+    ("value", "constraint", "expected_exit"),
+    [
+        ("0.29", '"multipleOf": 0.01', 0),
+        ("0.291", '"multipleOf": 0.01', 1),
+        ("1.0000000000000001", '"maximum": 1', 1),
+        ("12345678901234567890.12345", '"const": 12345678901234567890.12345', 0),
+        ("12345678901234567890.12345", '"enum": [12345678901234567890.12345]', 0),
+        ("12345678901234567890.12346", '"enum": [12345678901234567890.12345]', 1),
+        ("1:30.5", '"const": 90.5', 0),
+        ("1.0e+400", '"const": 1e400', 0),
+        ("1.0e-400", '"exclusiveMinimum": 0', 0),
+        ('"1e3"', '"type": "string"', 0),
+        ("1e3", '"type": "string"', 0),
+    ],
+)
+def test_cli_validates_yaml_floats_against_decimal_schema(tmp_path, monkeypatch, value, constraint, expected_exit):
+    model_path = tmp_path / "model.yaml"
+    schema_path = tmp_path / "schema.json"
+    model_path.write_text(f"value: {value}\n", encoding="utf-8")
+    schema_path.write_text('{"properties": {"value": {' + constraint + "}}}", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model_path), "--schema", str(schema_path)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == expected_exit
+
+
+@pytest.mark.parametrize(("minimum_length", "expected_exit"), [("1.0", 0), ("1.0000000000000001", 1)])
+def test_cli_schema_preserves_integer_valued_decimal_keywords(tmp_path, monkeypatch, capsys, minimum_length, expected_exit):
+    model_path = tmp_path / "model.json"
+    schema_path = tmp_path / "schema.json"
+    model_path.write_text('{"name": "a"}', encoding="utf-8")
+    schema_path.write_text(f'{{"properties": {{"name": {{"type": "string", "minLength": {minimum_length}}}}}}}', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model_path), "--schema", str(schema_path)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == expected_exit
+
+
 def test_referenced_json_keeps_exponent_numbers(tmp_path):
     path = tmp_path / "model.json"
     path.write_text('{"name":"sales","threshold":1e-7}')
@@ -80,6 +193,36 @@ def test_referenced_json_keeps_exponent_numbers(tmp_path):
     document, errors = _VALIDATE.resolve_document_reference(reference, tmp_path, "semantic_model_ref")
     assert not errors
     assert document["threshold"] == 1e-7
+
+
+@pytest.mark.parametrize(
+    ("constraint", "message"),
+    [
+        ('"type": "string"', "0.3 is not of type 'string'"),
+        ('"maximum": 0.2', "0.3 is greater than the maximum of 0.2"),
+        ('"multipleOf": 0.2', "0.3 is not a multiple of 0.2"),
+    ],
+)
+@pytest.mark.parametrize(("suffix", "text"), [(".json", '{"value":0.3}'), (".yaml", "value: 0.3")])
+def test_schema_errors_display_decimal_numbers(tmp_path, monkeypatch, capsys, constraint, message, suffix, text):
+    path = tmp_path / ("model" + suffix)
+    path.write_text(text, encoding="utf-8")
+    schema = tmp_path / "schema.json"
+    schema.write_text('{"properties": {"value": {' + constraint + "}}}", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(path), "--schema", str(schema)])
+
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+
+    assert caught.value.code == 1
+    assert f"[Schema] value: {message}" in capsys.readouterr().out
+
+
+def test_json_with_a_byte_order_mark_keeps_exact_bounds(tmp_path, capsys):
+    path = tmp_path / "model.json"
+    path.write_text('\ufeff{"value":1.0000000000000001}', encoding="utf-8")
+    assert not _VALIDATE.validate_file(path, {"properties": {"value": {"maximum": 1}}})
+    assert "1.0000000000000001 is greater than the maximum of 1" in capsys.readouterr().out
 
 
 def test_json_with_a_byte_order_mark_is_read_like_yaml(tmp_path, core_schema):
@@ -4743,7 +4886,7 @@ def test_cli_reports_a_check_that_raises_and_goes_on(tmp_path, monkeypatch, caps
     good = _write_document(tmp_path, "good.json", _document([_CUSTOMERS], []))
     bad = _write_document(tmp_path, "bad.json", _document([_ORDERS], []))
 
-    def explode(data, schema, base=None, vendors=None):
+    def explode(data, schema, base=None, vendors=None, schema_data=None):
         if "orders" in json.dumps(data):
             raise KeyError("dialect")
         return []
