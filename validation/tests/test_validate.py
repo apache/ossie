@@ -1912,6 +1912,25 @@ def test_portable_window_frame_bound_needs_a_direction(frame: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS CURRENT ROW PRECEDING",
+        "RANGE CURRENT ROW FOLLOWING",
+        "ROWS BETWEEN CURRENT ROW PRECEDING AND CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW FOLLOWING",
+        "rows between current row and current row following",
+    ],
+)
+def test_portable_current_row_bound_takes_no_direction(frame: str) -> None:
+    expression = f"1 + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: CURRENT ROW in a window frame does not take PRECEDING or FOLLOWING"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_frame_bound_check_is_portable_only() -> None:
     expression = "SUM(x) OVER (ORDER BY x ROWS 2)"
     assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
