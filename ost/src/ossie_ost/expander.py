@@ -1124,11 +1124,19 @@ def _expand_join(
     def is_using_column(node: exp.Expression) -> bool:
         return isinstance(node, exp.Column) and not node.table and node.name.lower() in using_keys
 
-    def replace_keys(node: exp.Expression, clause: str) -> exp.Expression:
+    # An ORDER BY or DISTINCT ON term that is only a name refers to the
+    # SELECT output of that name, if there is one. A name inside a larger
+    # term, such as deptno + 0, refers to the USING column.
+    outputs = {item.unnest().alias_or_name.lower() for item in select.expressions}
+    terms = [ordered.this for ordered in order.expressions] if (order := select.args.get("order")) else []
+    if (distinct := select.args.get("distinct")) is not None and (on := distinct.args.get("on")) is not None:
+        terms += on.expressions if isinstance(on, exp.Tuple) else [on]
+    output_refs = {id(column) for term in terms if is_using_column(column := term.unnest()) and column.name.lower() in outputs}
+
+    def replace_keys(node: exp.Expression) -> exp.Expression:
         if _measure_ref(node) is not None:
             return node
-        # ORDER BY can refer to a SELECT alias.
-        if clause != "order" and is_using_column(node):
+        if is_using_column(node) and id(node) not in output_refs:
             name = using_keys[node.name.lower()]
             if node.parent_select is not select:
                 # A subquery can define a local alias even without a FROM clause.
@@ -1156,7 +1164,7 @@ def _expand_join(
                 continue
             column = child.unnest()
             original = column if is_using_column(column) else child
-            new = child.transform(replace_keys, arg, copy=False)
+            new = child.transform(replace_keys, copy=False)
             # A SELECT item that is a grouping key keeps its output name,
             # such as customer_id rather than g2.
             if arg == "expressions" and isinstance(original, exp.Column) and new.unnest().alias_or_name != original.alias_or_name:
