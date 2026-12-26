@@ -33,7 +33,7 @@ from pathlib import Path
 
 import yaml
 
-from validate import UniqueKeyLoader
+from validate import _retrieve_local_schema, UniqueKeyLoader
 
 # chmod(0o000) makes a file unreadable only under POSIX permissions, and not
 # for root, which bypasses them. Elsewhere (notably Windows) chmod only toggles
@@ -719,6 +719,34 @@ class ValidatorIntegrationTest(unittest.TestCase):
                 self.assertNotIn("Error: Invalid schema", result.stdout)
                 self.assertNotIn("Traceback", result.stderr)
 
+
+class SchemaReferenceResolutionTest(unittest.TestCase):
+    def test_resolves_any_git_ref_not_only_main(self):
+        for ref in ("main", 
+                    "apache-ossie-0.3.0-incubating", 
+                    "apache-ossie-0.3.0-incubating-rc1",
+                    ):
+            uri = (
+                f"https://raw.githubusercontent.com/apache/ossie/{ref}"
+                "/core-spec/ossie-schema.json"
+            )
+            with self.subTest(ref=ref):
+                _retrieve_local_schema(uri)
+
+    def test_canonical_id_form_still_resolves(self):
+         _retrieve_local_schema(
+            "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json"
+        )
+
+    def test_still_rejects_a_foreign_repository(self):
+        from referencing.exceptions import NoSuchResource
+
+        with self.assertRaises(NoSuchResource):
+            _retrieve_local_schema(
+                "https://raw.githubusercontent.com/apache/airflow/main"
+                "/core-spec/ossie-schema.json"
+            )
+            
 
 if __name__ == "__main__":
     unittest.main()
