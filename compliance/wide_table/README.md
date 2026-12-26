@@ -97,6 +97,12 @@ A case loads its data with `connect` and its model with `modelFile`:
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e34` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
 
+Cases [`a34`](a34_compound_filter.ost) and [`e33`](e33_two_filters_one_dataset.ost)
+use `retail.sql` and `retail_model.ossie.yaml` with the same two bounds on
+order amount (Section 3.4).
+A single filter with both bounds joined by `AND` is valid. Two entries
+raise `E_DEFERRED_MULTIPLE_FILTERS` even when both read only `orders`.
+
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
 and visit matches a customer in `retail_model`. In `retail_keys`, the field
 expressions leave two orders unmatched, one with a NULL key and one with a
