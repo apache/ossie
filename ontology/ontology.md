@@ -294,6 +294,14 @@ is always played by the referent concept, i.e., the concept that the relationshi
 The `identify_by` array allows modelers to list the names of relationships that form the preferred
 identifier of a concept.
 
+The names in `identify_by` resolve on the concept or on a concept it extends, the same way other
+relationship names do. A subtype inherits the identifiers of the concepts it extends and does not
+restate them. If `Person` declares `identify_by: [ nr ]` and `Employee` extends `Person`, every
+`Employee` can be referenced by `nr`. A subtype may also declare its own `identify_by`, which adds
+an identifier for that subtype and its descendants: an `Employee` that declares
+`identify_by: [ employee_id ]` can be referenced by `nr` or by `employee_id`. A supertype that
+declares no `identify_by` can still play roles, as long as each of its subtypes declares one.
+
 ### Derivation expressions
 
 Concepts and relationships may be derived using expressions. Think of a derived concept or
