@@ -17,9 +17,11 @@
 
 from __future__ import annotations
 
+import decimal
 import json
 import math
 import re
+import sys
 from collections.abc import Iterator
 from enum import Enum
 from typing import Annotated, Any, Literal, Self
@@ -56,6 +58,32 @@ _NOT_STRING_KEY = "mapping key is not a string, which JSON cannot represent"
 _JSON_TYPES = (bool, int, float, str, dict, list)
 # Properties whose value is an open object of arbitrary JSON.
 _JSON_OBJECTS = frozenset({"data", "annotations"})
+
+
+def _precise_json_float(s: str) -> int | float:
+    """Parse a JSON float string without precision loss for large integers.
+
+    ``json.loads`` calls this for every number token that contains a decimal
+    point or exponent.  Tokens such as ``9007199254740993.0`` would otherwise
+    round to the nearest IEEE-754 double (9007199254740992.0); returning an
+    ``int`` instead preserves the value.  Regular floats (``1.5``, ``1e3``)
+    come back as ``float`` so the rest of the codebase sees the same types it
+    always has.
+    """
+    # Check for scientific notation BEFORE constructing Decimal: tokens like
+    # 0e9999999999999999999 overflow decimal.Decimal's exponent range and raise
+    # InvalidOperation.  Scientific-notation values are floats by intent anyway.
+    if "e" in s.lower():
+        return float(s)
+    d = decimal.Decimal(s)
+    if d.is_finite() and d == d.to_integral_value():
+        i = int(d)
+        # Guard against OverflowError: a 310-digit decimal literal is a valid
+        # int but float(i) raises OverflowError; keep it as float(s) instead
+        # so callers that catch ValueError still see the right exception type.
+        if abs(i) <= sys.float_info.max and float(i) != i:
+            return i
+    return float(s)
 
 
 def _cyclic(path: str) -> ValueError:
@@ -679,7 +707,13 @@ class OssieDocument(BaseModel):
         is and is not checked. A leading byte order mark is skipped, as
         :meth:`from_ossie_yaml` does and RFC 8259 allows.
         """
-        return cls._from_document(json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object))
+        return cls._from_document(
+            json.loads(
+                text.removeprefix("\ufeff"),
+                object_pairs_hook=unique_json_object,
+                parse_float=_precise_json_float,
+            )
+        )
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:

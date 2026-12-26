@@ -105,6 +105,79 @@ def test_nonportable_extension_data_round_trips_nested_values(document_data: dic
     assert from_json["nonportable_extensions"][0]["data"] == data
 
 
+def test_from_ossie_json_preserves_large_integers_in_extension_data(document_data: dict) -> None:
+    """Float-formatted integers above 2^53 must round-trip without precision loss."""
+    # 9007199254740993 == 2^53 + 1; as a float it rounds to 9007199254740992.
+    # When a JSON producer writes it as 9007199254740993.0, json.loads without
+    # parse_float=Decimal silently loses the least-significant bit.
+    large_int = 9007199254740993
+    document_data["nonportable_extensions"] = [{"vendor_name": "CHECK", "data": {"id": large_int}}]
+    # Build the JSON with a float-formatted value to exercise the float parse path.
+    text = (
+        '{"version":"0.3.0.dev0","name":"typed_model",'
+        '"datasets":[{"name":"orders","source":"db.s.orders"}],'
+        '"nonportable_extensions":[{"vendor_name":"CHECK","data":{"id":9007199254740993.0}}]}'
+    )
+
+    model = OssieSemanticModel.from_ossie_json(text)
+    result = __import__("json").loads(model.to_ossie_json())
+
+    assert result["nonportable_extensions"][0]["data"]["id"] == large_int
+
+
+def test_from_ossie_json_preserves_precise_floats_in_extension_data(document_data: dict) -> None:
+    """Floats that are representable as float64 must not change value."""
+    import json as _json
+
+    precise_float = 1.0000000000000002  # adjacent to 1.0 in float64
+    document_data["nonportable_extensions"] = [{"vendor_name": "CHECK", "data": {"v": precise_float}}]
+    text = _json.dumps(document_data)
+
+    model = OssieSemanticModel.from_ossie_json(text)
+    result = _json.loads(model.to_ossie_json())
+
+    assert result["nonportable_extensions"][0]["data"]["v"] == precise_float
+
+
+def test_from_ossie_json_does_not_demote_large_scientific_floats(document_data: dict) -> None:
+    """Scientific-notation floats like 1e300 must stay float, not become a 300-digit int."""
+    import json as _json
+
+    document_data["nonportable_extensions"] = [{"vendor_name": "CHECK", "data": {"score": 1e300}}]
+    text = _json.dumps(document_data)
+
+    model = OssieSemanticModel.from_ossie_json(text)
+    result = _json.loads(model.to_ossie_json())
+
+    assert isinstance(result["nonportable_extensions"][0]["data"]["score"], float)
+
+
+def test_from_ossie_json_handles_extreme_exponent_tokens(document_data: dict) -> None:
+    """Tokens like 0e9999999999999999999 must not raise InvalidOperation."""
+    # Inject the token directly — json.dumps can't produce extreme exponents.
+    text = (
+        '{"version":"0.3.0.dev0","name":"typed_model",'
+        '"datasets":[{"name":"orders","source":"db.s.orders"}],'
+        '"nonportable_extensions":[{"vendor_name":"CHECK","data":{"v":0e9999999999999999999}}]}'
+    )
+    model = OssieSemanticModel.from_ossie_json(text)
+    assert model.nonportable_extensions[0].data["v"] == 0.0
+
+
+def test_from_ossie_json_handles_oversized_decimal_literal(document_data: dict) -> None:
+    """A 310-digit decimal literal must raise ValueError (non-finite), not OverflowError."""
+    big = "9" * 309  # value > sys.float_info.max (~1.8e308), overflows to inf
+    text = (
+        '{"version":"0.3.0.dev0","name":"typed_model",'
+        '"datasets":[{"name":"orders","source":"db.s.orders"}],'
+        f'"nonportable_extensions":[{{"vendor_name":"CHECK","data":{{"v":{big}.0}}}}]}}'
+    )
+    # The model rejects inf as non-round-trippable; the error must be ValueError,
+    # not OverflowError (which was the regression MrBlack1995 identified).
+    with pytest.raises(ValueError, match="cannot round-trip"):
+        OssieSemanticModel.from_ossie_json(text)
+
+
 def test_from_ossie_yaml_preserves_null_inside_extension_data(document_data: dict) -> None:
     document_data["nonportable_extensions"] = [{"vendor_name": "DB_VENDOR", "data": {"unset": None, "nested": {"inner": None}}}]
 
