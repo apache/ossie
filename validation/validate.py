@@ -2186,19 +2186,6 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
                 f"write the window inline, as in OVER (PARTITION BY ...)"
             )
 
-    # frameClause (OssieExpression.g4) is ROWS or RANGE with one frameBound, or
-    # BETWEEN two. sqlglot also parses a frame with no bound, and it reads
-    # ROWS BETWEEN 1 PRECEDING and ROWS 1 PRECEDING AND as ROWS 1 PRECEDING,
-    # so the text decides those.
-    for frame in tree.find_all(exp.WindowSpec):
-        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
-            continue
-        if frame.args.get("start") is None or (frame.args.get("end") is None and _frame_between_lacks_a_bound(text)):
-            return (
-                f"[SQL] {context}: a window frame needs its bounds; write one after ROWS or RANGE, "
-                f"as in ROWS UNBOUNDED PRECEDING, or two after BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
-            )
-
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
         # expression_language.md, Metric Definition: METRIC marks an aggregate
@@ -2225,6 +2212,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     for frame in tree.find_all(exp.WindowSpec):
         if frame.text("kind").upper() not in ("ROWS", "RANGE"):
             return f"[SQL] {context}: a window frame must use ROWS or RANGE"
+        # frameClause (OssieExpression.g4) is ROWS or RANGE with one frameBound,
+        # or BETWEEN two. sqlglot also parses a frame with no bound, it reads
+        # ROWS BETWEEN 1 PRECEDING and ROWS 1 PRECEDING AND as ROWS 1 PRECEDING,
+        # and it reads ROWS 1 PRECEDING AND CURRENT ROW as the BETWEEN frame, so
+        # the text decides those.
+        if frame.args.get("start") is None or (frame.args.get("end") is None and _frame_between_lacks_a_bound(text)):
+            return (
+                f"[SQL] {context}: a window frame needs its bounds; write one after ROWS or RANGE, "
+                f"as in ROWS UNBOUNDED PRECEDING, or two after BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
+            )
+        if frame.args.get("end") is not None and _frame_bounds_lack_between(text):
+            return f"[SQL] {context}: two window frame bounds need BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
         for key in ("start", "end"):
             bound = frame.args.get(key)
             if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
@@ -2386,42 +2385,88 @@ def _is_frame_bound(tokens: list, start: int, end: int) -> bool:
     return last in ("PRECEDING", "FOLLOWING") or (end - start == 2 and tokens[start].text.upper() == "CURRENT" and last == "ROW")
 
 
-def _frame_between_lacks_a_bound(text: str | None) -> bool:
-    """Whether a window in *text* has a BETWEEN with no AND after it, or ends in AND.
+def _over_clauses(text: str | None) -> list[tuple[list, str]]:
+    """Each OVER (...) in *text*: its top-level tokens, and the text between its parentheses.
 
-    A BETWEEN predicate in PARTITION BY or ORDER BY has its AND, so only a
-    frame can leave one out. Parentheses and CASE are skipped; a nested
-    window is read on its own.
+    A parenthesized group or a CASE ... END stands as its first token, so an
+    AND or BETWEEN inside an offset expression is not read as the frame's,
+    and a nested window is listed on its own.
     """
     if text is None:
-        return False
+        return []
     try:
         tokens = sqlglot.tokenize(text)
     except (TokenError, RecursionError):
-        return False
+        return []
     lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
     case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
-    and_tt, between_tt = getattr(TokenType, "AND", None), getattr(TokenType, "BETWEEN", None)
+    windows = []
     for over in range(len(tokens) - 1):
         if tokens[over].token_type != TokenType.OVER or tokens[over + 1].token_type != lparen:
             continue
         close = _matching_group(tokens, over + 1, len(tokens), lparen, rparen)
         if close is None:
             continue
-        pending_between = False
+        atoms = []
         index = over + 2
         while index < close:
             token_type = tokens[index].token_type
+            atoms.append(tokens[index])
             if token_type in (lparen, case_tt):
                 group_end = _matching_group(tokens, index, close, token_type, rparen if token_type == lparen else end_tt)
                 index = group_end + 1 if group_end is not None else close
                 continue
-            if token_type == between_tt:
-                pending_between = True
-            elif token_type == and_tt:
-                pending_between = False
             index += 1
-        if pending_between or tokens[close - 1].token_type == and_tt:
+        windows.append((atoms, text[tokens[over + 1].end + 1 : tokens[close].start]))
+    return windows
+
+
+def _between_ands(atoms: list) -> tuple[bool, list[bool]]:
+    """Whether a BETWEEN in *atoms* still waits for its AND, and for each AND whether it closes one."""
+    and_tt, between_tt = getattr(TokenType, "AND", None), getattr(TokenType, "BETWEEN", None)
+    pending_between = False
+    closes = []
+    for token in atoms:
+        if token.token_type == between_tt:
+            pending_between = True
+        elif token.token_type == and_tt:
+            closes.append(pending_between)
+            pending_between = False
+    return pending_between, closes
+
+
+def _frame_between_lacks_a_bound(text: str | None) -> bool:
+    """Whether a window in *text* has a BETWEEN with no AND after it, or ends in AND.
+
+    A BETWEEN predicate in PARTITION BY or ORDER BY has its AND, so only a
+    frame can leave one out.
+    """
+    and_tt = getattr(TokenType, "AND", None)
+    for atoms, _inner in _over_clauses(text):
+        if _between_ands(atoms)[0] or (atoms and atoms[-1].token_type == and_tt):
+            return True
+    return False
+
+
+def _frame_bounds_lack_between(text: str | None) -> bool:
+    """Whether a window in *text* has two frame bounds joined by an AND with no BETWEEN.
+
+    sqlglot reads ROWS 1 PRECEDING AND CURRENT ROW as the BETWEEN frame. The
+    frame ends the window, so its AND is the window's last one, and a BETWEEN
+    predicate in PARTITION BY or ORDER BY closes on its own AND. Each window
+    is parsed on its own, so an AND in a window without a frame is not read
+    as the frame of another.
+    """
+    for atoms, inner in _over_clauses(text):
+        closes = _between_ands(atoms)[1]
+        if not closes or closes[-1]:
+            continue
+        try:
+            window = sqlglot.parse_one(f"SELECT SUM(1) OVER ({inner})").selects[0]
+        except (ParseError, TokenError, RecursionError):
+            continue
+        frame = window.args.get("spec") if isinstance(window, exp.Window) else None
+        if frame is not None and frame.text("kind").upper() in ("ROWS", "RANGE") and frame.args.get("end") is not None:
             return True
     return False
 
@@ -2585,10 +2630,11 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
     an empty IN list, a nested alias, DISTINCT with no argument, a window
     function without an OVER clause, a named window (OVER w), a window frame
-    without its bounds (ROWS on its own), a call to the reserved METRIC
-    function, an unparenthesised chained comparison, comparison in an IN list
-    or NOT in a value slot, an empty quoted identifier, and vendor syntax the
-    grammar has no rule for are errors.
+    without its bounds (ROWS on its own) or with two bounds and no BETWEEN,
+    a call to the reserved METRIC function, an unparenthesised chained
+    comparison, comparison in an IN list or NOT in a value slot, an empty
+    quoted identifier, and vendor syntax the grammar has no rule for are
+    errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
