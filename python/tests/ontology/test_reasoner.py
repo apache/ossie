@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from ossie.ontology.model import Concept, ConceptType, OssieOntology
+from ossie.ontology.model import Concept, ConceptType, OssieOntology, Relationship
 from ossie.ontology.parser import OssieParser
 from ossie.ontology.reasoner import OntologyReasoner
 
@@ -88,6 +88,19 @@ def test_ref_scheme_inherits_from_the_supertype(reasoner_for):
 
     assert names(reasoner.ref_scheme(contractor)) == ("Employee.nr",)
     assert reasoner.ref_scheme(contractor, shallow=True) is None
+
+
+def test_ref_scheme_counts_the_same_relationship_once_but_keeps_distinct_keys(reasoner_for):
+    model, reasoner = reasoner_for("retail")
+    employee = model.ontology.lookup_concept("Employee")
+    contractor = model.ontology.lookup_concept("Contractor")
+    (inherited,) = employee.identify_by.values()
+    local = Relationship(name="nr", container=contractor, relates=[(inherited.last_role.player, None)])
+    contractor.set_identify_by({"Employee.nr": inherited, "nr": local})
+
+    assert reasoner.ref_scheme(contractor) == (inherited, local)
+    assert reasoner.ref_scheme(contractor, shallow=True) == (inherited, local)
+    assert reasoner.ref_scheme(employee) == (inherited,)
 
 
 def test_ref_scheme_is_none_when_nothing_identifies_the_concept(reasoner_for):

@@ -116,7 +116,9 @@ class OntologyReasoner(OntologyObserver):
                         break
             if concept.identify_by:
                 ref_schema.extend(concept.identify_by.values())
-            return tuple(ref_schema) if ref_schema else None
+            # A subtype can restate an inherited relationship. Count it once,
+            # keeping distinct relationships even when their short names match.
+            return tuple(dict.fromkeys(ref_schema)) if ref_schema else None
         finally:
             path.discard(concept)
 
