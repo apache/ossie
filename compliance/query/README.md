@@ -114,6 +114,7 @@ Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
 query, rather than a rule of the Relational Query Interface:
 [`try_cast.ost`](try_cast.ost) (for implementations supporting TRY_CAST),
+[`advanced_math.ost`](advanced_math.ost),
 [`commission_percentiles.ost`](commission_percentiles.ost),
 [`date_time_construction.ost`](date_time_construction.ost),
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
