@@ -3915,18 +3915,9 @@ _UNPARSED = "[Reference] Warning: this validator has no parser for derived_by an
 def test_ontology_checks_accept_the_flights_example() -> None:
     flights = yaml.safe_load((Path(__file__).parents[2] / "examples/flights.yaml").read_text())
 
-    # The first finding counts the example's derived_by and requires expressions.
-    # The embedded mapping gets the two warnings examples/flights.mapping.yaml
-    # gets for the same expressions, which are not SQL.
-    unparsed = "expression does not parse as a SQL expression, so the fields it names are not checked"
-    referent = (
-        "ontology_mappings -> 0 -> concept_mappings -> 8 -> link_mappings -> {} -> object_mapping -> referent_mappings -> 0"
-    )
-    assert validate_ontology(flights) == [
-        _UNPARSED.format("20 expressions"),
-        f"[Reference] Warning: {referent.format(0)}: {unparsed}",
-        f"[Reference] Warning: {referent.format(1)}: {unparsed}",
-    ]
+    # Counts the example's derived_by and requires expressions; all embedded
+    # mapping expressions are valid SQL and cross-check without warnings.
+    assert validate_ontology(flights) == [_UNPARSED.format("20 expressions")]
     assert all(isinstance(finding, _VALIDATE.ValidationWarning) for finding in validate_ontology(flights))
 
 
