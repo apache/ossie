@@ -816,6 +816,76 @@ datasets:
     assert _VALIDATE.validate_ai_context_data(document) == []
 
 
+def _anchor_chain(levels: int, embedded: bool) -> object:
+    # Each level lists the level below it twice, so a walk that follows every
+    # alias reads the bottom level 2^levels times. The file stays a few hundred
+    # bytes, and the schema rejects it, but both walks run before the schema gate.
+    lines = ["version: 0.3.0.dev0", "name: m", "level0: &level0 {name: f, fields: []}"]
+    for level in range(1, levels + 1):
+        lines.append(f"level{level}: &level{level} {{name: f, fields: [*level{level - 1}, *level{level - 1}]}}")
+    if embedded:
+        lines.append(f"ontology_mappings: [{{semantic_model: {{datasets: [*level{levels}]}}}}]")
+    else:
+        lines.append(f"datasets: [*level{levels}]")
+    return _VALIDATE.load_yaml_named("\n".join(lines), "model.yaml")
+
+
+@pytest.mark.parametrize("embedded", [False, True], ids=["model", "embedded_model"])
+@pytest.mark.parametrize(
+    ("entry", "walker"),
+    [
+        ("validate_extension_data", "_collect_extension_data"),
+        ("validate_ai_context_data", "_collect_ai_context_data"),
+    ],
+)
+def test_walk_reads_an_aliased_object_once(monkeypatch, entry: str, walker: str, embedded: bool) -> None:
+    # Counting calls instead of timing them: following every alias here takes
+    # about 2^13 calls, while reading each object once takes about 2 per level.
+    document = _anchor_chain(12, embedded)
+    walk = getattr(_VALIDATE, walker)
+    calls = 0
+
+    def counted(*args: object) -> None:
+        nonlocal calls
+        calls += 1
+        walk(*args)
+
+    monkeypatch.setattr(_VALIDATE, walker, counted)
+
+    assert getattr(_VALIDATE, entry)(document) == []
+    assert calls < 100
+
+
+def test_a_field_shared_through_an_alias_is_reported_once(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+    fields:
+      - &id
+        name: id
+        expression: {sql: id}
+        ai_context: {score: .inf}
+        nonportable_extensions:
+          - vendor_name: DB_VENDOR
+            data: {released: 2024-01-01}
+  - name: customers
+    source: db.s.customers
+    fields: [*id]
+""",
+        "model.yaml",
+    )
+
+    assert document["datasets"][1]["fields"][0] is document["datasets"][0]["fields"][0]
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == [
+        "[Schema] datasets -> 0 -> fields -> 0 -> nonportable_extensions -> 0 -> data -> released: date is not a JSON value",
+        "[Schema] datasets -> 0 -> fields -> 0 -> ai_context -> score: non-finite float is not a JSON value",
+    ]
+
+
 def test_yaml_date_under_data_fails_before_it_can_be_dumped(core_schema: dict) -> None:
     # The case from the dev@ discussion: an unquoted date loads, the schema
     # object check does not see it, and json.dumps cannot write it back.

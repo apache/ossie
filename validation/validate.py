@@ -611,7 +611,8 @@ def validate_extension_data(data: object) -> list[str]:
     integer (``yes``, ``NO``, ``true``, ``false``, ``010``, ``1e3``).
     """
     errors: list[str] = []
-    _collect_extension_data(data, "", errors, ())
+    walked: set[int] = set()
+    _collect_extension_data(data, "", errors, walked)
     if isinstance(data, dict):
         mappings = data.get("ontology_mappings")
         if isinstance(mappings, list):
@@ -622,7 +623,7 @@ def validate_extension_data(data: object) -> list[str]:
                     mapping.get("semantic_model"),
                     f"ontology_mappings -> {index} -> semantic_model",
                     errors,
-                    (),
+                    walked,
                 )
     return errors
 
@@ -635,7 +636,8 @@ def validate_ai_context_data(data: object) -> list[str]:
     allowed.
     """
     errors: list[str] = []
-    _collect_ai_context_data(data, "", errors, ())
+    walked: set[int] = set()
+    _collect_ai_context_data(data, "", errors, walked)
     if isinstance(data, dict):
         mappings = data.get("ontology_mappings")
         if isinstance(mappings, list):
@@ -646,21 +648,24 @@ def validate_ai_context_data(data: object) -> list[str]:
                     mapping.get("semantic_model"),
                     f"ontology_mappings -> {index} -> semantic_model",
                     errors,
-                    (),
+                    walked,
                 )
     return errors
 
 
-def _collect_extension_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
+def _collect_extension_data(node: object, path: str, errors: list[str], walked: set[int]) -> None:
     """Walk the containers that can carry nonportable_extensions under node.
 
-    active is the objects on this branch. A YAML alias can make a container hold
-    itself, and the schema rejects that shape as an extra property but this walk
-    would follow it until Python stops it.
+    walked is the objects this walk has already read, and an object in it is
+    skipped. A YAML alias can make a container hold itself, which the schema
+    rejects as an extra property but this walk would follow until Python stops
+    it. Aliases can also reuse one object at many paths: a chain of anchors
+    that each list the previous one twice would be read 2^n times. Skipping
+    reports an aliased object once, at the first path that reaches it.
     """
-    if not isinstance(node, dict) or id(node) in active:
+    if not isinstance(node, dict) or id(node) in walked:
         return
-    active = (*active, id(node))
+    walked.add(id(node))
     prefix = f"{path} -> " if path else ""
     extensions = node.get("nonportable_extensions")
     if isinstance(extensions, list):
@@ -683,17 +688,19 @@ def _collect_extension_data(node: object, path: str, errors: list[str], active: 
         if not isinstance(children, list):
             continue
         for index, child in enumerate(children):
-            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors, active)
+            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors, walked)
 
 
-def _collect_ai_context_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
+def _collect_ai_context_data(node: object, path: str, errors: list[str], walked: set[int]) -> None:
     """Walk the containers that can carry ``ai_context`` under node.
 
-    Same nesting as nonportable_extensions. active stops a YAML alias cycle.
+    Same nesting as nonportable_extensions, and walked skips an object already
+    read in the same way: it stops a YAML alias cycle and a chain of reused
+    anchors.
     """
-    if not isinstance(node, dict) or id(node) in active:
+    if not isinstance(node, dict) or id(node) in walked:
         return
-    active = (*active, id(node))
+    walked.add(id(node))
     prefix = f"{path} -> " if path else ""
     context = node.get("ai_context")
     if isinstance(context, dict):
@@ -703,7 +710,7 @@ def _collect_ai_context_data(node: object, path: str, errors: list[str], active:
         if not isinstance(children, list):
             continue
         for index, child in enumerate(children):
-            _collect_ai_context_data(child, f"{prefix}{key} -> {index}", errors, active)
+            _collect_ai_context_data(child, f"{prefix}{key} -> {index}", errors, walked)
 
 
 def _non_finite_float_errors(
