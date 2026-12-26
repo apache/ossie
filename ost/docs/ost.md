@@ -767,6 +767,24 @@ that are deterministic:
   * `"matchStrict"` (boolean, default `false`): if `true`, the actual
     output matches the expected output only if they are identical,
     character for character. Use it to test the layout of output.
+  * `"showTypes"` (boolean, default `false`): if `true`, write and check
+    a second header row with the lowercase type family of each column
+    (see *Types*). This distinguishes a date from the same text in a
+    string, even when the result has no rows or all values are NULL.
+    Types in the same family, such as INTEGER and BIGINT, match.
+
+    ```text
+    set("showTypes", true);
+    select date '2024-02-29' as d, null::timestamp as t;
+    +------------+-----------+
+    | d          | t         |
+    | date       | timestamp |
+    +------------+-----------+
+    | 2024-02-29 |           |
+    +------------+-----------+
+    set("showTypes", false);
+    ```
+
   * `"doubleDigits"` (integer, default `-1`): if 0 or more, the
     number of digits after the point of each double in a table (see
     *Types*); if negative, a double is written in full.

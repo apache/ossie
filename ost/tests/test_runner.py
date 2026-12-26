@@ -154,6 +154,78 @@ def test_value_type_must_match():
     assert not run("plus(1, 2);\n> 3 : double\n").passed
 
 
+@pytest.mark.parametrize(
+    "expression,other,family,other_family",
+    [
+        ("date '2024-02-29'", "'2024-02-29'", "date", "string"),
+        ("null::date", "null::timestamp", "date", "timestamp"),
+        ("null::timestamp", "null::timestamptz", "timestamp", "timestamptz"),
+        ("1", "'1'", "integer", "string"),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+def test_show_types_distinguishes_equal_cells(expression, other, family, other_family, strict):
+    settings = 'set("matchStrict", true);\n' if strict else ""
+    query = f"select {expression} as x;\n"
+    changed = f"select {other} as x;\n"
+    # Keep the same expected table while changing just the query.
+    plain = output(settings + query)
+    assert run(plain.replace(query, changed)).passed
+    enabled = 'set("showTypes", true);\n'
+    # A script switching on the check must acquire the type header.
+    assert not run(enabled + plain).passed
+    typed = output(enabled + settings + query)
+    assert f"| {family} " in typed
+    assert run(typed).passed
+    result = run(typed.replace(query, changed))
+    assert not result.passed
+    assert f"| {other_family} " in result.output
+    assert run(result.output).passed
+
+
+def test_show_types_checks_empty_columns_by_position():
+    text = 'set("showTypes", true);\nselect null::date as x, null::int as x where false;\n'
+    table = "+--+--+\n|X|x|\n|date|integer|\n+--+--+\n+--+--+\n"
+    assert run(text + table).passed
+    for row in ("|integer|date|", "|date|", "|date||", "|date|integer|extra|", "|date|integer"):
+        assert not run(text + table.replace("|date|integer|", row)).passed
+
+
+def test_show_types_preserves_unordered_rows_and_multiplicity():
+    text = 'set("showTypes", true);\nqueryUnordered(select * from (values (1), (1), (2)) as t(x));\n'
+    table = "+--+\n|x|\n|integer|\n+--+\n|2|\n|1|\n|1|\n+--+\n"
+    assert run(text + table).passed
+    assert not run(text + table.replace("|1|", "|2|", 1)).passed
+    assert not run(text.replace("queryUnordered", "queryOrdered") + table).passed
+    assert not run(text.replace("true", "false") + table).passed
+    assert not run(text + table.replace("|integer|\n", "")).passed
+
+
+def test_show_types_uses_families_and_preserves_quoted_headers():
+    text = 'set("showTypes", true);\nselect 1::integer as "a|b", null::decimal(9,2) as d;\n'
+    script = output(text)
+    assert '| "a|b"   | d       |' in script
+    assert "| integer | decimal |" in script
+    assert run(script.replace("1::integer", "1::bigint")).passed
+    assert not run(script.replace("decimal(9,2)", "double")).passed
+
+
+def test_show_types_does_not_leak_between_runs():
+    query = "select null::date as d;\n"
+    typed = output('set("showTypes", true);\n' + query)
+    assert "| date |" in typed
+    assert "| date |" not in output(query)
+    assert 'property "showTypes" must be bool' in output('set("showTypes", 1);\n')
+
+
+def test_show_types_in_expanded_query():
+    text = 'set("showTypes", true);\nexecuteExpand(select null::date as d);\n'
+    script = output(text)
+    assert "| date |" in script
+    assert run(script).passed
+    assert not run(script.replace("| date |", "| time |")).passed
+
+
 def test_two_blocks_do_not_match():
     text = "plus(1, 2);\n> 3 : int\n> 3 : int\n"
     assert output(text) == "plus(1, 2);\n> 3 : int\n"
