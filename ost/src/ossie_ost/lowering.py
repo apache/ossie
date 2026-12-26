@@ -487,6 +487,33 @@ def _check_window_names(tree: exp.Expression, metric: str) -> None:
             )
 
 
+def _is_dateadd_unit(column: exp.Column) -> bool:
+    """Whether ``column`` is the unit of DATEADD, as in ``DATEADD(day, 7, order_date)``.
+
+    sqlglot doesn't know the function, so it parses the unit as a column.
+    """
+    call = column.parent
+    return isinstance(call, exp.Anonymous) and call.name.upper() == "DATEADD" and column is call.expressions[0]
+
+
+def _check_sibling_metrics(tree: exp.Expression, dataset: OssieDataset, metric: OssieMetric) -> None:
+    """Reject an unqualified name in a dataset metric that is another metric of the dataset.
+
+    Such a name is a field (core specification, Metric Scoping, rule 2).
+    The metric's own name is left to the database: ``SUM(amount)`` in a
+    metric named amount reads a source column that the model does not
+    declare. Subqueries are too, as in ``_check_aggregate_nesting``.
+    """
+    fields = {normalize_name(f.name) for f in dataset.fields or []}
+    siblings = {normalize_name(m.name): m.name for m in dataset.metrics or [] if m is not metric}
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if not isinstance(node, exp.Column) or node.table or isinstance(node.parent, exp.Agg) or _is_dateadd_unit(node):
+            continue
+        name = normalize(node.this.sql(dialect=Sql))
+        if name in siblings and name not in fields:
+            raise ValueError(f"metric {dataset.name}.{metric.name}: {siblings[name]} is a metric of {dataset.name}, not a field")
+
+
 def _parse_expression(expression: OssieExpression) -> exp.Expression:
     try:
         tree = sqlglot.parse_one(expression_text(expression), read=Sql)
@@ -702,6 +729,7 @@ class _Lowerer:
         tree = _parse_expression(metric.expression)
         _check_aggregate_nesting(tree, f"{dataset.name}.{metric.name}")
         _check_window_names(tree, f"{dataset.name}.{metric.name}")
+        _check_sibling_metrics(tree, dataset, metric)
         return self._empty(tree, dataset)
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:
