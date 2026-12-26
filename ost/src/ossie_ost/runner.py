@@ -969,9 +969,7 @@ def run(
     Raises :class:`ValueError` if ``timeout`` is non-finite, negative, or
     greater than the platform's maximum supported timer interval.
     """
-    if not _valid_timeout(timeout):
-        raise ValueError("timeout must be finite, non-negative, and within the supported timer range")
-    timeout = float(timeout) + 0.0
+    timeout = check_timeout(timeout)
     script = parse(text, path)
     session = Session(timeout, functions, root, script_dir)
     pieces = []
@@ -994,6 +992,18 @@ def run(
     finally:
         session.close()
     return Result(path, text, "".join(pieces), tuple(session.fatal_errors), session.skipped)
+
+
+def check_timeout(timeout: object) -> float:
+    """Return ``timeout`` as a float that ``threading.Timer`` accepts.
+
+    Raises :class:`ValueError` if ``timeout`` is not a number, or is
+    non-finite, negative, or greater than ``threading.TIMEOUT_MAX``. A
+    negative zero becomes ``0.0``, so a timeout never reads "-0 seconds".
+    """
+    if not _valid_timeout(timeout):
+        raise ValueError("timeout must be finite, non-negative, and within the supported timer range")
+    return float(timeout) + 0.0
 
 
 def _valid_timeout(timeout: object) -> bool:
