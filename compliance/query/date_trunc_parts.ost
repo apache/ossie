@@ -1,0 +1,177 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: DATE_TRUNC returns the start of the part
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, DATE_TRUNC(part, date_expr) truncates date_expr to the
+# precision of part, one of 'year', 'quarter', 'month', 'week', 'day',
+# 'hour', 'minute' and 'second'. DATE_TRUNC('quarter', d) is the first day
+# of the quarter. Truncation keeps the start of the part, so a value that is
+# already the start of its part does not change. 'week' is tested in
+# dayofweek_iso.ost.
+#
+# The spec does not state whether DATE_TRUNC on a DATE returns a DATE or a
+# TIMESTAMP, and engines differ (DuckDB returns a TIMESTAMP). The cases on
+# DATE values therefore cast the result to DATE.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/date_trunc_parts.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Date Truncation"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Year, quarter and month are the first day of the part.
+# Question: In which year, quarter and month was each employee of
+#   department 30 hired?
+# ALLEN and WARD (February) are in the quarter of January 1, TURNER and
+# MARTIN (September) in the quarter of July 1, and JAMES (December) in the
+# quarter of October 1, so for them the quarter and the month differ. A
+# quarter truncated to its month would give the month column, and a
+# truncation to the end of the part would give the last day instead. A
+# DATE is already at the start of its day, so the day is the hire date.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         CAST(DATE_TRUNC('year', hiredate) AS DATE) AS year_start,
+         CAST(DATE_TRUNC('quarter', hiredate) AS DATE) AS quarter_start,
+         CAST(DATE_TRUNC('month', hiredate) AS DATE) AS month_start,
+         CAST(DATE_TRUNC('day', hiredate) AS DATE) AS day_start
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  CAST(DATE_TRUNC('YEAR', hiredate) AS DATE) AS year_start,
+  CAST(DATE_TRUNC('QUARTER', hiredate) AS DATE) AS quarter_start,
+  CAST(DATE_TRUNC('MONTH', hiredate) AS DATE) AS month_start,
+  CAST(DATE_TRUNC('DAY', hiredate) AS DATE) AS day_start
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+------------+---------------+-------------+------------+
+| ename  | hiredate   | year_start | quarter_start | month_start | day_start  |
++--------+------------+------------+---------------+-------------+------------+
+| BLAKE  | 1981-01-05 | 1981-01-01 | 1981-01-01    | 1981-01-01  | 1981-01-05 |
+| ALLEN  | 1981-02-20 | 1981-01-01 | 1981-01-01    | 1981-02-01  | 1981-02-20 |
+| WARD   | 1981-02-22 | 1981-01-01 | 1981-01-01    | 1981-02-01  | 1981-02-22 |
+| TURNER | 1981-09-08 | 1981-01-01 | 1981-07-01    | 1981-09-01  | 1981-09-08 |
+| MARTIN | 1981-09-28 | 1981-01-01 | 1981-07-01    | 1981-09-01  | 1981-09-28 |
+| JAMES  | 1981-12-03 | 1981-01-01 | 1981-10-01    | 1981-12-01  | 1981-12-03 |
++--------+------------+------------+---------------+-------------+------------+
+
+# ----------------------------------------------------------------------------
+# A date at the start of its part does not change.
+# Question: What are the quarters of the first and last days of the four
+#   quarters of 1981, and the year and month of January 1 and February 1?
+# Each first day of a quarter truncates to itself, and each last day (March
+# 31, June 30, September 30, December 31) to the first day of its own
+# quarter, not of the next one. A truncation to the end of the part would
+# give the last day of the quarter for both.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT CAST(DATE_TRUNC('quarter', DATE '1981-01-01') AS DATE) AS q1_first,
+         CAST(DATE_TRUNC('quarter', DATE '1981-03-31') AS DATE) AS q1_last,
+         CAST(DATE_TRUNC('quarter', DATE '1981-04-01') AS DATE) AS q2_first,
+         CAST(DATE_TRUNC('quarter', DATE '1981-06-30') AS DATE) AS q2_last,
+         CAST(DATE_TRUNC('quarter', DATE '1981-07-01') AS DATE) AS q3_first,
+         CAST(DATE_TRUNC('quarter', DATE '1981-09-30') AS DATE) AS q3_last,
+         CAST(DATE_TRUNC('quarter', DATE '1981-10-01') AS DATE) AS q4_first,
+         CAST(DATE_TRUNC('quarter', DATE '1981-12-31') AS DATE) AS q4_last,
+         CAST(DATE_TRUNC('year', DATE '1981-01-01') AS DATE) AS year_jan_1,
+         CAST(DATE_TRUNC('month', DATE '1981-02-01') AS DATE) AS month_feb_1
+  FROM scott_model.emp
+  WHERE ename = 'BLAKE');
+> {_|
+SELECT
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-01-01' AS DATE)) AS DATE) AS q1_first,
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-03-31' AS DATE)) AS DATE) AS q1_last,
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-04-01' AS DATE)) AS DATE) AS q2_first,
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-06-30' AS DATE)) AS DATE) AS q2_last,
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-07-01' AS DATE)) AS DATE) AS q3_first,
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-09-30' AS DATE)) AS DATE) AS q3_last,
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-10-01' AS DATE)) AS DATE) AS q4_first,
+  CAST(DATE_TRUNC('QUARTER', CAST('1981-12-31' AS DATE)) AS DATE) AS q4_last,
+  CAST(DATE_TRUNC('YEAR', CAST('1981-01-01' AS DATE)) AS DATE) AS year_jan_1,
+  CAST(DATE_TRUNC('MONTH', CAST('1981-02-01' AS DATE)) AS DATE) AS month_feb_1
+FROM scott.emp
+WHERE
+  ename = 'BLAKE'
+|_} : string
++------------+------------+------------+------------+------------+------------+------------+------------+------------+-------------+
+| q1_first   | q1_last    | q2_first   | q2_last    | q3_first   | q3_last    | q4_first   | q4_last    | year_jan_1 | month_feb_1 |
++------------+------------+------------+------------+------------+------------+------------+------------+------------+-------------+
+| 1981-01-01 | 1981-01-01 | 1981-04-01 | 1981-04-01 | 1981-07-01 | 1981-07-01 | 1981-10-01 | 1981-10-01 | 1981-01-01 | 1981-02-01  |
++------------+------------+------------+------------+------------+------------+------------+------------+------------+-------------+
+
+# ----------------------------------------------------------------------------
+# Day, hour, minute and second drop the smaller components.
+# Question: What is the timestamp 1981-01-05 13:45:42.75 truncated to the
+#   day, the hour, the minute and the second?
+# Each part sets the smaller components to zero: 00:00:00, 13:00:00,
+# 13:45:00 and 13:45:42. Rounding to the nearest hour, minute and second
+# instead would give 14:00:00, 13:46:00 and 13:45:43, and a truncation to
+# the end of the day would give 23:59:59. The query reads one row of emp
+# only to have a FROM clause.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT DATE_TRUNC('day', TIMESTAMP_NTZ '1981-01-05 13:45:42.75') AS day_start,
+         DATE_TRUNC('hour', TIMESTAMP_NTZ '1981-01-05 13:45:42.75') AS hour_start,
+         DATE_TRUNC('minute', TIMESTAMP_NTZ '1981-01-05 13:45:42.75') AS minute_start,
+         DATE_TRUNC('second', TIMESTAMP_NTZ '1981-01-05 13:45:42.75') AS second_start
+  FROM scott_model.emp
+  WHERE ename = 'BLAKE');
+> {_|
+SELECT
+  DATE_TRUNC('DAY', CAST('1981-01-05 13:45:42.75' AS TIMESTAMP)) AS day_start,
+  DATE_TRUNC('HOUR', CAST('1981-01-05 13:45:42.75' AS TIMESTAMP)) AS hour_start,
+  DATE_TRUNC('MINUTE', CAST('1981-01-05 13:45:42.75' AS TIMESTAMP)) AS minute_start,
+  DATE_TRUNC('SECOND', CAST('1981-01-05 13:45:42.75' AS TIMESTAMP)) AS second_start
+FROM scott.emp
+WHERE
+  ename = 'BLAKE'
+|_} : string
++---------------------+---------------------+---------------------+---------------------+
+| day_start           | hour_start          | minute_start        | second_start        |
++---------------------+---------------------+---------------------+---------------------+
+| 1981-01-05 00:00:00 | 1981-01-05 13:00:00 | 1981-01-05 13:45:00 | 1981-01-05 13:45:42 |
++---------------------+---------------------+---------------------+---------------------+
+
+# End date_trunc_parts.ost
