@@ -96,6 +96,13 @@ an AST by default. To keep formulas as raw text instead, pass the plain
 `FormulaFactory` and `MappingFormulaFactory` from `ossie.ontology.model`.
 `SpecToOssieConverter` takes the same argument and defaults the same way.
 
+In ontology rules the parser recognizes uppercase `LENGTH` with one string
+literal or a reference of type `String` or a subtype. For example, the
+[SAP ontology](../examples/sap_business_partner.ontology.yaml) uses
+`LENGTH(CountryCode) <= 3`. Declared concepts and named roles take precedence.
+The parser keeps the call in the rule tree. Evaluating it is up to the consumer.
+Mapping expressions keep their existing syntax.
+
 When reading a field expression, the SQL parser skips `OSSIE_SQL_2026` entries
 in `nonportable_dialects`. If only opaque entries are present, it reports the
 field name and a missing usable SQL expression. An empty expression retains the

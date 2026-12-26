@@ -68,6 +68,19 @@ class AggExpr(Node):
 
 
 @acceptor
+@dataclass(frozen=True)
+class Length(Node):
+    """Character count of a string in an ontology rule."""
+
+    argument: Node
+
+    def __str__(self):
+        if isinstance(self.argument, LiteralHandle) and isinstance(self.argument._val, str):
+            return f"LENGTH('{self.argument._val}')"
+        return f"LENGTH({self.argument})"
+
+
+@acceptor
 class Negation(Node):
     def __init__(self, arg):
         self._arg = arg
@@ -359,16 +372,17 @@ class FormulaExpressionInfo:
     fact_refs: list[FactRef] = field(default_factory=list)
     dot_join_handles: list[DotJoinHandle] = field(default_factory=list)
     operators: list[BinOp] = field(default_factory=list)
+    lengths: list[Length] = field(default_factory=list)
 
 
 class Formula(OSIFormula):
-    _expr: list[ExprNode | Handle | Negation]
+    _expr: list[ExprNode | Handle | Negation | Length]
     _expr_info: FormulaExpressionInfo
     _head_vars: OrderedDict[VarHandle | ConceptRefHandle, Concept]
 
     def __init__(
         self,
-        expr: list[ExprNode | Handle | Negation],
+        expr: list[ExprNode | Handle | Negation | Length],
         expr_info: FormulaExpressionInfo,
         head_vars: OrderedDict[VarHandle | ConceptRefHandle, Concept],
         raw_expr: str,
