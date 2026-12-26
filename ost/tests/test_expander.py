@@ -298,6 +298,49 @@ datasets:
         expand("SELECT AGG(o.n) FROM m.orders o CROSS JOIN m.regions r", catalog)
 
 
+@pytest.mark.parametrize(
+    "declared, expression, columns",
+    [
+        ("käufer", "KÄUFER", 'id AS "KÄUFER"'),
+        ("käufer", "KÄUFER", 'id AS "KÄUFER", 42 AS "käufer"'),
+        ("KÄUFER", "käufer", 'id AS "käufer"'),
+    ],
+)
+def test_field_reads_column_that_differs_in_non_ascii_case(declared, expression, columns):
+    # DuckDB ignores case only for ASCII letters, so "käufer" and "KÄUFER"
+    # are different columns. The field, and the primary key that names it,
+    # must read the column of the expression, not one spelled like the field.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: orders
+    primary_key: [{expression}]
+    fields:
+      - name: {declared}
+        expression: {{sql: {expression}}}
+      - name: zone
+        expression: {{sql: zone}}
+    metrics:
+      - name: n
+        expression: {{sql: COUNT(*)}}
+  - name: regions
+    source: regions
+""",
+    )
+    field = expand(f"SELECT o.{declared} FROM m.orders o ORDER BY 1", catalog)
+    join = expand("SELECT r.region, AGG(o.n) FROM m.orders o JOIN m.regions r ON o.zone = r.zone GROUP BY r.region", catalog)
+    with duckdb.connect() as db:
+        db.execute(f"CREATE TABLE orders AS SELECT {columns}, 1 AS zone FROM range(2) t(id)")
+        db.execute("CREATE TABLE regions AS SELECT 1 AS zone, 'WEST' AS region")
+        assert db.execute(field).fetchall() == [(0,), (1,)]
+        assert db.execute(join).fetchall() == [("WEST", 2)]
+
+
 def _positions_catalog():
     catalog = Catalog()
     catalog.add_model(
