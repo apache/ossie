@@ -103,6 +103,11 @@ x IS NOT DISTINCT FROM NOT a
 - NOT a
 + NOT a
 
+# A NULL predicate is x IS NULL or x IS NOT NULL (OssieExpression.g4, valueExpr IS NOT? NULL)
+x NOT NULL
+x IS NOT NOT NULL
+COALESCE(x, 0) NOT NULL
+
 # A window frame has one bound after ROWS or RANGE, or two after BETWEEN (OssieExpression.g4, frameClause)
 SUM(x) OVER (ORDER BY x ROWS)
 SUM(x) OVER (ROWS)
