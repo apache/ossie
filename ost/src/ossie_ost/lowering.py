@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -51,9 +52,36 @@ from ossie.models import (
 )
 from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call, source_table_names
 
-# An identifier: regular, or in double quotes, in which "" is a quote.
-IDENTIFIER = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
-REFERENCE = re.compile(rf"{IDENTIFIER}(?:\.{IDENTIFIER})*")
+# An identifier in double quotes, in which "" is a quote.
+QUOTED = re.compile(r'"(?:[^"]|"")+"')
+# A reference is identifiers separated by dots. PART also matches an
+# unquoted name that is not regular, which _split rejects.
+PART = rf'(?:{QUOTED.pattern}|[^".]+)'
+REFERENCE = re.compile(rf"{PART}(?:\.{PART})*")
+# The general categories of OssieExpression.g4 IDENTIFIER: letters can
+# start a regular identifier, and combining marks and decimal digits
+# can follow.
+LETTERS = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo"})
+FOLLOWING = LETTERS | {"Mn", "Mc", "Nd"}
+
+
+def is_regular(name: str) -> bool:
+    """Return whether a name is a regular identifier, valid without quotes.
+
+    It is a letter or _, then letters, combining marks, decimal digits,
+    _ or $, as in OssieExpression.g4: ``région`` and ``total_payé`` are
+    regular, ``٣a`` and ``a b`` are not.
+    """
+    return (
+        name != ""
+        and (name[0] == "_" or unicodedata.category(name[0]) in LETTERS)
+        and all(c in "_$" or unicodedata.category(c) in FOLLOWING for c in name[1:])
+    )
+
+
+def _is_identifier(text: str) -> bool:
+    """Return whether text is one identifier: regular, or in double quotes."""
+    return QUOTED.fullmatch(text) is not None or is_regular(text)
 
 
 class LoweringError(ValueError):
@@ -94,8 +122,12 @@ def _spelling(identifier: str) -> str:
     return identifier
 
 
-def _split(reference: str) -> list[str]:
-    return re.findall(IDENTIFIER, reference)
+def _split(reference: str) -> tuple[str, ...] | None:
+    """Return the identifiers of a reference as written, or None if it is not a reference."""
+    if not REFERENCE.fullmatch(reference):
+        return None
+    parts = tuple(re.findall(PART, reference))
+    return parts if all(_is_identifier(p) for p in parts) else None
 
 
 # The query, as parsed from JSON.
@@ -226,12 +258,12 @@ def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
             if key not in item:
                 raise _invalid(f"an object in {part} must have {json.dumps(key)}")
             alias = item.get("alias")
-            if "alias" in item and not (isinstance(alias, str) and re.fullmatch(IDENTIFIER, alias)):
+            if "alias" in item and not (isinstance(alias, str) and _is_identifier(alias)):
                 raise _invalid(f"alias must be an identifier: {json.dumps(alias)}")
             item = item[key]
-        if not isinstance(item, str) or not REFERENCE.fullmatch(item):
+        parts = _split(item) if isinstance(item, str) else None
+        if parts is None:
             raise _invalid(f"not a reference in {part}: {json.dumps(item)}")
-        parts = tuple(_split(item))
         name = alias if alias is not None else parts[-1]
         entries.append(Entry(item, parts, _spelling(name), normalize(name), alias))
     return tuple(entries)
@@ -353,7 +385,7 @@ def normalize_name(name: str) -> str:
     A name in the model is an identifier without quotes; it is regular
     if it would be valid unquoted.
     """
-    return name.upper() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", name) else name
+    return name.upper() if is_regular(name) else name
 
 
 # Components (Section 5.2).

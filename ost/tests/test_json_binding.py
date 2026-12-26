@@ -25,7 +25,7 @@ import pytest
 from ossie_ost import run
 from ossie_ost.expander import Catalog
 from ossie_ost.json_binding import columns, render
-from ossie_ost.lowering import LoweringError, Model, parse_query
+from ossie_ost.lowering import LoweringError, Model, is_regular, parse_query
 
 COMPLIANCE = Path(__file__).parents[2] / "compliance"
 
@@ -89,6 +89,28 @@ def test_name_that_is_not_regular_is_quoted():
 
 def test_reserved_word_is_quoted_in_expression():
     assert cols({"metrics": ["order"]}, "odd_model") == [{"name": '"order"', "expression": '"order"', "sql_name": "order"}]
+
+
+@pytest.mark.parametrize(
+    ("name", "regular"),
+    [
+        ("région", True),
+        ("_x$1", True),
+        ("数量", True),
+        # Combining marks after the first letter.
+        ("हिंदी", True),
+        ("a٣", True),
+        ("٣a", False),
+        ("\u0301a", False),
+        ("a b", False),
+        ("😀", False),
+        ("", False),
+    ],
+)
+def test_regular_name_follows_the_grammar(name, regular):
+    # OssieExpression.g4 IDENTIFIER: a letter or _, then letters,
+    # combining marks, decimal digits, _ or $.
+    assert is_regular(name) is regular
 
 
 def test_alias_names_its_column():
