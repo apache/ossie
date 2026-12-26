@@ -1835,6 +1835,17 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
             portable_error = _portable_sql_construct_error(node, context, expr)
             if portable_error:
                 return None, portable_error
+        else:
+            # The other dialects are opaque, but a ')' that sqlglot supplied
+            # is missing in each of them. Their own tokenizer reads the
+            # quoting, such as a BigQuery `identifier(` or a Snowflake $$(...$$.
+            try:
+                tokens = sqlglot.tokenize(expr, dialect=sqlglot_dialect)
+            except (TokenError, RecursionError):
+                tokens = []
+            paren_error = _parentheses_error(tokens, context)
+            if paren_error:
+                return None, paren_error
         return node, None
 
     try:
@@ -1968,6 +1979,28 @@ _NON_PORTABLE_NODES = (
 )
 
 
+def _parentheses_error(tokens: list, context: str) -> str | None:
+    """Report an expression whose parentheses do not pair up, in any SQL dialect.
+
+    sqlglot can supply a missing ')' at the end of CAST and other calls, so
+    ``CAST(x AS INT`` parses as a complete cast in every dialect it reads,
+    although no engine accepts it. *tokens* are the expression's source tokens,
+    so a parenthesis in a string, a quoted identifier or a comment is not
+    counted.
+    """
+    depth = 0
+    for token in tokens:
+        if token.token_type == TokenType.L_PAREN:
+            depth += 1
+        elif token.token_type == TokenType.R_PAREN:
+            depth -= 1
+            if depth < 0:
+                break
+    if depth:
+        return f"[SQL] {context}: parentheses are unbalanced, close each '(' with ')'"
+    return None
+
+
 def _portable_sql_construct_error(tree: object, context: str, text: str | None = None) -> str | None:
     """Reject OSSIE_SQL_2026 constructs sqlglot parses that the language does not.
 
@@ -2035,18 +2068,9 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
-        # sqlglot can supply a missing ')' for CAST and other calls. Check
-        # the source tokens so quoted text and comments do not affect depth.
-        depth = 0
-        for token in tokens:
-            if token.token_type == TokenType.L_PAREN:
-                depth += 1
-            elif token.token_type == TokenType.R_PAREN:
-                depth -= 1
-                if depth < 0:
-                    break
-        if depth:
-            return f"[SQL] {context}: parentheses are unbalanced, close each '(' with ')'"
+        paren_error = _parentheses_error(tokens, context)
+        if paren_error:
+            return paren_error
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
@@ -2573,8 +2597,9 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     """Validate a single SQL expression. Returns error message or None if valid.
 
     A field or metric holds one expression (spec.md Fields / Metrics), not a
-    statement. Multi-statement strings, DDL/DML/session statements, and an
-    Alias root (juxtaposition or a trailing `AS`) are rejected in every
+    statement. Multi-statement strings, DDL/DML/session statements, an
+    Alias root (juxtaposition or a trailing `AS`) and unbalanced parentheses
+    (`CAST(x AS INT`, which sqlglot completes) are rejected in every SQL
     dialect. A query (a subquery, a set operation, VALUES, a clause on the
     root SELECT or a projection list) is rejected in OSSIE_SQL_2026 only, with
     or without its SELECT, and the error names what made it one. So is an
