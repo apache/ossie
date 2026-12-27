@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import re
 from pathlib import Path
 
 import duckdb
@@ -743,6 +744,57 @@ def test_greatest_and_least_are_wrapped_once_on_a_second_expansion() -> None:
     for sql in (once, twice):
         assert sql.count("CASE") == 2
         assert "ELSE CASE" not in " ".join(sql.split())
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("SUBSTRING(ename, 1, 2)", "SUBSTRING(ename, 1, 2)"),
+        ("SUBSTRING(ename, -2, 2)", "SUBSTRING(ename, 1, 0)"),
+        ("SUBSTRING(ename, -1, 3)", "SUBSTRING(ename, 1, 1)"),
+        ("SUBSTRING(ename, 0, 2)", "SUBSTRING(ename, 1, 1)"),
+        ("SUBSTRING(ename, -1)", "SUBSTRING(ename, 1)"),
+        (
+            "SUBSTRING(ename, deptno - 25, 3)",
+            "SUBSTRING(ename, CASE WHEN deptno - 25 < 1 THEN 1 ELSE deptno - 25 END, "
+            "CASE WHEN deptno - 25 < 1 THEN CASE WHEN deptno - 25 + 3 > 1 THEN deptno - 25 + 3 - 1 "
+            "WHEN deptno - 25 + 3 <= 1 THEN 0 END ELSE 3 END)",
+        ),
+    ],
+)
+def test_substring_start_below_one_follows_sql_2003(expression: str, expected: str) -> None:
+    # SQL:2003 6.29 GR 3: the result ends before start + length, and a
+    # start below 1 counts as 1. DuckDB counts a negative start from the end.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    # A long CASE is laid out on several lines.
+    flat = re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", " ".join(result.split())))
+    assert f" {expected} AS x " in flat
+
+
+@pytest.mark.parametrize(
+    "start, length, expected",
+    [
+        ("-2", "2", ""),
+        ("-1", "3", "S"),
+        ("0", "2", "S"),
+        ("1", "2", "SM"),
+        ("-1", None, "SMITH"),
+        ("s", "2", ""),
+        ("s + 1", "3", "S"),
+        ("CAST(NULL AS INTEGER)", "2", None),
+        ("-1", "CAST(NULL AS INTEGER)", None),
+        ("s", "CAST(NULL AS INTEGER)", None),
+    ],
+)
+def test_substring_results_in_duckdb(start: str, length: str | None, expected: str | None) -> None:
+    args = start if length is None else f"{start}, {length}"
+    sql = f"SELECT SUBSTRING('SMITH', {args}) FROM (SELECT -2 AS s)"
+    once = expand(sql, Catalog())
+    twice = expand(once, Catalog())
+    with duckdb.connect() as db:
+        assert db.execute(once).fetchone() == (expected,)
+        assert db.execute(twice).fetchone() == (expected,)
+    assert once == twice
 
 
 def metric_catalog():
