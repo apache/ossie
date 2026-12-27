@@ -885,6 +885,39 @@ datasets:
     assert "SUM(main.metric(sal))" in expand("select agg(vendor) from m.staff", catalog)
 
 
+def test_portable_sql_takes_precedence_over_ansi_sql(staff_connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    fields:
+      - name: pay
+        expression:
+          sql: sal
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: sal * 2
+    metrics:
+      - name: total_pay
+        expression:
+          sql: SUM(pay)
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: MAX(pay)
+""",
+    )
+    staff = catalog.models["m"].datasets[0]
+    assert expression_dialect(staff.fields[0].expression) is None
+    assert expression_dialect(staff.metrics[0].expression) is None
+    sql = expand("select agg(total_pay) from m.staff", catalog)
+    assert staff_connection.execute(sql).fetchall() == [(70,)]
+
+
 def test_the_last_entry_of_a_dialect_wins():
     # A document with two entries of one dialect keeps the expression it
     # had before expression_dialect shared this lookup.
