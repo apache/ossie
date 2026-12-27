@@ -4702,6 +4702,30 @@ def test_cli_validates_every_file_and_summarises(tmp_path, monkeypatch, capsys, 
     assert "2 of 2 file(s) passed" in output
 
 
+def test_warnings_as_errors_fails_only_the_file_with_a_warning(tmp_path, monkeypatch, capsys, offline):
+    model = _document([_ORDERS, _CUSTOMERS], [_relationship(to_columns=["region"])])
+    first = _write_document(tmp_path, "first.json", model)
+    second = _write_document(tmp_path, "Warning.json", _document([_ORDERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, first, "--warnings-as-errors", "--report", second)
+
+    assert code == 1
+    assert "[Reference] Warning:" in output
+    assert "Validation FAILED with 1 warning(s)" in output
+    assert "Validation PASSED: Warning.json" in output
+    assert "1 of 2 file(s) passed" in output
+    assert "Portability" in output
+
+
+def test_warnings_as_errors_accepts_a_clean_file(tmp_path, monkeypatch, capsys, offline):
+    path = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, "--warnings-as-errors", path)
+
+    assert code == 0
+    assert "Validation PASSED" in output
+
+
 def test_cli_fails_when_any_file_fails_but_reports_them_all(tmp_path, monkeypatch, capsys, offline):
     good = _write_document(tmp_path, "good.json", _document([_CUSTOMERS], []))
     bad_document = _document([_CUSTOMERS], [])

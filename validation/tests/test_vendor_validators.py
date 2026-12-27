@@ -728,6 +728,19 @@ def test_cli_passes_a_file_whose_vendor_findings_are_warnings(
     assert "Validation PASSED" in output
 
 
+def test_warnings_as_errors_includes_vendor_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _register(monkeypatch, ACME=_stale_endpoint)
+    path = _write(tmp_path, _with_stale_endpoint())
+
+    code, output = _run_main(monkeypatch, capsys, "--warnings-as-errors", "--vendor", "ACME", str(path))
+
+    assert code == 1
+    assert _STALE in output
+    assert "Validation FAILED with 1 warning(s)" in output
+
+
 def test_cli_prints_a_warning_next_to_the_error_that_fails_the_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

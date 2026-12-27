@@ -78,7 +78,7 @@ ontology_mappings semantic_model, with that mapping path on every diagnostic.
 The script hands a copy of each data object, and a copy of the object it sits on
 without any entries, to the callable the vendor's package registers under the
 entry point group ossie.vendor_validators with the vendor token as its name. A
-finding the validator marks as a warning is printed and does not fail the file.
+finding the validator marks as a warning is printed and by default does not fail the file.
 Only the entries of the file being validated are handed over, not those of a
 document it references. Entries of other vendors are not handed to anyone, and
 naming a vendor whose validator is not installed is an error.
@@ -93,7 +93,8 @@ with the dialect entries beside it. The result and the exit status are
 unchanged.
 
 Usage:
-    python validation/validate.py [--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]
+    python validation/validate.py [--schema <schema_file>] [--vendor <name>]... [--report]
+        [--warnings-as-errors] [--] <file> [<file> ...]
     python validation/validate.py --help
     python validation/validate.py --version
     python validation/validate.py <file> --schema ontology/ontology.json
@@ -101,6 +102,7 @@ Usage:
     uv run --with <package> validation/validate.py --vendor THOUGHTSPOT <file>
     python validation/validate.py --report examples/tpcds_semantic_model.yaml
 
+With --warnings-as-errors, a file with any validation warning fails.
 Every file is validated and reported, including one whose checks fail
 unexpectedly; the exit status is non-zero if any of them failed. Put -- before
 a file name that starts with a dash. The schema defaults to core-spec/ossie-schema.json in this
@@ -5355,7 +5357,7 @@ def format_portability_report(report: PortabilityReport) -> list[str]:
 VERSION = "0.3.0.dev0"
 USAGE = (
     "Usage: python validation/validate.py [--help] [--version] "
-    "[--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]"
+    "[--schema <schema_file>] [--vendor <name>]... [--report] [--warnings-as-errors] [--] <file> [<file> ...]"
 )
 
 
@@ -5464,6 +5466,7 @@ def validate_file(
     schema: dict,
     vendors: Mapping[str, VendorValidator] | None = None,
     report: bool = False,
+    warnings_as_errors: bool = False,
 ) -> bool:
     """Validate one document, print its report and return True if it passed.
 
@@ -5505,6 +5508,7 @@ def validate_file(
     warnings = [e for e in errors if isinstance(e, ValidationWarning)]
     actual_errors = [e for e in errors if not isinstance(e, ValidationWarning)]
 
+    fail_on_warnings = warnings_as_errors and bool(warnings)
     for warning in warnings:
         print(f"  {warning}")
 
@@ -5518,6 +5522,8 @@ def validate_file(
             print(f"  {error}")
         if schema_failed:
             print("\nSemantic checks skipped until schema errors are fixed.")
+    elif fail_on_warnings:
+        print(f"Validation FAILED with {len(warnings)} warning(s): {yaml_path.name}")
     else:
         print(f"Validation PASSED: {yaml_path.name}")
 
@@ -5532,7 +5538,7 @@ def validate_file(
         else:
             for line in lines:
                 print(line)
-    return not actual_errors
+    return not actual_errors and not fail_on_warnings
 
 
 def main():
@@ -5551,6 +5557,7 @@ def main():
     schema_arg: str | None = None
     vendor_names: list[str] = []
     report = False
+    warnings_as_errors = False
     args = sys.argv[1:]
     while args:
         arg = args.pop(0)
@@ -5572,6 +5579,8 @@ def main():
             vendor_names.append(args.pop(0))
         elif arg == "--report":
             report = True
+        elif arg == "--warnings-as-errors":
+            warnings_as_errors = True
         elif arg == "--":
             paths.extend(Path(rest) for rest in args)
             break
@@ -5608,7 +5617,7 @@ def main():
     for yaml_path in paths:
         if len(paths) > 1:
             print(f"== {yaml_path}")
-        if not validate_file(yaml_path, schema, vendors, report):
+        if not validate_file(yaml_path, schema, vendors, report, warnings_as_errors=warnings_as_errors):
             failed += 1
 
     if len(paths) > 1:

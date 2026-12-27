@@ -76,10 +76,11 @@ uv run --with /path/to/ossie/python validate.py --schema /path/to/ossie-schema.j
 | `--version` | Show the validator version, which is the version of the core specification. |
 | `--schema <file>` | Use the specified schema instead of the default. An empty value, or one starting with `-`, is rejected with usage and exit code 1; pass a schema whose name starts with `-` as `./-name.json`. |
 | `--vendor <name>` | Use the registered validator for matching nonportable_extensions entries. Can be specified more than once. |
+| `--warnings-as-errors` | Fail files that have validation warnings, including warnings from vendor validators. |
 | `--report` | Print a portability report for each semantic model that passes schema validation. |
 | `--` | Treat the remaining arguments as file names, including names starting with `-`. |
 
-The validator checks all input files, even if one of them fails. It exits with status 0 when all files pass and 1 if validation fails or the arguments or schema are invalid. Warnings do not affect the exit status.
+The validator checks all input files, even if one of them fails. It exits with status 0 when all files pass and 1 if validation fails or the arguments or schema are invalid. Warnings do not affect the exit status unless you pass `--warnings-as-errors`. The option preserves the warning messages and counts each affected file as failed.
 
 Vendor validators need to be installed in the environment where the script is run. For example:
 
