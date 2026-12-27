@@ -41,6 +41,7 @@ Layout
 |------|----------|
 | [`retail/retail.sql`](retail/retail.sql) | Schema and data: customers, orders, returns, visits, and tickets (Appendix B.1, B.2, B.4, B.5) |
 | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | Ossie model over `retail.sql` |
+| [`retail/retail_keys.ossie.yaml`](retail/retail_keys.ossie.yaml) | Orders and customers with computed relationship fields |
 | [`stores/stores.sql`](stores/stores.sql) | Schema and data: store_sales, store_returns, item, date_dim, store, and customers (Appendix B.3; unmatched home rows) |
 | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | Ossie model over `stores.sql` with one path from `store_sales` to `date_dim` |
 | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | Same as `stores_model`, plus `store` to `date_dim` through `closing_date_id` |
@@ -51,9 +52,12 @@ Layout
 Cases `a*` return rows. Cases `e*` raise an error. `e01` to `e19` follow the
 order of the table in Section 8, without `e10`, and `e20` and `e21` test that
 order. `e22` to `e25` use the `stores` data and follow the same order; `e24`
-and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 17). `a22` and `e26` use the
-`retail` data and test a `OneToMany` relationship (Section 4). `e27` covers
+and `e25` cover `E_AMBIGUOUS_PATH` (Section 8, row 17). When the filter
+is also unreachable, `e34` requires `E_UNSUPPORTED_FILTER_PATH` (row 16)
+before the ambiguous path. `a22` and `e26` use the `retail` data and test
+a `OneToMany` relationship (Section 4). `e27` covers
 `E_DEFERRED_MULTIPLE_FILTERS` (Section 8, row 2), and `e28` tests its order.
+`e32` covers a non-boolean filter (`E_INVALID_QUERY`, Section 3.4).
 `a24` tests that an empty list of filters is the same as no filter
 (Section 3.4). `a09`, `a25`, and `a26` test the column names of the SQL result
 binding (Section 3.8.1): default names and aliases, and equal names within a
@@ -65,7 +69,10 @@ the `history` data and test data that violates the declared cardinality
 (Section 4; Section 6, S2): with a dimension, with a filter, and with both.
 `a32` and `a33` use the `stores` data and test a filter on a row whose join
 found no match, or a NULL value (Section 3.4): a comparison removes the row,
-and `IS DISTINCT FROM` keeps it. `a36` to `a41` and `e36` to `e38` test a
+and `IS DISTINCT FROM` keeps it.
+`a34` repeats `a05` with expressions on both ends of the relationship
+([Name Resolution](../../core-spec/spec.md#name-resolution)).
+`a36` to `a41` and `e36` to `e38` test a
 model-scoped metric whose `FILTER` reads a dataset that its home dataset
 reaches (Section 5.2; Section 5.4): without and with dimensions (`a36`,
 `a37`), a predicate that reads both datasets (`a38`), a home row whose join
@@ -76,10 +83,6 @@ that the home dataset does not reach, the second on the many side of a
 relationship, and `e38` a dataset that two paths lead to. `e39` reads the
 home dataset first and the unreachable dataset second, so an implementation
 must check every dataset that the predicate reads, not only the first.
-`a40` is skipped until the view expander supports its lowering
-([#814](https://github.com/apache/ossie/issues/814)), so its result does not
-run; the expected 290 was checked by running the lowered query by hand on
-DuckDB.
 
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
@@ -100,13 +103,16 @@ A case loads its data with `connect` and its model with `modelFile`:
 
 | Data | Model | Cases |
 |------|-------|-------|
-| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `a36` to `a38`, `e01` to `e09`, `e11` to `e21`, `e26` to `e31`, `e36`, `e37`, `e39` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_model.ossie.yaml`](retail/retail_model.ossie.yaml) | `a01` to `a15`, `a22`, `a24` to `a28`, `a36` to `a38`, `e01` to `e09`, `e11` to `e21`, `e26` to `e32`, `e36`, `e37`, `e39` |
+| [`retail/retail.sql`](retail/retail.sql) | [`retail/retail_keys.ossie.yaml`](retail/retail_keys.ossie.yaml) | `a34` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `a39`, `a40`, `e22`, `e23` |
-| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e38` |
+| [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e34`, `e38` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31`, `a41` |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
-and visit matches a customer, so no NULL groups arise from unmatched home rows.
+and visit matches a customer in `retail_model`. In `retail_keys`, the field
+expressions leave two orders unmatched, one with a NULL key and one with a
+non-NULL key.
 
 `retail_model` declares `customers_to_visits` from `customers`, as
 `OneToMany`, where Appendix B declares each relationship from the dataset with

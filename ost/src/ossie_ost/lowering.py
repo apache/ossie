@@ -39,16 +39,18 @@ from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.helper import find_new_name
 
 from ossie.models import (
     OssieCardinality,
     OssieDataset,
+    OssieDataType,
     OssieDialectExpression,
     OssieExpression,
     OssieMetric,
     OssieSemanticModel,
 )
-from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call
+from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call, source_table_names
 
 # An identifier: regular, or in double quotes, in which "" is a quote.
 IDENTIFIER = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
@@ -197,16 +199,103 @@ def _filter(text) -> exp.Expression:
     return _portable_aggregates(statements[0])
 
 
+_BOOLEAN_FUNCTIONS = frozenset({"ISNULL", "ISNOTNULL"})
+
+
 def _is_condition(node: exp.Expression) -> bool:
-    """Whether an expression can be a boolean condition, by its form."""
+    """Whether an expression can be a boolean condition, by its form.
+
+    A window is a condition so that row 8 reports it. ``CASE``, ``COALESCE``,
+    ``IF`` and ``NVL2`` are conditions only when each result is. ``NULLIF``
+    is a condition when its first argument is; the compared value is not a
+    result. A bare column is a condition by form; ``_check_filter`` rejects
+    it when the field's datatype is not Boolean.
+    """
     while isinstance(node, exp.Paren):
         node = node.this
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that row 8 reports it.
-    return isinstance(node, (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case, exp.Window)) or (
-        isinstance(node, exp.Func)
-    )
+    if isinstance(node, exp.Window):
+        return True
+    if isinstance(node, (exp.Predicate, exp.Boolean, exp.Null, exp.Column, exp.StartsWith, exp.Contains, exp.EndsWith)):
+        return True
+    if isinstance(node, exp.Anonymous) and node.name.upper() in _BOOLEAN_FUNCTIONS:
+        return True
+    if isinstance(node, exp.Not):
+        return node.this is not None and _is_condition(node.this)
+    if isinstance(node, exp.Connector):
+        return (
+            node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
+        )
+    if isinstance(node, exp.Case):
+        searched = node.this is None
+        for branch in node.args.get("ifs") or []:
+            if searched and (branch.this is None or not _is_condition(branch.this)):
+                return False
+            true = branch.args.get("true")
+            if true is None or not _is_condition(true):
+                return False
+        default = node.args.get("default")
+        return default is None or _is_condition(default)
+    if isinstance(node, exp.If):
+        parts = [node.this, node.args.get("true"), node.args.get("false")]
+        return all(part is not None and _is_condition(part) for part in parts)
+    if isinstance(node, exp.Nvl2):
+        true = node.args.get("true")
+        false = node.args.get("false")
+        return true is not None and false is not None and _is_condition(true) and _is_condition(false)
+    if isinstance(node, exp.Coalesce):
+        args = [node.this, *node.expressions]
+        return all(part is not None and _is_condition(part) for part in args)
+    if isinstance(node, exp.Nullif):
+        return node.this is not None and _is_condition(node.this)
+    return False
+
+
+def _condition_columns(node: exp.Expression) -> list[exp.Column]:
+    """Columns used as a condition, not as an argument of a comparison."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.Column):
+        return [node]
+    if isinstance(node, exp.Not) and node.this is not None:
+        return _condition_columns(node.this)
+    if isinstance(node, exp.Connector) and node.this is not None and node.expression is not None:
+        return _condition_columns(node.this) + _condition_columns(node.expression)
+    if isinstance(node, exp.Case):
+        columns: list[exp.Column] = []
+        searched = node.this is None
+        for branch in node.args.get("ifs") or []:
+            if searched and branch.this is not None:
+                columns.extend(_condition_columns(branch.this))
+            true = branch.args.get("true")
+            if true is not None:
+                columns.extend(_condition_columns(true))
+        default = node.args.get("default")
+        if default is not None:
+            columns.extend(_condition_columns(default))
+        return columns
+    if isinstance(node, exp.If):
+        columns = []
+        for part in (node.this, node.args.get("true"), node.args.get("false")):
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Nvl2):
+        columns = []
+        for part in (node.args.get("true"), node.args.get("false")):
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Coalesce):
+        columns = []
+        for part in [node.this, *node.expressions]:
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Nullif) and node.this is not None:
+        return _condition_columns(node.this)
+    return []
 
 
 def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
@@ -482,6 +571,23 @@ def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
             raise ValueError(f"metric {metric} has a nested aggregate: {node.sql(dialect=Sql)}")
 
 
+def _check_window_names(tree: exp.Expression, metric: str) -> None:
+    """Reject a reference to a named window that no expression can define.
+
+    ``OVER w`` and ``OVER (w ...)`` refer to a window that the WINDOW clause
+    of the same query specification defines (SQL standard). An expression has
+    no WINDOW clause, so the name does not resolve, whatever the engine.
+    Subqueries are left to the database, as in ``_check_aggregate_nesting``.
+    """
+    for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if isinstance(node, exp.Window) and node.args.get("alias") is not None:
+            name = node.args["alias"].sql(dialect=Sql)
+            raise LoweringError(
+                "E_NAME_NOT_FOUND",
+                f"metric {metric} uses window {name}, which does not resolve: an expression has no WINDOW clause to define it",
+            )
+
+
 def _parse_expression(expression: OssieExpression) -> exp.Expression:
     try:
         tree = sqlglot.parse_one(expression_text(expression), read=Sql)
@@ -566,6 +672,14 @@ class _Lowerer:
         for _, r in columns:
             if r.kind != "field":
                 raise LoweringError("E_AGGREGATE_IN_WHERE", f"filter references metric {r}: {text}")
+        resolved = {id(c): r for c, r in columns}
+        for column in _condition_columns(f):
+            r = resolved.get(id(column))
+            if r is None or r.kind != "field" or r.dataset is None:
+                continue
+            field = next((item for item in r.dataset.fields or [] if normalize_name(item.name) == normalize_name(r.name)), None)
+            if field is None or field.datatype != OssieDataType.BOOLEAN:
+                raise _invalid(f"filter is not a boolean expression: {text}")
         if f.find(exp.Window):
             raise LoweringError("E_WINDOW_IN_WHERE", f"filter has a window function: {text}")
         datasets: dict[str, OssieDataset] = {}
@@ -614,6 +728,13 @@ class _Lowerer:
             _check_aggregate_nesting(trees[id(e)], str(r))
             if next(_aggregates(trees[id(e)]), None) is None:
                 raise ValueError(f"lowering does not support metric {r}, which has no aggregate")
+            # Check after grain errors (row 12). Subqueries have their own scope.
+            for column in trees[id(e)].walk(prune=lambda n: isinstance(n, exp.Query)):
+                if not isinstance(column, exp.Column) or isinstance(column.parent, exp.Agg):
+                    continue
+                ref = self.model.resolve_column(column)
+                if ref is not None and ref.kind == "dataset_metric":
+                    raise ValueError(f"metric {r}: {ref} must be referenced through AGG")
 
     def _home(self, metric: Ref, node: exp.Expression) -> OssieDataset:
         """Return the home dataset of an aggregate of a model-scoped metric (row 12)."""
@@ -708,6 +829,7 @@ class _Lowerer:
     def _empty_of_metric(self, dataset: OssieDataset, metric: OssieMetric) -> exp.Expression | None:
         tree = _parse_expression(metric.expression)
         _check_aggregate_nesting(tree, f"{dataset.name}.{metric.name}")
+        _check_window_names(tree, f"{dataset.name}.{metric.name}")
         return self._empty(tree, dataset)
 
     def _empty(self, tree: exp.Expression, dataset: OssieDataset) -> exp.Expression | None:
@@ -910,22 +1032,34 @@ class _Lowerer:
         keys = [column(name, "k") for name in outputs]
         present = column(exp.to_identifier("present"), "present")
         columns = {id(c): column(exp.to_identifier(c.column), "c") for x in metrics for c in x.components}
+        # Expansion replaces model relations with their physical sources.
+        # A branch CTE is visible to the sources of all subsequent branches.
+        inputs = {key[0] for key in joins}
+        inputs.update(step.target for steps in joins.values() for step in steps)
+        reserved = {name for key in inputs for name in source_table_names(self.model.datasets[key])}
         ctes = []
         names = {}
-        # A home dataset's branch is b_<dataset>. A branch with a predicate
-        # adds the lowest number that no other branch name has.
-        used_names = {("b_" + home_and_where(k)[0].name).lower() for k in branches if not k[1]}
+        # A home dataset's branch is b_<dataset>, or a new name if a physical
+        # source has that name. A branch with a predicate adds the lowest
+        # number that no other branch name or physical source has.
+        for key in branches:
+            if not key[1]:
+                name = "b_" + home_and_where(key)[0].name
+                if name.lower() in reserved:
+                    name = find_new_name(reserved, name.lower())
+                reserved.add(name.lower())
+                names[key] = exp.to_identifier(name)
         for key in branches:
             h, where = home_and_where(key)
-            name = "b_" + h.name
             if where is not None:
+                name = "b_" + h.name
                 n = 1
-                while f"{name}_{n}".lower() in used_names:
+                while f"{name}_{n}".lower() in reserved:
                     n += 1
                 name = f"{name}_{n}"
-                used_names.add(name.lower())
-            branch = exp.to_identifier(name)
-            names[key] = branch
+                reserved.add(name.lower())
+                names[key] = exp.to_identifier(name)
+            branch = names[key]
             components = [c for x in metrics for c in x.components if c.branch == key]
             items = []
             if dimensions and any(c.empty is not None for c in components):

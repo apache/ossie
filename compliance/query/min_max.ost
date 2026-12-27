@@ -1,0 +1,134 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query: MIN and MAX compare numbers and dates by value, and
+# ignore NULL
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# MIN(expr) and MAX(expr) are REQUIRED core aggregates. The language is based
+# on SQL:2003 Core, where MIN and MAX order numbers and dates by value,
+# discard NULL inputs, and return NULL when no input is left. The metrics
+# min_sal, max_sal, min_hiredate, max_hiredate, min_comm and max_comm of
+# scott_model.emp are MIN or MAX of one column. MIN and MAX of text are left
+# out: their order depends on the collation, which the spec does not state.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/min_max.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Aggregation Functions" and
+#     "Standards Reference"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# Numbers and dates are compared by value.
+# Question: What are the lowest and highest salary, and the earliest and
+#   latest hire date, in each department?
+# In department 20 the salaries are 800, 1100, 2975, 3000 and 3000. Compared
+# as text, '1100.00' would be the lowest and '800.00' the highest, and in
+# department 30 '1250.00' and '950.00' instead of 950 and 2850. SMITH was
+# hired first (1980-12-17) and ADAMS last (1987-05-23). Compared as text in
+# a month-first form, 02/04/1981 (JONES) would be the earliest and
+# 12/17/1980 (SMITH) the latest; ISO text (1980-12-17) sorts like the dates.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         AGG(min_sal) AS min_sal,
+         AGG(max_sal) AS max_sal,
+         AGG(min_hiredate) AS min_hiredate,
+         AGG(max_hiredate) AS max_hiredate
+  FROM scott_model.emp
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  MIN(sal) AS min_sal,
+  MAX(sal) AS max_sal,
+  MIN(hiredate) AS min_hiredate,
+  MAX(hiredate) AS max_hiredate
+FROM scott.emp
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+---------+---------+--------------+--------------+
+| deptno | min_sal | max_sal | min_hiredate | max_hiredate |
++--------+---------+---------+--------------+--------------+
+|     10 | 1300.00 | 5000.00 | 1981-06-09   | 1982-01-23   |
+|     20 |  800.00 | 3000.00 | 1980-12-17   | 1987-05-23   |
+|     30 |  950.00 | 2850.00 | 1981-01-05   | 1981-12-03   |
++--------+---------+---------+--------------+--------------+
+
+# ----------------------------------------------------------------------------
+# NULL commissions are ignored.
+# Question: What are the lowest and highest commission of the employees paid
+#   more than 1500 in each department?
+# In department 30 these are ALLEN, with a commission of 300, and BLAKE,
+# with none, so both values are 300. Reading NULL as 0 would give a lowest
+# commission of 0, and a NULL that makes the aggregate NULL would give NULL
+# for both. In departments 10 and 20 no such employee has a commission, so
+# both values are NULL; reading NULL as 0 would give 0.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         AGG(emp_count) AS emp_count,
+         AGG(min_comm) AS min_comm,
+         AGG(max_comm) AS max_comm
+  FROM scott_model.emp
+  WHERE sal > 1500
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  COUNT(*) AS emp_count,
+  MIN(comm) AS min_comm,
+  MAX(comm) AS max_comm
+FROM scott.emp
+WHERE
+  sal > 1500
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+-----------+----------+----------+
+| deptno | emp_count | min_comm | max_comm |
++--------+-----------+----------+----------+
+|     10 |         2 |          |          |
+|     20 |         3 |          |          |
+|     30 |         2 |   300.00 |   300.00 |
++--------+-----------+----------+----------+
+
+# End min_max.ost

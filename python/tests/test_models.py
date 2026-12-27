@@ -706,6 +706,110 @@ def test_a_unique_key_definition_may_not_repeat_a_field() -> None:
     assert any(item["loc"] == ("unique_keys", 0) for item in error.value.errors())
 
 
+def _named_field(name: str) -> OssieField:
+    return OssieField(name=name, expression=_expression())
+
+
+def _named_metric(name: str) -> OssieMetric:
+    return OssieMetric(name=name, expression=_expression())
+
+
+@pytest.mark.parametrize(
+    ("build", "match"),
+    [
+        (
+            lambda: OssieDataset(
+                name="orders",
+                source="db.s.orders",
+                fields=[_named_field("amount"), _named_field("amount")],
+            ),
+            "repeats 'amount'",
+        ),
+        (
+            lambda: OssieDataset(
+                name="orders",
+                source="db.s.orders",
+                fields=[_named_field("amount")],
+                metrics=[_named_metric("revenue"), _named_metric("revenue")],
+            ),
+            "repeats 'revenue'",
+        ),
+        (
+            lambda: OssieDataset(
+                name="orders",
+                source="db.s.orders",
+                fields=[_named_field("total")],
+                metrics=[_named_metric("total")],
+            ),
+            "both a field and a dataset-scoped metric",
+        ),
+        (
+            lambda: OssieSemanticModel(
+                name="m",
+                datasets=[
+                    OssieDataset(name="orders", source="db.s.orders"),
+                    OssieDataset(name="orders", source="db.s.orders_v2"),
+                ],
+            ),
+            "repeats 'orders'",
+        ),
+        (
+            lambda: OssieSemanticModel(
+                name="m",
+                datasets=[OssieDataset(name="orders", source="db.s.orders")],
+                metrics=[_named_metric("revenue"), _named_metric("revenue")],
+            ),
+            "repeats 'revenue'",
+        ),
+        (
+            lambda: OssieSemanticModel(
+                name="m",
+                datasets=[
+                    OssieDataset(name="orders", source="db.s.orders"),
+                    OssieDataset(name="customers", source="db.s.customers"),
+                ],
+                relationships=[
+                    _relationship(name="orders_to_customers"),
+                    _relationship(name="orders_to_customers"),
+                ],
+            ),
+            "repeats 'orders_to_customers'",
+        ),
+    ],
+    ids=[
+        "duplicate-field",
+        "duplicate-dataset-metric",
+        "field-metric-namespace",
+        "duplicate-dataset",
+        "duplicate-model-metric",
+        "duplicate-relationship",
+    ],
+)
+def test_exact_duplicate_member_names_are_rejected(build: Callable[[], object], match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        build()
+
+
+def test_case_variant_member_names_are_still_accepted() -> None:
+    dataset = OssieDataset(
+        name="orders",
+        source="db.s.orders",
+        fields=[_named_field("amount"), _named_field("Amount")],
+        metrics=[_named_metric("revenue"), _named_metric("Revenue")],
+    )
+    assert [field.name for field in dataset.fields] == ["amount", "Amount"]
+    assert [metric.name for metric in dataset.metrics] == ["revenue", "Revenue"]
+
+    model = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(name="orders", source="db.s.orders"),
+            OssieDataset(name="Orders", source="db.s.orders_v2"),
+        ],
+    )
+    assert [dataset.name for dataset in model.datasets] == ["orders", "Orders"]
+
+
 @pytest.mark.parametrize(
     ("build", "label"),
     [

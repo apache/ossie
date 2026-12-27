@@ -501,6 +501,54 @@ def test_repeated_ontology_requires_is_rejected(ontology_data: dict) -> None:
         OssieOntologyModel.model_validate(ontology_data)
 
 
+def test_duplicate_concept_names_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="repeats 'Order'"):
+        OssieOntologyModel.model_validate(
+            {
+                "name": "sales",
+                "concepts": [
+                    {"name": "Order", "type": "EntityType"},
+                    {"name": "Order", "type": "EntityType"},
+                ],
+            }
+        )
+
+
+def test_duplicate_relationship_names_within_a_concept_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="repeats 'placed_by'"):
+        OssieConceptComponent.model_validate(
+            {
+                "name": "Order",
+                "type": "EntityType",
+                "relationships": [
+                    {"name": "placed_by", "verbalizes": ["{Order} was placed by {Customer}"]},
+                    {"name": "placed_by", "verbalizes": ["{Order} placed by {Customer}"]},
+                ],
+            }
+        )
+
+
+def test_case_variant_concept_and_relationship_names_are_still_accepted() -> None:
+    ontology = OssieOntologyModel.model_validate(
+        {
+            "name": "sales",
+            "concepts": [
+                {
+                    "name": "Order",
+                    "type": "EntityType",
+                    "relationships": [
+                        {"name": "at", "verbalizes": ["{Order} at {Date}"]},
+                        {"name": "At", "verbalizes": ["{Order} At {Date}"]},
+                    ],
+                },
+                {"name": "order", "type": "EntityType"},
+            ],
+        }
+    )
+    assert [concept.name for concept in ontology.concepts] == ["Order", "order"]
+    assert [rel.name for rel in ontology.concepts[0].relationships] == ["at", "At"]
+
+
 _ANNOTATED = """\
 version: 0.3.0.dev0
 name: events

@@ -42,6 +42,7 @@ Rows are sorted alphabetically by token. Keep new rows in order.
 | `OMNI` | Omni SQL |
 | `POSTGRES` | PostgreSQL |
 | `PYICEBERG` | PyIceberg predicate strings for boolean fields; see [`dialects/pyiceberg.md`](dialects/pyiceberg.md) |
+| `QLIK_EXPRESSION` | Qlik chart expressions |
 | `REDSHIFT` | Amazon Redshift SQL |
 | `SIGMA` | Sigma Computing's spreadsheet-style formula language |
 | `SNOWFLAKE` | Snowflake SQL |

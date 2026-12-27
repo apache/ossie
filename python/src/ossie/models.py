@@ -204,6 +204,7 @@ class OssieDialect(str, Enum):  # noqa: UP042
     PYICEBERG = "PYICEBERG"
     OMNI = "OMNI"
     DUCKDB = "DUCKDB"
+    QLIK_EXPRESSION = "QLIK_EXPRESSION"
 
 
 class OssieDataType(str, Enum):  # noqa: UP042
@@ -265,6 +266,7 @@ class OssieVendor(str, Enum):  # noqa: UP042
     DRIZZLE_CUBE = "DRIZZLE_CUBE"
     ELASTICORE = "ELASTICORE"
     RILL = "RILL"
+    QLIK = "QLIK"
 
 
 class OssieDesiredDirection(str, Enum):  # noqa: UP042
@@ -502,6 +504,21 @@ class OssieDataset(BaseModel):
     metrics: list[OssieMetric] | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
+    @model_validator(mode="after")
+    def _require_unique_member_names(self) -> Self:
+        if self.fields:
+            _distinct([field.name for field in self.fields])
+        if self.metrics:
+            _distinct([metric.name for metric in self.metrics])
+        if self.fields and self.metrics:
+            field_names = {field.name for field in self.fields}
+            for name in sorted({metric.name for metric in self.metrics} & field_names):
+                raise ValueError(
+                    f"name {name!r} is used by both a field and a dataset-scoped metric; "
+                    f"a dataset's fields and metrics share one namespace"
+                )
+        return self
+
 
 # The document loaders set this key in the validation context, which pydantic also
 # passes to relationships in embedded semantic models. The context stays a dict, so
@@ -709,6 +726,15 @@ class OssieSemanticModel(OssieDocument):
     metrics: list[OssieMetric] | None = None
     nonportable_extensions: list[OssieNonportableExtension] | None = None
 
+    @model_validator(mode="after")
+    def _require_unique_names(self) -> Self:
+        _distinct([dataset.name for dataset in self.datasets])
+        if self.metrics:
+            _distinct([metric.name for metric in self.metrics])
+        if self.relationships:
+            _distinct([relationship.name for relationship in self.relationships])
+        return self
+
 
 def _require_any(model: BaseModel, *names: str) -> None:
     """Mirror a schema `anyOf` of `required` lists: at least one of `names` is set."""
@@ -794,6 +820,12 @@ class OssieConceptComponent(BaseModel):
     relationships: list[OssieOntologyRelationship] | None = None
     annotations: dict[str, Any] | None = None
     iri: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def _require_unique_relationship_names(self) -> Self:
+        if self.relationships:
+            _distinct([relationship.name for relationship in self.relationships])
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -914,6 +946,11 @@ class OssieOntologyModel(OssieDocument):
     annotations: dict[str, Any] | None = None
     # Namespace prefix -> the IRI it abbreviates, for `iri` values written as QNames.
     prefixes: dict[str, NonEmptyStr] | None = None
+
+    @model_validator(mode="after")
+    def _require_unique_concept_names(self) -> Self:
+        _distinct([concept.name for concept in self.concepts])
+        return self
 
     @classmethod
     def _embedded_documents(cls, data: dict) -> Iterator[tuple[str, Any]]:
