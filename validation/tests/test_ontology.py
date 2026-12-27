@@ -1117,7 +1117,7 @@ def test_warning_before_the_mapping_checks_does_not_skip_them(offline, mapping_s
     ]
 
 
-def test_mapping_datasets_that_differ_only_in_case_pool_their_fields(offline, mapping_schema, tmp_path):
+def test_mapping_qualifier_must_resolve_before_field_lookup(offline, mapping_schema, tmp_path):
     model = _sales_model()
     model["datasets"].append(
         {
@@ -1138,8 +1138,9 @@ def test_mapping_datasets_that_differ_only_in_case_pool_their_fields(offline, ma
     errors = _cross_check(tmp_path, mapping_schema, mapping)
 
     assert errors == [
-        "[Reference] concept_mappings -> 0 -> object_mappings -> 2: expression names "
-        "'Orders.order_nr' but dataset 'orders' declares no field 'order_nr'"
+        f"[Reference] concept_mappings -> 0 -> object_mappings -> {index}: expression names "
+        f"'{expr}' but dataset '{expr.split('.')[0]}' is ambiguous"
+        for index, expr in enumerate(["orders.order_id", "orders.status", "Orders.order_nr"])
     ]
 
 
@@ -1183,18 +1184,25 @@ def test_mapping_declared_names_normalize_like_references(offline, mapping_schem
     ]
 
 
-def test_mapping_dataset_without_a_fields_list_adds_no_fields_to_its_name(offline, mapping_schema, tmp_path):
+def test_mapping_dataset_without_fields_still_makes_a_qualifier_ambiguous(offline, mapping_schema, tmp_path):
     model = _sales_model()
     model["datasets"].append({"name": "ORDERS", "source": "sales.public.orders_v2"})
+    model["datasets"].append({"name": "empty_ds", "source": "sales.public.empty_ds"})
     mapping = _write_mapping_set(tmp_path, model=model)
     mapping["concept_mappings"][0]["object_mappings"] = [
         {"expression": "orders.order_id"},
         {"expression": "orders.order_nr"},
+        {"expression": "empty_ds.order_nr"},
+        {"expression": "order_id"},
     ]
 
     assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0: expression names "
+        "'orders.order_id' but dataset 'orders' is ambiguous",
         "[Reference] concept_mappings -> 0 -> object_mappings -> 1: expression names "
-        "'orders.order_nr' but dataset 'orders' declares no field 'order_nr'",
+        "'orders.order_nr' but dataset 'orders' is ambiguous",
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 2: expression names "
+        "'empty_ds.order_nr' but dataset 'empty_ds' declares no field 'order_nr'",
     ]
 
 
@@ -1295,7 +1303,9 @@ _ORDER_ID = _reference("orders", "order_id")
         ("/* orders.nope */ orders.order_id", [_ORDER_ID]),
         ("'it''s a.b' || orders.order_id", [_ORDER_ID]),
         ("'orders.nope' || orders.order_id", [_ORDER_ID]),
-        ("order_id", []),
+        ("order_id", [_VALIDATE.FieldReference(("order_id",), ("ORDER_ID",))]),
+        ("order_id + 1", []),
+        ("(SELECT order_id FROM orders)", []),
         ("cat.sch.orders.order_id", []),
         ("orders.*", []),
         ("COUNT(*)", []),
@@ -1390,7 +1400,7 @@ _ORDER_ID = _reference("orders", "order_id")
         ("orders.order_id; orders.customer_id", None),
     ],
 )
-def test_field_references_are_the_two_part_columns_of_the_parsed_expression(expression, expected):
+def test_mapping_field_references(expression, expected):
     assert _VALIDATE.field_references(expression) == expected
 
 
@@ -2262,3 +2272,62 @@ def test_every_yaml_example_in_ontology_md_validates(offline, line, body) -> Non
     errors = _VALIDATE.validate_schema(example, {**_schema(path), "required": []})
 
     assert not errors, f"ontology.md:{line}: " + "; ".join(errors)
+
+
+_LOOKUP_CASES = yaml.safe_load((Path(__file__).parent / "fixtures/mapping_lookup.yaml").read_text())["cases"]
+
+
+@pytest.mark.parametrize("case", _LOOKUP_CASES, ids=lambda case: case["expression"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["original", "reversed"])
+@pytest.mark.parametrize("referent", [False, True], ids=["direct", "referent"])
+def test_mapping_lookup_with_case_collisions(case, reverse, referent):
+    datasets = list(reversed(case["datasets"])) if reverse else case["datasets"]
+    model = {"version": "0.3.0.dev0", "name": "sm", "datasets": datasets}
+    obj = {"expression": case["expression"]}
+    if referent:
+        obj = {"referent_mappings": [{"relationship": "nr", **obj}]}
+    mappings = [{"concept": "Store", "object_mappings": [obj]}]
+
+    errors = _VALIDATE.validate_semantic_model(model)
+    assert errors == []
+    errors = _VALIDATE.validate_concept_mappings(mappings, None, model)
+    if case["target"] is None:
+        assert len(errors) == 1
+        assert "ambiguous" in errors[0].lower()
+    else:
+        assert errors == []
+
+
+def test_mapping_bare_field_checks_only_standalone_references():
+    model = _sales_model()
+    model["datasets"].append(dict(model["datasets"][0], name="archive"))
+    expressions = [
+        "order_id",
+        '"ORDER_ID"',
+        '"order_id"',
+        "orders.order_id",
+        "archive.order_id",
+        "order_id + 1",
+        "unknown",
+        "(SELECT order_id FROM orders)",
+        "'order_id'",
+    ]
+    objects = [{"expression": expression} for expression in expressions]
+    mappings = [{"concept": "Order", "object_mappings": objects}]
+    assert _VALIDATE.validate_concept_mappings(mappings, None, model) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0: field 'order_id' is ambiguous across datasets",
+        """[Reference] concept_mappings -> 0 -> object_mappings -> 1: field '"ORDER_ID"' is ambiguous across datasets""",
+    ]
+
+
+@pytest.mark.parametrize("expression", ["(orders.order_id)", "StoreNr(orders.order_id)", 'StoreNr("ORDERS"."ORDER_ID")'])
+def test_mapping_qualifier_in_a_formula_must_identify_one_dataset(expression):
+    model = _sales_model()
+    model["datasets"].append({"name": "Orders", "source": "sales.archive.orders"})
+    mappings = [{"concept": "Store", "object_mappings": [{"expression": expression}]}]
+    errors = _VALIDATE.validate_concept_mappings(mappings, None, model)
+    assert len(errors) == 1
+    assert "is ambiguous" in errors[0]
+
+    model["datasets"][1]["name"] = "archive"
+    assert _VALIDATE.validate_concept_mappings(mappings, None, model) == []

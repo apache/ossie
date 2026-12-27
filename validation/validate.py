@@ -4334,16 +4334,16 @@ def validate_ontology(data: dict) -> list[str]:
 
 
 class FieldReference(NamedTuple):
-    """A dataset.field pair a mapping expression names.
+    """A qualified field or a standalone bare field in a mapping expression.
 
-    written holds the two identifiers as the author wrote them, quotes
+    written holds the identifiers as the author wrote them, quotes
     included, and normalized holds them the way expression_language.md
     compares identifiers: a regular identifier upper-cased, a quoted one as
     written with its quotes stripped and its escapes undone.
     """
 
-    written: tuple[str, str]
-    normalized: tuple[str, str]
+    written: tuple[str, ...]
+    normalized: tuple[str, ...]
 
     @property
     def text(self) -> str:
@@ -4392,15 +4392,13 @@ def expression_is_empty(expression: str) -> bool:
 
 
 def field_references(expression: str) -> list[FieldReference] | None:
-    """Return the dataset.field pairs a mapping expression names, each once.
+    """Return each field reference in a mapping expression once.
 
-    Mapping expressions reach the semantic model through two-part identifiers
-    (ontology.md, Object mappings), so the expression is parsed and every
-    two-part column in it is a reference. A one-part column, a longer chain,
-    a type name, a function name and a lambda parameter are not. A column
-    inside a subquery whose table part names something bound in that query,
-    or in a query around it, is left to that query, while a correlated
-    reference to a dataset is a reference. Mapping expressions declare no dialect,
+    Only a standalone column is a candidate for bare field lookup. Within
+    a formula we check two-part columns, leaving one-part names to the
+    formula's own scope. A column inside a subquery whose table part names
+    something bound in that query, or in a query around it, is left to that
+    query. Correlated references to datasets still count. Mapping expressions declare no dialect,
     so the expression is parsed with the sqlglot default, as an expression
     rather than a statement, and one that does not parse comes back as None.
     A dataset named like many keywords, as in use.x, then reads as a column. A
@@ -4417,6 +4415,8 @@ def field_references(expression: str) -> list[FieldReference] | None:
     exp = sqlglot.exp
     if isinstance(tree, exp.Block):
         return None
+    if isinstance(tree, exp.Column) and len(tree.parts) == 1 and isinstance(tree.this, exp.Identifier):
+        return [FieldReference((tree.this.sql(),), (normalized_identifier(tree.this),))]
     visible = _names_visible_in_queries(tree)
     references = []
     for column in tree.find_all(exp.Column):
@@ -4661,9 +4661,9 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
     or related to it through extends either way, Any included, a child
     relationship's tuple extending its parent's, an expression alone mapping a
     value type or an entity with a simple identifier, its own or inherited
-    through extends, and every dataset.field an expression names must be a field
-    of that semantic
-    model, comparing identifiers the way expression_language.md does: regular
+    through extends, and every dataset.field must identify a single dataset
+    declaring that field. A standalone bare field cannot match multiple
+    datasets. Compare identifiers the way expression_language.md does: regular
     ones without regard to case, quoted ones as written, and the model's names
     the way a reference to them reads (declared_name). A dataset that declares
     no fields list exposes no fields (spec.md, Name Resolution). An empty
@@ -4719,17 +4719,17 @@ def validate_concept_mappings(
     if ontology is not None:
         concepts = {c["name"] for c in ontology["concepts"]} | BUILT_IN_CONCEPTS
         relationships = OntologyRelationships(ontology["concepts"])
-    # Keyed by the normalized dataset name: the name as first declared and its
-    # normalized field names. Datasets whose names differ only in case are one
-    # dataset to a regular identifier, so their fields are pooled.
+    # A qualifier must identify one dataset before we look up its field.
+    # Count owners separately so a unique bare field can still resolve.
     datasets = None
+    owners: Counter[str] = Counter()
     if model is not None and SQLGLOT_AVAILABLE:
         datasets = {}
         for dataset in model["datasets"]:
             key = declared_name(dataset["name"])
-            name, fields = datasets.get(key, (dataset["name"], set()))
-            fields = fields | {declared_name(f["name"]) for f in dataset.get("fields", [])}
-            datasets[key] = (name, fields)
+            fields = {declared_name(f["name"]) for f in dataset.get("fields", [])}
+            datasets.setdefault(key, []).append((dataset["name"], fields))
+            owners.update(fields)
 
     def visit(node: object, path: str) -> None:
         if isinstance(node, dict):
@@ -4749,17 +4749,26 @@ def validate_concept_mappings(
                         )
                     )
                 for reference in references or []:
+                    if len(reference.normalized) == 1:
+                        if owners[reference.normalized[0]] > 1:
+                            errors.append(f"[Reference] {path}: field '{reference.text}' is ambiguous across datasets")
+                        continue
                     dataset, field = reference.normalized
-                    declared = datasets.get(dataset)
-                    if declared is None:
+                    candidates = datasets.get(dataset)
+                    if not candidates:
                         errors.append(
                             f"[Reference] {path}: expression names '{reference.text}' but "
                             f"the semantic model declares no dataset '{reference.written[0]}'"
                         )
-                    elif field not in declared[1]:
+                    elif len(candidates) > 1:
                         errors.append(
                             f"[Reference] {path}: expression names '{reference.text}' but "
-                            f"dataset '{declared[0]}' declares no field '{reference.written[1]}'"
+                            f"dataset '{reference.written[0]}' is ambiguous"
+                        )
+                    elif field not in candidates[0][1]:
+                        errors.append(
+                            f"[Reference] {path}: expression names '{reference.text}' but "
+                            f"dataset '{candidates[0][0]}' declares no field '{reference.written[1]}'"
                         )
             for key, value in node.items():
                 visit(value, f"{path} -> {key}")
