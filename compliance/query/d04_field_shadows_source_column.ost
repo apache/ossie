@@ -98,10 +98,6 @@ createView("staff_query",
 # TURNER, of department 30.
 # Spec: 3.5, 7.3
 # ----------------------------------------------------------------------------
-# The view expander cannot read a dataset that has a field whose expression
-# is not its name, yet. The command is skipped and has no expected output:
-# until the fix of the issue removes the skip, this case checks only the view.
-skip("https://github.com/apache/ossie/issues/814");
 executeExpand(
   SELECT deptno,
     AGG(comm_count) AS comm_count,
@@ -110,6 +106,33 @@ executeExpand(
   WHERE comm = 0
   GROUP BY deptno
   ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  COUNT(comm) AS comm_count,
+  COUNT("$source.comm") AS source_comm_count
+FROM (
+  SELECT
+    empno,
+    deptno,
+    COALESCE(staff.comm, 0) AS comm,
+    staff.comm AS "$source.comm"
+  FROM scott.emp AS staff
+) AS staff
+WHERE
+  comm = 0
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+------------+-------------------+
+| deptno | comm_count | source_comm_count |
++--------+------------+-------------------+
+|     10 |          3 |                 0 |
+|     20 |          5 |                 0 |
+|     30 |          3 |                 1 |
++--------+------------+-------------------+
 
 executeExpand(
   SELECT deptno,
