@@ -797,6 +797,98 @@ def test_substring_results_in_duckdb(start: str, length: str | None, expected: s
     assert once == twice
 
 
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        # SUBSTR and the FROM ... FOR form are the same function.
+        ("SUBSTR('SMITH', -1, 3)", "S"),
+        ("SUBSTRING('SMITH' FROM -1 FOR 3)", "S"),
+        ("SUBSTRING('SMITH' FROM -2)", "SMITH"),
+        # A start or length with | is written in parentheses.
+        ("SUBSTRING('SMITH', s | 1, 3)", "S"),
+        ("SUBSTRING('SMITH', -1, s + 5 | 0)", "S"),
+        # A computed start with a computed length.
+        ("SUBSTRING('SMITH', s + 1, s + 4)", ""),
+        ("SUBSTRING('SMITH', s, LENGTH('SMITH'))", "SM"),
+    ],
+)
+def test_substring_other_forms_in_duckdb(expression: str, expected: str) -> None:
+    once = expand(f"SELECT {expression} FROM (SELECT -2 AS s)", Catalog())
+    twice = expand(once, Catalog())
+    with duckdb.connect() as db:
+        assert db.execute(once).fetchone() == (expected,)
+        assert db.execute(twice).fetchone() == (expected,)
+    assert once == twice
+
+
+def substring_catalog():
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    fields:
+      - name: ename
+        expression:
+          sql: ename
+      - name: deptno
+        expression:
+          sql: deptno
+      - name: initial
+        expression:
+          sql: SUBSTRING(ename, -1, 3)
+      - name: shifted
+        expression:
+          sql: SUBSTRING(ename, deptno - 21, 3)
+    metrics:
+      - name: initials
+        expression:
+          sql: COUNT(DISTINCT SUBSTRING(ename, 0, 3))
+""",
+    )
+    return catalog
+
+
+@pytest.fixture
+def names_connection():
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute(
+            "CREATE TABLE scott.emp AS SELECT * FROM "
+            "(VALUES ('SMITH', 20), ('SCOTT', 20), ('ALLEN', 30), ('ADAMS', 20)) t(ename, deptno)"
+        )
+        yield db
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        # Fields and a metric of the model.
+        ("SELECT ename, initial, shifted FROM m.staff WHERE ename = 'SMITH'", [("SMITH", "S", "S")]),
+        ("SELECT deptno, AGG(initials) FROM m.staff GROUP BY deptno ORDER BY deptno", [(20, 3), (30, 1)]),
+        # In WHERE, GROUP BY and ORDER BY of the query.
+        ("SELECT ename FROM m.staff WHERE SUBSTRING(ename, -1, 3) = 'S' ORDER BY ename", [("SCOTT",), ("SMITH",)]),
+        (
+            "SELECT SUBSTRING(ename, -1, 3) AS i, COUNT(*) FROM m.staff GROUP BY SUBSTRING(ename, -1, 3) ORDER BY i",
+            [("A", 2), ("S", 2)],
+        ),
+        (
+            "SELECT SUBSTRING(ename, -1, 3) AS i, AGG(initials) FROM m.staff GROUP BY 1 ORDER BY 1",
+            [("A", 2), ("S", 2)],
+        ),
+        ("SELECT ename FROM m.staff ORDER BY SUBSTRING(ename, 0, 3), ename", [("ADAMS",), ("ALLEN",), ("SCOTT",), ("SMITH",)]),
+    ],
+)
+def test_substring_in_model_and_clauses(query, expected, names_connection) -> None:
+    once = expand(query, substring_catalog())
+    assert names_connection.execute(once).fetchall() == expected
+    assert names_connection.execute(expand(once, substring_catalog())).fetchall() == expected
+
+
 def metric_catalog():
     catalog = Catalog()
     catalog.add_model(
