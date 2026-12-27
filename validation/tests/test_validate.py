@@ -1747,6 +1747,9 @@ def test_portable_missing_list_item(expression: str) -> None:
         "SUM(x) OVER (PARTITION BY partition, t.rows ORDER BY x DESC NULLS LAST, y)",
         "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY a, b)",
         "COALESCE(NULL, NULL, x)",
+        "COALESCE('a,)''b', 'x, ORDER BY y', NULL)",
+        'COALESCE(t."x,)", t."ORDER BY", 0)',
+        "SUM(x) OVER (PARTITION BY a, /* ,) */ b ORDER BY y ROWS CURRENT ROW)",
         "COALESCE('a,,b', '(', ',')",
         'COALESCE(t.",,", t."distinct", 0)',
         "COUNT(DISTINCT x)",
@@ -1758,6 +1761,61 @@ def test_portable_missing_list_item(expression: str) -> None:
 )
 def test_portable_list_items_keep_values_and_quoted_commas(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x,)",
+        "COUNT(*,)",
+        "COUNT(DISTINCT x,)",
+        "COALESCE(x, NULL, /* end */ )",
+        "ROUND(COALESCE(x, 0,), 2)",
+        "x IN (1, 9,)",
+        "x NOT IN (1, NULL, -- end\n)",
+        "SUM(x) FILTER (WHERE y IN (1, 2,))",
+        "SUM(x) OVER (PARTITION BY y,)",
+        "SUM(x) OVER (PARTITION BY y, ORDER BY z)",
+        "SUM(x) OVER (PARTITION BY y, /* end */ ORDER BY z)",
+        "ROW_NUMBER() OVER (ORDER BY x DESC NULLS LAST,)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x,)",
+        "CAST(x AS DECIMAL(10,))",
+        "TRY_CAST(x AS NUMERIC(10, 2,))",
+        "x,",
+        "SUM(x), -- end",
+        "x, /* end */ ;",
+    ],
+)
+def test_portable_trailing_comma(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: missing expression after a comma"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("unit", ["ROWS", "RANGE"])
+def test_portable_comma_before_frame_or_column(unit: str) -> None:
+    for clause in ("ORDER BY x", "PARTITION BY x"):
+        frame = f"SUM(x) OVER ({clause}, {unit} 1 PRECEDING)"
+        assert _VALIDATE.validate_sql_expression(frame, "OSSIE_SQL_2026", "ctx") is not None
+        for item in (unit, f"{unit} BETWEEN 1 AND 2", f"t.{unit}"):
+            column = f"SUM(x) OVER ({clause}, {item})"
+            assert _VALIDATE.validate_sql_expression(column, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_trailing_comma_respects_dialect_and_context() -> None:
+    assert _VALIDATE.validate_sql_expression("COALESCE(x, 0,)", "DUCKDB", "ctx") is None
+    dataset = {
+        **_ORDERS,
+        "fields": [{"name": "flag", "expression": {"sql": "id IN (1, 9,)"}}],
+        "metrics": [{"name": "total", "expression": {"sql": "SUM(amount,)"}}],
+    }
+    assert _VALIDATE.validate_sql(_document([dataset], [])) == [
+        "[SQL] Field 'orders.flag' in model 'm' (OSSIE_SQL_2026): missing expression after a comma",
+        "[SQL] Metric 'orders.total' in model 'm' (OSSIE_SQL_2026): missing expression after a comma",
+    ]
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
