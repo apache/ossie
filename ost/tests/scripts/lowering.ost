@@ -22,8 +22,8 @@
 create schema shop;
 create table shop.customers (customer_id varchar, region varchar, referrer_id varchar);
 insert into shop.customers values ('C1', 'EAST', null), ('C2', 'WEST', 'C1'), ('C3', 'NORTH', null);
-create table shop.orders (order_id varchar, customer_id varchar, amount integer);
-insert into shop.orders values ('O1', 'C1', 100), ('O2', 'C1', 50), ('O3', 'C2', 30);
+create table shop.orders (order_id varchar, customer_id varchar, amount integer, is_urgent boolean);
+insert into shop.orders values ('O1', 'C1', 100, true), ('O2', 'C1', 50, false), ('O3', 'C2', 30, true);
 create table shop.returns (return_id varchar, customer_id varchar, amount integer);
 insert into shop.returns values ('R1', 'C1', 10), ('R2', 'C3', 5);
 create table shop.tickets (ticket_id varchar);
@@ -58,6 +58,13 @@ datasets:
       - name: amount
         expression:
           sql: amount
+      - name: is_urgent
+        datatype: Boolean
+        expression:
+          sql: is_urgent
+      - name: flag
+        expression:
+          sql: is_urgent
     metrics:
       - name: total_revenue
         expression:
@@ -117,6 +124,24 @@ datasets:
       - name: ticket_count
         expression:
           sql: COUNT(*)
+      - name: window_name_count
+        expression:
+          sql: COUNT(*) OVER w
+      - name: window_name_ordered_count
+        expression:
+          sql: COUNT(*) OVER (w ORDER BY ticket_id)
+      - name: window_name_upper_count
+        expression:
+          sql: COUNT(*) OVER W
+      - name: window_name_via_agg
+        expression:
+          sql: AGG(tickets.window_name_count) * 2
+      - name: window_free_count
+        expression:
+          sql: COUNT(*) OVER (PARTITION BY ticket_id)
+      - name: window_defined_in_subquery
+        expression:
+          sql: (SELECT COUNT(*) OVER w FROM shop.tickets WINDOW w AS (ORDER BY ticket_id) LIMIT 1)
 relationships:
   - name: orders_to_customers
     from: orders
@@ -185,6 +210,15 @@ metrics:
   - name: orders_per_return
     expression:
       sql: CAST(COUNT(orders.order_id) AS DOUBLE) / NULLIF(COUNT(returns.return_id), 0)
+  - name: bare_argument
+    expression:
+      sql: SUM(orders.total_revenue)
+  - name: bare_filter
+    expression:
+      sql: SUM(orders.amount) FILTER (WHERE orders.total_revenue > 0)
+  - name: bare_wrapped
+    expression:
+      sql: MAX(COALESCE(ORDERS.TOTAL_REVENUE, 0))
   - name: amount_less_order
     expression:
       sql: SUM(orders.amount) - orders.amount
@@ -231,7 +265,7 @@ GROUP BY
 # customers. The first query does not join customers, so its total is
 # the one that the grouped query must preserve.
 begin transaction;
-insert into shop.orders values ('O4', 'C4', 500);
+insert into shop.orders values ('O4', 'C4', 500, false);
 
 executeLower("shop_model", {"metrics": ["orders.total_revenue"]});
 > {_|
@@ -711,6 +745,33 @@ lower("shop_model", {"filters": ["TRUE", "orders.no_such_field = 1"]});
 # Row 4 before row 5, whichever entry comes first.
 lower("shop_model", {"dimensions": ["orders.total_revenue"], "metrics": ["orders.no_such_metric"]});
 > error: E_NAME_NOT_FOUND: orders.no_such_metric does not resolve
+
+# A window name must be defined by a WINDOW clause of the same query
+# specification. An expression has none, so OVER w does not resolve, in
+# any spelling of the name, and in a metric that another metric reads
+# through AGG. A window without a name is not a reference.
+lower("shop_model", {"metrics": ["tickets.window_name_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_ordered_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_ordered_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_upper_count"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_upper_count uses window W, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_name_via_agg"]});
+> error: E_NAME_NOT_FOUND: metric tickets.window_name_count uses window w, which does not resolve: an expression has no WINDOW clause to define it
+lower("shop_model", {"metrics": ["tickets.window_free_count"]});
+> {_|
+SELECT
+  AGG(tickets.window_free_count) AS window_free_count
+FROM shop_model.tickets
+|_} : string
+# A subquery defines its own window, so the name resolves there. The
+# check leaves subqueries to the database, as the nesting check does.
+lower("shop_model", {"metrics": ["tickets.window_defined_in_subquery"]});
+> {_|
+SELECT
+  AGG(tickets.window_defined_in_subquery) AS window_defined_in_subquery
+FROM shop_model.tickets
+|_} : string
 # Row 9 before row 10.
 lower("shop_model", {
   "metrics": ["amount_less_order"],
@@ -733,6 +794,14 @@ lower("shop_model", {
   "filters": ["orders.amount > 1"]
 });
 > error: E_PARTIAL_DIMENSION_REACHABILITY: metric tickets.ticket_count does not reach customers, the dataset of dimension customers.region
+
+# A model metric can read a dataset metric only through AGG.
+executeLower("shop_model", {"metrics": ["bare_argument"]});
+> error: metric bare_argument: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_filter"]});
+> error: metric bare_filter: orders.total_revenue must be referenced through AGG
+lower("shop_model", {"metrics": ["bare_wrapped"]});
+> error: metric bare_wrapped: orders.total_revenue must be referenced through AGG
 
 # An aggregate cannot take another aggregate at the same query level.
 # Reject the model expression during lowering, before database binding.
@@ -770,6 +839,8 @@ lower("shop_model", {"metrics": ["orders.nested_window_filter"]});
 > error: metric orders.nested_window_filter has a nested aggregate: MAX(amount)
 
 # A grain error in another metric still takes precedence (row 12).
+lower("shop_model", {"metrics": ["bare_argument", "row_count"]});
+> error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
 lower("shop_model", {"metrics": ["nested_argument", "row_count"]});
 > error: E_AMBIGUOUS_MEASURE_GRAIN: in metric row_count, the arguments of COUNT(*) read no dataset
 
@@ -806,6 +877,130 @@ FROM shop_model.orders
 WHERE
   CAST(orders.amount > 1 AS BOOLEAN)
 |_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount > 100 THEN TRUE ELSE FALSE END"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.amount > 100 THEN TRUE ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(TRUE, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  COALESCE(TRUE, FALSE)
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount - 100"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount - 100
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(orders.amount, 0)"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: COALESCE(orders.amount, 0)
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.amount, 0)"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: NULLIF(orders.amount, 0)
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.is_urgent, orders.amount)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  NULLIF(orders.is_urgent, orders.amount)
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount)"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: SUM(orders.amount)
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.is_urgent"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  orders.is_urgent
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.flag"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.flag
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NOT orders.is_urgent"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  NOT orders.is_urgent
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(orders.is_urgent, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  COALESCE(orders.is_urgent, FALSE)
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount > 100 THEN orders.is_urgent ELSE FALSE END"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.amount > 100 THEN orders.is_urgent ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.is_urgent THEN TRUE ELSE FALSE END"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.is_urgent THEN TRUE ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["STARTS_WITH(orders.order_id, 'O')"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  STARTS_WITH(orders.order_id, 'O')
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["ENDS_WITH(orders.order_id, '1')"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  ENDS_WITH(orders.order_id, '1')
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["IF(orders.amount > 1, TRUE, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.amount > 1 THEN TRUE ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NVL2(orders.order_id, TRUE, FALSE)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.order_id IS NOT NULL THEN TRUE ELSE FALSE END
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["ISNULL(orders.order_id)"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  ISNULL(orders.order_id)
+|_} : string
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.missing"]});
+> error: E_NAME_NOT_FOUND: orders.missing does not resolve
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.missing = TRUE"]});
+> error: E_NAME_NOT_FOUND: orders.missing does not resolve
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.total_revenue"]});
+> error: E_AGGREGATE_IN_WHERE: filter references metric orders.total_revenue: orders.total_revenue
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["SUM(orders.amount) OVER ()"]});
 > error: E_WINDOW_IN_WHERE: filter has a window function: SUM(orders.amount) OVER ()
 

@@ -214,6 +214,7 @@ NON_SQL_DIALECTS = {
     "SPARQL",
     "PYICEBERG",
     "OMNI",
+    "QLIK_EXPRESSION",
 }
 
 # Every dialect token this validator knows, for close-match suggestions on a typo.
@@ -2034,6 +2035,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+        # sqlglot can supply a missing ')' for CAST and other calls. Check
+        # the source tokens so quoted text and comments do not affect depth.
+        depth = 0
+        for token in tokens:
+            if token.token_type == TokenType.L_PAREN:
+                depth += 1
+            elif token.token_type == TokenType.R_PAREN:
+                depth -= 1
+                if depth < 0:
+                    break
+        if depth:
+            return f"[SQL] {context}: parentheses are unbalanced, close each '(' with ')'"
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
@@ -2044,10 +2057,29 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if ident.args.get("quoted") and ident.this == "":
                 return f"[SQL] {context}: quoted identifier cannot be empty"
 
+    # SQLGlot can discard the second number in DECIMAL(10 2, 1).
+    # Inspect the original arguments of AS type(...) before normalization.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.ALIAS or i + 2 >= len(tokens) or tokens[i + 2].token_type != TokenType.L_PAREN:
+            continue
+        for j in range(i + 3, len(tokens)):
+            kind = tokens[j].token_type
+            if kind not in (TokenType.NUMBER, TokenType.COMMA):
+                break
+            if kind == TokenType.NUMBER and tokens[j - 1].token_type == TokenType.NUMBER:
+                return f"[SQL] {context}: missing comma between numeric type parameters"
+
     for name, construct in _NON_PORTABLE_NODES:
         node_cls = getattr(exp, name, None)
         if node_cls is not None and next(tree.find_all(node_cls), None) is not None:
             return f"[SQL] {context}: {construct} is not part of OSSIE_SQL_2026"
+
+    # The grammar's dataType allows at most precision and scale. SQLGlot
+    # also represents TRY_CAST as a Cast, with the type in the "to" slot.
+    for cast in tree.find_all(exp.Cast):
+        target = cast.args.get("to")
+        if isinstance(target, exp.DataType) and len(target.expressions) > 2:
+            return f"[SQL] {context}: a CAST or TRY_CAST type takes at most two parameters"
 
     star_cls = getattr(exp, "Star", None)
     if star_cls is not None:
@@ -2056,6 +2088,23 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             node = star.parent if isinstance(star.parent, exp.Column) else star
             if not isinstance(node.parent, exp.Func):
                 return f"[SQL] {context}: '*' is only valid as the argument of a function call, as in COUNT(*)"
+
+    # sqlglot can build a complete CASE from "WHEN x > 2 x". Check
+    # each branch in the source, keeping nested CASE expressions separate.
+    pending_then: list[bool] = []
+    for token in tokens:
+        kind = token.token_type
+        if kind == TokenType.CASE:
+            pending_then.append(False)
+        elif pending_then:
+            if pending_then[-1] and kind in (TokenType.WHEN, TokenType.ELSE, TokenType.END):
+                return f"[SQL] {context}: each WHEN needs THEN, as in CASE WHEN a THEN b END"
+            if kind == TokenType.WHEN:
+                pending_then[-1] = True
+            elif kind == TokenType.THEN:
+                pending_then[-1] = False
+            elif kind == TokenType.END:
+                pending_then.pop()
 
     interval_cls = getattr(exp, "Interval", None)
     if interval_cls is not None and next(tree.find_all(interval_cls), None) is not None:
@@ -2072,6 +2121,27 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if not node.args.get("expressions"):
                 return f"[SQL] {context}: IN list must contain at least one value"
 
+    # SQLGlot supplies WHERE even for FILTER (predicate). A postfix FILTER
+    # follows a closing parenthesis, unlike a function named FILTER.
+    for i in range(1, len(tokens) - 2):
+        if (
+            tokens[i].token_type == TokenType.FILTER
+            and tokens[i - 1].token_type == TokenType.R_PAREN
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and tokens[i + 2].token_type != TokenType.WHERE
+        ):
+            return f"[SQL] {context}: FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)"
+
+    # SQLGlot drops missing entries from lists, so inspect the original
+    # tokens. Only look before commas: a trailing comma is a separate case.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.COMMA or i == 0:
+            continue
+        previous = tokens[i - 1].token_type
+        after_distinct = previous == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN
+        if after_distinct or previous in (TokenType.L_PAREN, TokenType.COMMA, TokenType.PARTITION_BY, TokenType.ORDER_BY):
+            return f"[SQL] {context}: missing expression before a comma"
+
     alias_cls = getattr(exp, "Alias", None)
     if alias_cls is not None and next(tree.find_all(alias_cls), None) is not None:
         return f"[SQL] {context}: expected an expression, found an alias"
@@ -2087,10 +2157,47 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if node.args.get("this") is None and not node.args.get("expressions"):
                 return f"[SQL] {context}: DISTINCT requires an argument"
 
+    # sqlglot drops an empty PARTITION BY, leaving the same window as
+    # OVER () or OVER (ORDER BY ...). An omitted clause is valid.
+    for keyword, following in zip(tokens, tokens[1:], strict=False):
+        if keyword.token_type == TokenType.PARTITION_BY and following.token_type in (TokenType.R_PAREN, TokenType.ORDER_BY):
+            return f"[SQL] {context}: PARTITION BY requires at least one expression"
+
     # The portable frameClause ends at the last bound, even for EXCLUDE NO OTHERS.
     for frame in tree.find_all(exp.WindowSpec):
         if frame.args.get("exclude") is not None:
             return f"[SQL] {context}: EXCLUDE in a window frame is not part of OSSIE_SQL_2026"
+
+    # A window is written inline. An OSSIE_SQL_2026 expression has no WINDOW clause
+    # to define a name, so OVER w and OVER (w ...) name nothing (OssieExpression.g4,
+    # overClause). sqlglot keeps that name as the Window's alias. AGG takes no OVER
+    # clause at all, so an AGG call gets that error: writing the window inline
+    # would not fix it.
+    agg_wrappers = (exp.Paren, exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+    for window in tree.find_all(exp.Window):
+        if window.args.get("alias") is not None:
+            call = window.this
+            while isinstance(call, agg_wrappers):
+                call = call.this
+            if isinstance(call, exp.Agg) and (modifier := agg_call_modifier(call)):
+                return f"[SQL] {context}: AGG({call.this.sql()}) has {modifier}; AGG does not take one"
+            return (
+                f"[SQL] {context}: a named window is not part of OSSIE_SQL_2026; "
+                f"write the window inline, as in OVER (PARTITION BY ...)"
+            )
+
+    # frameClause (OssieExpression.g4) is ROWS or RANGE with one frameBound, or
+    # BETWEEN two. sqlglot also parses a frame with no bound, and it reads
+    # ROWS BETWEEN 1 PRECEDING and ROWS 1 PRECEDING AND as ROWS 1 PRECEDING,
+    # so the text decides those.
+    for frame in tree.find_all(exp.WindowSpec):
+        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
+            continue
+        if frame.args.get("start") is None or (frame.args.get("end") is None and _frame_between_lacks_a_bound(text)):
+            return (
+                f"[SQL] {context}: a window frame needs its bounds; write one after ROWS or RANGE, "
+                f"as in ROWS UNBOUNDED PRECEDING, or two after BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
+            )
 
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
@@ -2113,6 +2220,34 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
 
+    # sqlglot can parse an offset without its direction. In frameBound
+    # (OssieExpression.g4), only CURRENT ROW stands on its own.
+    for frame in tree.find_all(exp.WindowSpec):
+        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
+            return f"[SQL] {context}: a window frame must use ROWS or RANGE"
+        for key in ("start", "end"):
+            bound = frame.args.get(key)
+            if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
+                return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
+
+    # sqlglot supplies the separator in "x BETWEEN 1 5". Each predicate,
+    # boolean AND and two-bound frame needs its own AND in the source.
+    # Counting all three keeps a later conjunction from masking the omission.
+    if tokens and tree.find(exp.Between) is not None:
+        required = sum(1 for _ in tree.find_all(exp.And, exp.Between))
+        required += sum(frame.args.get("end") is not None for frame in tree.find_all(exp.WindowSpec))
+        # sqlglot builds exp.And for an unqualified "AND"(a, b) call, which
+        # consumes no AND token. Qualified calls stay anonymous functions.
+        required -= sum(
+            token.token_type == TokenType.IDENTIFIER
+            and token.text.upper() == "AND"
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and (i == 0 or tokens[i - 1].token_type != TokenType.DOT)
+            for i, token in enumerate(tokens[:-1])
+        )
+        if sum(token.token_type == TokenType.AND for token in tokens) < required:
+            return f"[SQL] {context}: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
+
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
     if _comparison_in_in_list(tree):
@@ -2122,6 +2257,38 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         )
     if _not_as_value(tree, tokens):
         return f"[SQL] {context}: NOT makes a boolean expression, not a value; parenthesize it, as in x = (NOT a)"
+
+    # SQLGlot supplies IS in "x NOT NULL" and accepts repeated NOT after IS.
+    # At the start of an expression, NOT NULL is ordinary prefix negation.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.NULL or not i or tokens[i - 1].token_type != TokenType.NOT:
+            continue
+        start = i - 1
+        while start and tokens[start - 1].token_type == TokenType.NOT:
+            start -= 1
+        if not start:
+            continue
+        previous = tokens[start - 1].token_type
+        if previous == TokenType.IS and i == start + 1:
+            continue
+        if previous not in (
+            TokenType.L_PAREN,
+            TokenType.COMMA,
+            TokenType.AND,
+            TokenType.OR,
+            TokenType.CASE,
+            TokenType.WHEN,
+            TokenType.THEN,
+            TokenType.ELSE,
+            TokenType.DISTINCT,
+            TokenType.WHERE,
+            TokenType.ORDER_BY,
+            TokenType.PARTITION_BY,
+            TokenType.FROM,
+            TokenType.IN,
+        ):
+            return f"[SQL] {context}: write IS NULL or IS NOT NULL for a NULL predicate"
+
     return None
 
 
@@ -2217,6 +2384,46 @@ def _is_frame_bound(tokens: list, start: int, end: int) -> bool:
         return False
     last = tokens[end - 1].text.upper()
     return last in ("PRECEDING", "FOLLOWING") or (end - start == 2 and tokens[start].text.upper() == "CURRENT" and last == "ROW")
+
+
+def _frame_between_lacks_a_bound(text: str | None) -> bool:
+    """Whether a window in *text* has a BETWEEN with no AND after it, or ends in AND.
+
+    A BETWEEN predicate in PARTITION BY or ORDER BY has its AND, so only a
+    frame can leave one out. Parentheses and CASE are skipped; a nested
+    window is read on its own.
+    """
+    if text is None:
+        return False
+    try:
+        tokens = sqlglot.tokenize(text)
+    except (TokenError, RecursionError):
+        return False
+    lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
+    case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
+    and_tt, between_tt = getattr(TokenType, "AND", None), getattr(TokenType, "BETWEEN", None)
+    for over in range(len(tokens) - 1):
+        if tokens[over].token_type != TokenType.OVER or tokens[over + 1].token_type != lparen:
+            continue
+        close = _matching_group(tokens, over + 1, len(tokens), lparen, rparen)
+        if close is None:
+            continue
+        pending_between = False
+        index = over + 2
+        while index < close:
+            token_type = tokens[index].token_type
+            if token_type in (lparen, case_tt):
+                group_end = _matching_group(tokens, index, close, token_type, rparen if token_type == lparen else end_tt)
+                index = group_end + 1 if group_end is not None else close
+                continue
+            if token_type == between_tt:
+                pending_between = True
+            elif token_type == and_tt:
+                pending_between = False
+            index += 1
+        if pending_between or tokens[close - 1].token_type == and_tt:
+            return True
+    return False
 
 
 def _tokens_chain_predicates(tokens: list, start: int, end: int) -> bool:
@@ -2375,8 +2582,10 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     dialects are opaque to the specification, where only a query written
     without its SELECT is reported, as a statement. OSSIE_SQL_2026 is also
     checked against the portable language (see `_portable_sql_construct_error`):
-    INTERVAL, an empty IN list, a nested alias, DISTINCT with no argument, a
-    window function without an OVER clause, a call to the reserved METRIC
+    INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
+    an empty IN list, a nested alias, DISTINCT with no argument, a window
+    function without an OVER clause, a named window (OVER w), a window frame
+    without its bounds (ROWS on its own), a call to the reserved METRIC
     function, an unparenthesised chained comparison, comparison in an IN list
     or NOT in a value slot, an empty quoted identifier, and vendor syntax the
     grammar has no rule for are errors.

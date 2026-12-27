@@ -100,9 +100,15 @@ executeExpand(
 > {_|
 SELECT
   deptno,
-  SUM(comm) AS total_comm,
-  COUNT(comm) AS comm_count
-FROM scott.emp AS staff
+  SUM("$source.comm") AS total_comm,
+  COUNT("$source.comm") AS comm_count
+FROM (
+  SELECT
+    empno,
+    deptno,
+    staff.comm AS "$source.comm"
+  FROM scott.emp AS staff
+) AS staff
 GROUP BY
   deptno
 ORDER BY

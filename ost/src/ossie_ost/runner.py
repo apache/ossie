@@ -650,6 +650,7 @@ def _ost(session: Session, script: str) -> str:
         )
         # A fatal error in the script fails the script that runs it.
         session._nested_errors.extend(m for _, m in result.fatal_errors)
+        session.skipped += result.skipped
         return result.output
     except ScriptError as e:
         p = e.problems[0]
@@ -707,6 +708,7 @@ class Session:
         # Fatal errors of scripts that the current command ran with the
         # ost function.
         self._nested_errors: list[str] = []
+        self.skipped = 0
         # Whether the previous command was a successful call to skip.
         self.skip_next = False
         # Whether a command follows the one that is running.
@@ -885,6 +887,7 @@ class Session:
         """
         if self.skip_next:
             # A skipped command keeps its expected output as written.
+            self.skipped += 1
             self.skip_next = False
             return command.expected
         self._nested_errors = []
@@ -939,6 +942,7 @@ class Result:
     input: str
     output: str
     fatal_errors: tuple[tuple[int, str], ...] = ()
+    skipped: int = 0
 
     @property
     def passed(self) -> bool:
@@ -962,7 +966,12 @@ def run(
     is generated. The script may read and write files only under
     ``root`` (default: the current directory); a relative path is looked
     up in the current directory, then in ``script_dir``, if given.
+    Raises :class:`ValueError` if ``timeout`` is non-finite, negative, or
+    greater than the platform's maximum supported timer interval.
     """
+    if not _valid_timeout(timeout):
+        raise ValueError("timeout must be finite, non-negative, and within the supported timer range")
+    timeout = float(timeout) + 0.0
     script = parse(text, path)
     session = Session(timeout, functions, root, script_dir)
     pieces = []
@@ -984,4 +993,14 @@ def run(
                 echo(piece)
     finally:
         session.close()
-    return Result(path, text, "".join(pieces), tuple(session.fatal_errors))
+    return Result(path, text, "".join(pieces), tuple(session.fatal_errors), session.skipped)
+
+
+def _valid_timeout(timeout: object) -> bool:
+    """Whether a timeout can be passed safely to ``threading.Timer``."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return False
+    try:
+        return math.isfinite(timeout) and 0 <= timeout <= threading.TIMEOUT_MAX
+    except OverflowError:
+        return False

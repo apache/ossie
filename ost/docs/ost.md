@@ -91,14 +91,19 @@ scripts and generate the same output.
 : Print each script's path, and whether it `passed`, `failed`, or
   was `malformed`, after any failure output for it; and at the end,
   a summary such as `ost: 3 scripts, 2 passed, 1 failed`. The
-  summary mentions malformed scripts only if there are any. For
+  summary mentions malformed scripts only if there are any. If a
+  script skips commands, its status includes the count, for example
+  `passed (1 skipped)`, and the summary includes the total, such as
+  `2 commands skipped`. This includes commands skipped inside `ost`
+  calls. Skipping a command does not change the exit status. For
   `-`, whose standard output is the regenerated script, these lines
   go to standard error. If `-` is one of several inputs, verbose lines
   for every script and the summary go to standard error.
 
 `--timeout` *seconds*
 : Interrupt any command that runs for longer than *seconds* (default
-  60). A timeout is a fatal error (see *Errors*).
+  60). The value must be finite, non-negative, and within the platform's
+  timer range. A timeout is a fatal error (see *Errors*).
 
 If any script fails, `ost` prints `ost: there were failures`, then,
 for each script that fails, its fatal errors (see *Errors*), and a
@@ -562,6 +567,23 @@ that are deterministic:
   `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
   carries an unevaluated measure is likewise an error.
 
+  If a field's expression is other than its name, or a metric reads a
+  source column as `source.column`, the expander replaces the relation
+  with a derived table over the dataset's source. The derived table
+  projects each field as its expression, under the field's name,
+  with each column of the expression qualified by the source, since
+  a field reads columns of the source and not other fields; and
+  each source column that a metric reads as `source.column` under a
+  name that no field can have, `"$source.column"`. A `*` in a CTE,
+  or in a derived table in `FROM` or `JOIN`, keeps these columns, so that a measure over a
+  source column can pass through it; any other `*` excludes them
+  (`* EXCLUDE ("$source.column")`), so that a query returns only the
+  relation's fields. A `"$source.column"` column that the expanded
+  query does not read is removed, so that a metric the query does not
+  evaluate cannot fail it when the source lacks the column. A query,
+  or a view it reads, that uses a name beginning `$source.` is an
+  error, since the relation's columns are its fields and metrics.
+
   A `METRIC()` select item defines a measure, as Sections 5.1 and 5.2
   of the Relational Query Interface specification specify, in the
   query, in a subquery or CTE, or in the query of a view. The expander
@@ -584,8 +606,9 @@ that are deterministic:
   then applies *m*'s aggregate.
 
   The expander does not support, yet: a `METRIC()` item without an
-  alias; `METRIC()` in a `SELECT` that joins relations; fields whose
-  expression is other than their name; in a join, a measure of a
+  alias; `METRIC()` in a `SELECT` that joins relations; a field whose
+  expression is other than its name, in a dataset whose metric
+  evaluates a measure of its `source`; in a join, a measure of a
   dataset that has no `primary_key`, measures that a subquery passes
   through or derives, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
@@ -841,8 +864,8 @@ result.output   # the regenerated script
 `run(text, path="<string>", *, timeout=60, functions=None,
 root=None, script_dir=None)` runs *text* as a script, as the command
 line would, and returns a `Result` with fields `path`, `input`,
-`output`, `fatal_errors` (a line and message for each fatal error)
-and `passed`. It writes no files. *path* is used only in messages,
+`output`, `fatal_errors` (a line and message for each fatal error),
+`skipped` (number of commands skipped) and `passed`. It writes no files. *path* is used only in messages,
 and need not exist. *functions* adds functions to the built-in ones
 (see `README.md`). *root* is the directory under which the script
 may access files (default: the current directory), and *script_dir*

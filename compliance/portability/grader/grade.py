@@ -169,11 +169,43 @@ def _metric_owners(document):
     return {name: frozenset(datasets) for name, datasets in owners.items()}
 
 
+# Fold only plain SQL text. Keep delimited identifiers and string literals
+# verbatim, including doubled delimiters. A comment, dollar string, escape
+# or unfinished quote makes the source dialect-dependent, so compare it as-is.
+_SOURCE_TOKEN = re.compile(
+    r"""(?P<plain>[A-Za-z0-9_.,*()=<>+!|:;/\s-]+)"""
+    r"""|'(?:[^'\\]|'')*'|"(?:[^"\\]|"")*"|`(?:[^`\\]|``)*`|\[(?:[^\]]|\]\])*\]"""
+)
+
+
+def _query_source_key(text):
+    parts = []
+    pos = 0
+    while pos < len(text):
+        match = _SOURCE_TOKEN.match(text, pos)
+        if not match:
+            return text
+        token = match.group()
+        if match.lastgroup == "plain":
+            if "--" in token or "/*" in token:
+                return text
+            token = token.lower()
+        parts.append(token)
+        pos = match.end()
+    return "".join(parts)
+
+
 def _source_key(dataset):
     source = dataset.get("source")
     if isinstance(source, dict):
-        return json.dumps(source, sort_keys=True).lower()
-    return str(source or "").strip().lower()
+        return json.dumps(source, sort_keys=True)
+    # Structured parts above are stored names. Only unquoted SQL names fold.
+    text = str(source or "").strip()
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*", text):
+        return text.lower()
+    if re.match(r"(?i)(?:SELECT|WITH)\b", text):
+        return _query_source_key(text)
+    return text
 
 
 def _dataset_aliases(input_document, output_document):
