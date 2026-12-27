@@ -73,6 +73,9 @@ and `IS DISTINCT FROM` keeps it.
 `a34` repeats `a05` with expressions on both ends of the relationship
 ([Name Resolution](../../core-spec/spec.md#name-resolution)).
 
+`a45` checks that a filter through a join counts each pair of customer ID
+and version once, even when several orders match (Section 6, S2).
+
 A case passes when an implementation loads the case's data and model,
 submits its query, and either returns a result equal to the expected rows
 (see "Comparing results") or raises the error with the expected code.
@@ -97,6 +100,7 @@ A case loads its data with `connect` and its model with `modelFile`:
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e34` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
+| [`history/history.sql`](history/history.sql) | [`history/history_versions.ossie.yaml`](history/history_versions.ossie.yaml) | `a45` |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,
 and visit matches a customer in `retail_model`. In `retail_keys`, the field

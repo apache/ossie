@@ -1,0 +1,62 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# yaml-language-server: $schema=../../../core-spec/ossie-schema.json
+#
+# Count customer versions in history.sql. C1 has two qualifying orders,
+# so each of its versions matches twice across versions_to_orders.
+
+version: 0.3.0.dev0
+name: history_versions
+datasets:
+  - name: versions
+    source: history.customers
+    primary_key: [customer_id, version]
+    fields:
+      - name: customer_id
+        datatype: String
+        expression:
+          sql: customer_id
+      - name: version
+        datatype: Integer
+        expression:
+          sql: version
+    metrics:
+      - name: version_count
+        datatype: Integer
+        expression:
+          sql: COUNT(*)
+
+  - name: orders
+    source: history.orders
+    fields:
+      - name: customer_id
+        datatype: String
+        expression:
+          sql: customer_id
+      - name: amount
+        datatype: Integer
+        expression:
+          sql: amount
+
+relationships:
+  - name: versions_to_orders
+    from: versions
+    to: orders
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    cardinality: ManyToOne
