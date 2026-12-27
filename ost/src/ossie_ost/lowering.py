@@ -672,6 +672,7 @@ class _Lowerer:
         if f.find(exp.Window):
             raise LoweringError("E_WINDOW_IN_WHERE", f"filter has a window function: {text}")
         datasets: dict[str, OssieDataset] = {}
+        # Untyped fields may still be valid filters. Leave coercion to the query engine.
         for c, r in columns:
             datasets.setdefault(normalize_name(r.dataset.name), r.dataset)
             # Write each reference as the model spells it.
