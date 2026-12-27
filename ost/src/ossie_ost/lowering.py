@@ -187,11 +187,7 @@ def _filter(text) -> exp.Expression:
         statements = [t for t in sqlglot.parse(text, read=Sql) if t is not None]
     except sqlglot.errors.SqlglotError:
         statements = []
-    if (
-        len(statements) != 1
-        or not all(_is_condition(c) for c in _conditions(statements[0]))
-        or statements[0].find(exp.Query)
-    ):
+    if len(statements) != 1 or not all(_is_condition(c) for c in _conditions(statements[0])) or statements[0].find(exp.Query):
         raise _invalid(f"filter is not a boolean expression: {text}")
     # A filter is a Layer 1 expression written by the caller (Section 3.4),
     # in OSSIE_SQL_2026, which reserves METRIC: the lowering writes the
@@ -207,7 +203,7 @@ _BOOLEAN_FUNCTIONS = frozenset({"ISNULL", "ISNOTNULL"})
 
 
 def _conditions(tree: exp.Expression) -> Iterator[exp.Expression]:
-    """The filter and each condition inside it, even below a comparison."""
+    """Yield the filter and every IF or searched CASE condition inside it."""
     yield tree
     # sqlglot represents both IF and a CASE branch as If. In a simple
     # CASE the WHEN argument is a match value, even if it is a column.
