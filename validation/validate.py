@@ -40,7 +40,8 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 3. Valid relationship references
 4. Relationship column arity (from_columns and to_columns lengths match)
 5. SQL syntax (using sqlglot)
-6. Metric dialect agreement and expression purity (warnings; GitHub issue #279)
+6. Metric dialect agreement and expression purity (warnings; GitHub issue #279),
+   and differences in the columns a field reads across dialects (warnings)
 7. Portable expressions are expressions: an OSSIE_SQL_2026 field or metric
    expression that is a query (a subquery, a set operation, a VALUES list, a
    projection list, or a FROM, WHERE or other clause) is an error
@@ -3358,6 +3359,10 @@ def _boolean_test_token(test) -> str:
     return token
 
 
+def _referenced_columns(tree, dialect: str) -> frozenset[str]:
+    return frozenset(_column_key(column) for column in iter_columns(tree, dialect))
+
+
 @_quiet_sqlglot()
 def _expression_signature(tree, dialect: str) -> tuple:
     """Aggregate class, columns, arithmetic constants, and filter predicates.
@@ -3405,7 +3410,7 @@ def _expression_signature(tree, dialect: str) -> tuple:
         if isinstance(first, exp.Distinct):
             name += "|DISTINCT"
         aggregates.append(name)
-    columns = frozenset(_column_key(column) for column in iter_columns(tree, dialect))
+    columns = _referenced_columns(tree, dialect)
     constants = set()
     for node in tree.find_all(exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Add, exp.Sub):
         for side in (node.this, node.args.get("expression")):
@@ -3434,13 +3439,45 @@ def _impure_calls(tree) -> list[str]:
     return sorted(found)
 
 
-def _axis_detail(parsed: list[tuple[str, tuple]], index: int) -> str:
+def _axis_detail(values: list[tuple[str, tuple | frozenset]]) -> str:
     parts = []
-    for dialect, signature in parsed:
-        value = signature[index]
+    for dialect, value in values:
         shown = list(value) if isinstance(value, tuple) else sorted(value)
         parts.append(f"{dialect}={shown}")
     return ", ".join(parts)
+
+
+def validate_field_agreement(data: dict) -> list[str]:
+    """Warn when parseable variants of one field read different source columns."""
+    if not isinstance(data, dict) or not SQLGLOT_AVAILABLE:
+        return []
+
+    model_name = data.get("name", "<unnamed>")
+    warnings = []
+    for dataset in as_list(data.get("datasets")):
+        if not isinstance(dataset, dict):
+            continue
+        dataset_name = dataset.get("name", "<unnamed>")
+        for field in as_list(dataset.get("fields")):
+            if not isinstance(field, dict):
+                continue
+            expressions = read_expressions(field, "field", dataset_name)
+            if len(expressions) < 2:
+                continue
+            columns = []
+            for expr in expressions:
+                tree = parse_tree(expr.text, expr.dialect, expr.context(model_name))
+                if tree is not None:
+                    columns.append((expr.dialect, _referenced_columns(tree, expr.dialect)))
+            if len({names for _, names in columns}) > 1:
+                label = f"{dataset_name}.{field.get('name', '<unnamed>')}"
+                warnings.append(
+                    ValidationWarning(
+                        f"[Drift] Warning: Field '{label}' in model '{model_name}': "
+                        f"referenced columns differ across dialects ({_axis_detail(columns)})"
+                    )
+                )
+    return warnings
 
 
 def validate_metric_agreement(data: dict) -> list[str]:
@@ -3500,12 +3537,12 @@ def validate_metric_agreement(data: dict) -> list[str]:
             (3, "filter predicates"),
         )
         for index, axis in axes:
-            values = [signature[index] for _, signature in parsed]
-            if len(set(values)) > 1:
+            values = [(dialect, signature[index]) for dialect, signature in parsed]
+            if len({value for _, value in values}) > 1:
                 warnings.append(
                     ValidationWarning(
                         f"[Drift] Warning: Metric '{label}' in model '{model_name}': "
-                        f"{axis} differ across dialects ({_axis_detail(parsed, index)})"
+                        f"{axis} differ across dialects ({_axis_detail(values)})"
                     )
                 )
     return warnings
@@ -4074,6 +4111,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_agg_placement(data))
     errors.extend(validate_field_aggregates(data))
     errors.extend(validate_sql(data))
+    errors.extend(validate_field_agreement(data))
     errors.extend(validate_metric_agreement(data))
     errors.extend(validate_dataset_sources(data))
     return errors

@@ -7224,6 +7224,56 @@ def _orders_with_field(expression: str | dict) -> dict:
     return document
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_column_drift_is_a_warning(run_validator):
+    document = _orders_with_field(
+        {
+            "sql": "price",
+            "nonportable_dialects": [
+                {"dialect": "TRINO", "expression": "price * (1 + tax)"},
+                {"dialect": "MDX", "expression": "[Measures].[Price]"},
+            ],
+        }
+    )
+
+    code, output = run_validator(document)
+
+    assert code == 0
+    assert output.count("[Drift]") == 1
+    assert "[Drift] Warning: Field 'orders.revenue' in model 'm': referenced columns differ across dialects" in output
+    assert "OSSIE_SQL_2026=['price'], TRINO=['price', 'tax']" in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_compares_parseable_variants_without_portable_sql():
+    document = _orders_with_field(
+        {
+            "nonportable_dialects": [
+                {"dialect": "TRINO", "expression": "price"},
+                {"dialect": "SNOWFLAKE", "expression": "net_price"},
+            ],
+        }
+    )
+
+    warnings = _VALIDATE.validate_field_agreement(document)
+
+    assert len(warnings) == 1
+    assert "TRINO=['price'], SNOWFLAKE=['net_price']" in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("variant", ["PRICE * 2", "COALESCE(price, 0)", "price + ("])
+def test_field_drift_ignores_other_changes_and_parse_failures(variant):
+    document = _orders_with_field(
+        {
+            "sql": "price",
+            "nonportable_dialects": [{"dialect": "TRINO", "expression": variant}],
+        }
+    )
+
+    assert not any("[Drift]" in finding for finding in _VALIDATE.validate_semantic_model(document))
+
+
 @pytest.mark.parametrize(
     ("expression", "names"),
     [
