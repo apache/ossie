@@ -18,13 +18,14 @@
 """Tests for the JSON result binding (wide table semantics, Section 3.8.2)."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from ossie_ost import run
 from ossie_ost.expander import Catalog
-from ossie_ost.json_binding import columns, render
+from ossie_ost.json_binding import RESERVED, columns, render
 from ossie_ost.lowering import LoweringError, Model, parse_query
 
 COMPLIANCE = Path(__file__).parents[2] / "compliance"
@@ -89,6 +90,50 @@ def test_name_that_is_not_regular_is_quoted():
 
 def test_reserved_word_is_quoted_in_expression():
     assert cols({"metrics": ["order"]}, "odd_model") == [{"name": '"order"', "expression": '"order"', "sql_name": "order"}]
+
+
+@pytest.mark.parametrize(
+    ("name", "expression"),
+    [
+        ("Between", '"Between"'),
+        ("extract", '"extract"'),
+        ("group", "group"),
+        ("date", "date"),
+        ("user", "user"),
+        ("limit", "limit"),
+    ],
+)
+def test_only_words_reserved_in_layer_1_are_quoted(name, expression):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: t
+    source: t
+    fields:
+      - name: x
+        expression:
+          sql: x
+metrics:
+  - name: {name}
+    expression:
+      sql: '1'
+""",
+    )
+    assert columns(parse_query(json.dumps({"metrics": [name]})), Model(catalog.models["m"])) == [
+        {"name": expression, "expression": expression, "sql_name": name}
+    ]
+
+
+def test_reserved_words_are_those_of_the_layer_1_grammar():
+    grammar = (Path(__file__).parents[2] / "core-spec" / "grammar" / "OssieExpression.g4").read_text()
+    keywords = set(re.findall(r"(?m)^([A-Z_]+)\s*:\s*'[A-Z_]+'\s*;", grammar))
+    non_reserved = set(re.findall(r"[A-Z_]+", re.search(r"(?ms)^nonReservedWord\s*:(.*?);", grammar).group(1)))
+    assert "ORDER" in keywords and "GROUP" in non_reserved
+    assert RESERVED == keywords - non_reserved
 
 
 def test_alias_names_its_column():
