@@ -16,8 +16,10 @@
 # under the License.
 
 import json
+import math
 import os
 import re
+import threading
 import time
 from importlib import resources
 from pathlib import Path
@@ -266,10 +268,27 @@ def test_timeout_between_statements():
     assert result.fatal_errors == ((1, "timeout after 0.1 seconds"),)
 
 
-@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), float("-inf"), -0.1, True, "nan", 10**20, 10**1000])
+@pytest.mark.parametrize(
+    "timeout",
+    [
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        -0.1,
+        True,
+        "nan",
+        10**20,
+        10**1000,
+        math.nextafter(threading.TIMEOUT_MAX, math.inf),
+    ],
+)
 def test_run_rejects_invalid_timeout(timeout):
     with pytest.raises(ValueError, match="within the supported timer range"):
         run("select 1;\n", timeout=timeout)
+
+
+def test_run_accepts_the_largest_timeout():
+    assert run("select 1;\n", timeout=threading.TIMEOUT_MAX).fatal_errors == ()
 
 
 def test_run_accepts_zero_timeout_for_scripts_without_commands():
