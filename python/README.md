@@ -85,7 +85,8 @@ from ossie.ontology.converter.spec_to_ossie.converter import SpecToOssieConverte
 from ossie.ontology.parser import OssieParser
 ```
 
-`OssieParser().parse(path)` reads a YAML or JSON ontology file and builds the model.
+`OssieParser().parse(path)` reads a YAML or JSON ontology file, given as a `str` or a
+`pathlib.Path`, and builds the model.
 `SpecToOssieConverter` builds it from an `OssieOntologyModel`, and
 `OssieToSpecConverter` writes it back. `OntologyReasoner` (`ossie.ontology.reasoner`)
 answers which relationships identify a concept and how concepts sit in the type
