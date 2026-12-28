@@ -82,7 +82,7 @@ def test_cli_rejects_out_of_range_decimal(tmp_path, monkeypatch, capsys, number,
     schema = tmp_path / "schema.json"
     model.write_text("0" if source == "schema.json" else number, encoding="utf-8")
     bound = number if source == "schema.json" else "0"
-    schema.write_text('{"maximum": ' + bound + '}', encoding="utf-8")
+    schema.write_text('{"maximum": ' + bound + "}", encoding="utf-8")
     monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), "--schema", str(schema), str(model)])
 
     with localcontext() as context:
