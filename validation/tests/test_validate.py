@@ -2010,6 +2010,70 @@ def test_groups_frame_without_a_bound_is_reported_as_groups() -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_metric_call_over_a_frame_without_a_bound_is_reported_as_metric() -> None:
+    error = _VALIDATE.validate_sql_expression("METRIC(SUM(x)) OVER (ROWS)", "OSSIE_SQL_2026", "ctx")
+
+    assert error == f"[SQL] ctx: {_METRIC_CALL_ERROR}"
+
+
+_FRAME_BETWEEN_ERROR = "[SQL] ctx: two window frame bounds need BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS 1 PRECEDING AND CURRENT ROW",
+        "RANGE UNBOUNDED PRECEDING AND CURRENT ROW",
+        "ROWS CURRENT ROW AND UNBOUNDED FOLLOWING",
+        "rows 2 preceding and 1 following",
+        "ROWS (1) PRECEDING AND (2) FOLLOWING",
+        "ROWS CASE WHEN a AND b THEN 1 END PRECEDING AND CURRENT ROW",
+        "ROWS 1 PRECEDING AND rows FOLLOWING",
+    ],
+)
+def test_portable_window_frame_with_two_bounds_needs_between(frame: str) -> None:
+    expression = f"1 + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == _FRAME_BETWEEN_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x) OVER (PARTITION BY y RANGE 1 PRECEDING AND 1 FOLLOWING)",
+        "SUM(x) OVER (ORDER BY a BETWEEN 1 AND 2 ROWS 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY a AND b ROWS 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER () + SUM(y) OVER (ORDER BY y ROWS 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY (SUM(y) OVER (ORDER BY y ROWS 1 PRECEDING AND CURRENT ROW)) ROWS 1 PRECEDING)",
+    ],
+)
+def test_portable_window_frame_with_two_bounds_needs_between_in_any_window(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == _FRAME_BETWEEN_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x) OVER (ORDER BY a AND b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (PARTITION BY a BETWEEN 1 AND 2 ORDER BY x ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)",
+        "SUM(x) OVER (ORDER BY x ROWS BETWEEN CASE WHEN a AND b THEN 1 END PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY a AND b ROWS 1 PRECEDING) + SUM(y) OVER (ORDER BY y ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        # Columns named like frame words: this AND is in ORDER BY, and the
+        # window has no frame, whatever the other window has.
+        "SUM(x) OVER (ORDER BY rows, preceding AND following) + SUM(y) OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+    ],
+)
+def test_and_outside_a_window_frame_is_not_a_missing_between(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
     [
@@ -2017,6 +2081,7 @@ def test_groups_frame_without_a_bound_is_reported_as_groups() -> None:
         "SUM(x) OVER (RANGE)",
         "SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING)",
         "SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND)",
+        "SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND CURRENT ROW)",
     ],
 )
 @pytest.mark.parametrize("dialect", ["POSTGRES", "DUCKDB", "DATABRICKS", "SNOWFLAKE", "BIGQUERY", "TSQL"])

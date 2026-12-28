@@ -134,3 +134,5 @@ amount / SUM(amount) OVER () * 100
 SUM(x) OVER (PARTITION BY w ORDER BY w)
 # A BETWEEN predicate in ORDER BY is not the frame; the frame after it has its bound
 SUM(x) OVER (ORDER BY rows BETWEEN 1 AND 2 ROWS UNBOUNDED PRECEDING)
+# An AND in ORDER BY is not the frame's; the frame after it has its BETWEEN
+SUM(x) OVER (ORDER BY a AND b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
