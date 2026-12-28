@@ -53,16 +53,25 @@ ORDER BY
 
 # Question: Which labels does a simple CASE assign to each department?
 # Departments 10 and 30 match different WHEN values. Departments 20 and 40
-# match neither, so both use the ELSE value.
+# match neither, so both use the ELSE value. The repeated WHEN for 10
+# must not override the first matching result.
 executeExpand(
   SELECT deptno,
-         CASE deptno WHEN 10 THEN 'first' WHEN 30 THEN 'third' ELSE 'other' END AS department_label
+         CASE deptno WHEN 10 THEN 'first' WHEN 30 THEN 'third' WHEN 10 THEN 'late' ELSE 'other' END AS department_label
   FROM scott_model.dept
   ORDER BY deptno);
 > {_|
 SELECT
   deptno,
-  CASE deptno WHEN 10 THEN 'first' WHEN 30 THEN 'third' ELSE 'other' END AS department_label
+  CASE deptno
+    WHEN 10
+    THEN 'first'
+    WHEN 30
+    THEN 'third'
+    WHEN 10
+    THEN 'late'
+    ELSE 'other'
+  END AS department_label
 FROM scott.dept
 ORDER BY
   deptno
