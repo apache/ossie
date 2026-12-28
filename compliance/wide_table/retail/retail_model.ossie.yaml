@@ -141,6 +141,11 @@ datasets:
         datatype: Integer
         expression:
           sql: COUNT(*)
+      - name: reported_visits
+        description: Number of visits, reported as NULL for a single visit
+        datatype: Integer
+        expression:
+          sql: NULLIF(COUNT(*), 1)
 
   - name: tickets
     source: retail.tickets
