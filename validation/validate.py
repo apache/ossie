@@ -1285,10 +1285,30 @@ def is_date_part_name(name: str) -> bool:
     return name.upper() in parts or name.upper() in parts.values()
 
 
+if SQLGLOT_AVAILABLE:
+
+    def _datediff(args):
+        # The default reader expects (end, start, unit). Once it builds a
+        # DateDiff it has already folded a bare end column into an uppercase
+        # unit, losing quotes and making q look like a date part.
+        if len(args) == 3:
+            part, start, end = args
+            if isinstance(part, exp.Column) and not part.table and is_date_part_name(part.name):
+                return exp.DateDiff(this=end, expression=start, unit=part)
+        return exp.DateDiff.from_arg_list(args)
+
+    class _ExpressionParser(Dialect.parser_class):
+        FUNCTIONS = {**Dialect.parser_class.FUNCTIONS, "DATEDIFF": _datediff}
+
+    # Keep sqlglot's shared parser and the vendor readers unchanged.
+    _EXPRESSION_DIALECT = Dialect()
+    _EXPRESSION_DIALECT.parser_class = _ExpressionParser
+
+
 def uses_default_parser(dialect: str) -> bool:
     """Return whether sqlglot reads this dialect with its default parser.
 
-    The default parser does not know the unit of DATEDIFF, DATE_ADD or
+    The default parser does not know the unit of DATE_DIFF, DATE_ADD or
     TIMESTAMPDIFF. `dialect` is one of SQLGLOT_DIALECTS: the checks parse no
     other.
     """
@@ -1302,7 +1322,7 @@ def is_date_part(column, dialect: str) -> bool:
     names such as q, w and ms that are ordinary column names elsewhere. A
     parser that knows the function reads the unit into ``unit`` and the date
     arguments into ``this`` and ``expression``; the default parser does not
-    know the unit of DATEDIFF or DATE_ADD, so it leaves the written unit as the
+    know the unit of DATE_DIFF or DATE_ADD, so it leaves the written unit as the
     column in ``this`` and reads the last argument as ``unit`` instead. The two
     are told apart by whether ``unit`` names a date part; when the last
     argument is itself named like one, the two readings cannot be told apart
@@ -1354,15 +1374,11 @@ def iter_columns(tree, dialect: str) -> Iterator["exp.Column"]:
     """Yield the column references of a parsed expression.
 
     The reference checks and the scoping check read them the same way: `*`
-    references no column, the unit of a date function is not one, and a unit
-    slot the parser filled with a column is read as that column. The default
-    parser does not know DATEDIFF's unit, so in `DATEDIFF(day, opened_at,
-    closed_at)` it leaves `day` in `this` as a column and reads `closed_at`
-    into `unit` as a Var. When `this` is a bare column named like a date part
-    and `unit` is a Var that is not one, the Var is the column, in the
-    upper-cased spelling the parser keeps; a literal there is left alone.
-    Under a dialect sqlglot parses with its own parser, nothing is read back
-    from `unit`. The loop variable of a list comprehension is not a column
+    references no column, and neither does the unit of a date function.
+    The expression parser keeps both dates of a part-first DATEDIFF as
+    expressions. For other functions the default parser can put a column
+    into the unit slot. Recover its name when unambiguous (see is_date_part).
+    The loop variable of a list comprehension is not a column
     either (see _is_comprehension_variable).
     """
     for column in tree.find_all(exp.Column):
@@ -1759,6 +1775,8 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         return None, None
 
     sqlglot_dialect = SQLGLOT_DIALECTS[dialect]
+    if sqlglot_dialect is None:
+        sqlglot_dialect = _EXPRESSION_DIALECT
 
     def statement_count_error(sql: str) -> str | None:
         """Reject a parseable string that holds more than one statement.
