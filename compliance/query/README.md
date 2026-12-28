@@ -125,6 +125,8 @@ query, rather than a rule of the Relational Query Interface:
 [`lag_lead.ost`](lag_lead.ost),
 [`min_max.ost`](min_max.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
+[`nvl_default.ost`](nvl_default.ost),
+[`position_one_based.ost`](position_one_based.ost),
 [`ranking.ost`](ranking.ost),
 [`trim_spaces.ost`](trim_spaces.ost),
 [`sample_population.ost`](sample_population.ost), and
