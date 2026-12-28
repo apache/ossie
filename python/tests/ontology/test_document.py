@@ -113,6 +113,37 @@ def test_converters_round_trip_the_document():
     assert exported.concepts[0].type is OssieConceptType.ENTITY_TYPE
 
 
+@pytest.mark.parametrize("title", ["Identifier", "識別碼"])
+def test_shared_display_name_keeps_field_and_metric_metadata_separate(title):
+    data = json.loads(_load().to_ossie_json())
+    dataset = data["ontology_mappings"][0]["semantic_model"]["datasets"][0]
+    order_id = dataset["fields"][0]
+    order_id["display_name"] = title
+    order_id["extended_metadata"]["group_labels"] = ["訂單", "Keys"]
+    dataset["fields"].append(
+        {
+            "name": "customer_id",
+            "expression": {"sql": "buyer_id"},
+            "datatype": "Integer",
+            "display_name": title,
+            "extended_metadata": {"group_labels": ["Customers"], "hidden": False},
+        }
+    )
+    metric = dataset["metrics"][0]
+    metric["display_name"] = title
+    metric["extended_metadata"]["group_labels"] = ["Counts"]
+
+    document = OssieOntologyModel.model_validate(data)
+    model = SpecToOssieConverter().convert(document)
+    orders = model.ontology_mappings[0].semantic_model.lookup_dataset("ORDERS")
+    assert orders.field("id").expression.sql == "order_id"
+    assert orders.field("customer_id").expression.sql == "buyer_id"
+
+    exported = _export(model)["ontology_mappings"][0]
+    assert exported["semantic_model"]["datasets"][0] == dataset
+    assert exported["concept_mappings"] == data["ontology_mappings"][0]["concept_mappings"]
+
+
 def test_export_omits_empty_optional_lists_but_keeps_required_ones():
     document = OssieOntologyModel.from_ossie_yaml("""
 version: 0.3.0.dev0
