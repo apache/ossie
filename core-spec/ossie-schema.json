@@ -284,6 +284,7 @@
           }
         },
         "if": {
+          "required": ["kind"],
           "properties": {
             "kind": {
               "const": "table"

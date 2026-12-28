@@ -584,6 +584,11 @@ that are deterministic:
   or a view it reads, that uses a name beginning `$source.` is an
   error, since the relation's columns are its fields and metrics.
 
+  A `kind: table` source names its table by the parts of its
+  `identifier`, each quoted as written: a table, a schema and a
+  table, or a database, a schema and a table. A table source of
+  more than three parts is an error.
+
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
   Query Interface specification, so that a join that repeats a row of

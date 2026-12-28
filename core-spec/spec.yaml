@@ -108,9 +108,9 @@ datasets:
   # Required: Unique identifier for the logical dataset
   - name: string
 
-    # Required: The table or view that holds the dataset's rows.
-    # A string (a table reference or a query; its meaning is consumer-specific),
-    # or a table-source object whose identifier lists the name parts, outermost first.
+    # Required: A reference to a table or view, or a query.
+    # A string (its meaning is consumer-specific), or a table-source object
+    # whose identifier lists the name parts, outermost first.
     #
     # source: database.schema.table
     #

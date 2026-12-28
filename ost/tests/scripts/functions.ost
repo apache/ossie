@@ -280,6 +280,34 @@ FROM (
 | 11000.00 |
 +----------+
 
+# A table source names its table by its parts, each quoted as written.
+modelInline("q", {_|
+version: 0.3.0.dev0
+name: q
+datasets:
+  - name: emps
+    source:
+      kind: table
+      identifier: [scott, emp]
+    primary_key: [empno]
+    metrics:
+      - name: sum_sal
+        expression: {sql: SUM(sal)}
+|_});
+executeExpand(
+  SELECT AGG(sum_sal) AS sum_sal
+  FROM q.emps);
+> {_|
+SELECT
+  SUM(sal) AS sum_sal
+FROM "scott"."emp" AS emps
+|_} : string
++----------+
+| sum_sal  |
++----------+
+| 29025.00 |
++----------+
+
 # createView defines a view.
 createView("v", select deptno, sal from scott.emp where job = 'CLERK');
 

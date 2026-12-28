@@ -457,10 +457,9 @@ class OssieTableSource(BaseModel):
     identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
 
 
-# Only `table` is defined; later kinds join this alias as a discriminated union.
-OssieStructuredSource = OssieTableSource
 # A string keeps its consumer-specific meaning: a table reference or a query.
-OssieSource = Annotated[str, Field(min_length=1)] | OssieStructuredSource
+# Only `table` is defined; a later kind joins the union, discriminated by `kind`.
+OssieSource = Annotated[str, Field(min_length=1)] | OssieTableSource
 
 
 def _distinct(names: list[str]) -> list[str]:
