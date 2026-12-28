@@ -103,6 +103,11 @@ TRUE AND NOT FALSE
 1e10+1*2
 .5e2+3.4
 1e10+1e10-1
+x BETWEEN .5 AND .9
+CASE WHEN x THEN .5 ELSE .25 END
+x > .5
+ABS(.5)
+x IN (.5, .9)
 NULL
 "Order Date"
 "say ""hi"""

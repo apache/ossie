@@ -1989,7 +1989,6 @@ _NON_PORTABLE_NODES = (
 
 # OssieExpression.g4 NUMBER: digits, optional fraction, optional exponent with digits.
 _OSSIE_NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?)")
-_NAME_TOKEN = re.compile(r"[A-Za-z_][A-Za-z_0-9$]*")
 
 
 def _split_glued_exponent_operators(text: str) -> str:
@@ -2028,12 +2027,27 @@ def _split_glued_exponent_operators(text: str) -> str:
             out = out[:pos] + " " + out[pos:]
 
 
+def _tokens_are_adjacent(left: object, right: object) -> bool:
+    """Return whether *right* starts on the next source character after *left*.
+
+    sqlglot's token ``end`` is inclusive. Missing positions fail closed.
+    """
+    end = getattr(left, "end", None)
+    start = getattr(right, "start", None)
+    if not isinstance(end, int) or not isinstance(start, int):
+        return True
+    return start == end + 1
+
+
 def _is_name_token(token: object | None) -> bool:
+    """Return whether *token* is an identifier, not a keyword that introduces a value.
+
+    ``x.5`` is a name then a number. ``BETWEEN .5`` is a keyword then a
+    leading-dot decimal (OssieExpression.g4 NUMBER).
+    """
     if token is None:
         return False
-    if token.token_type in {getattr(TokenType, "NUMBER", None), getattr(TokenType, "DOT", None)}:
-        return False
-    return bool(_NAME_TOKEN.fullmatch(getattr(token, "text", "") or ""))
+    return token.token_type in _token_types(("VAR", "IDENTIFIER"))
 
 
 def _malformed_numeric_literal_error(tokens: list, context: str) -> str | None:
@@ -2050,8 +2064,11 @@ def _malformed_numeric_literal_error(tokens: list, context: str) -> str | None:
         if index >= 1 and dot_tt is not None and tokens[index - 1].token_type == dot_tt:
             prev = tokens[index - 2] if index >= 2 else None
             if prev is not None and prev.token_type == number_tt:
-                return error
-            if _is_name_token(prev):
+                # "1.2.3" glues the extra dot to the first number. "10 .2"
+                # is two literals, so a CAST parameter check can name the gap.
+                if _tokens_are_adjacent(prev, tokens[index - 1]):
+                    return error
+            elif _is_name_token(prev):
                 return error
             spelling = "." + token.text
         if not _OSSIE_NUMBER.fullmatch(spelling):
@@ -2061,6 +2078,7 @@ def _malformed_numeric_literal_error(tokens: list, context: str) -> str | None:
             and index + 2 < len(tokens)
             and tokens[index + 1].token_type == dot_tt
             and (tokens[index + 2].token_type == number_tt or _is_name_token(tokens[index + 2]))
+            and _tokens_are_adjacent(token, tokens[index + 1])
         ):
             return error
     return None

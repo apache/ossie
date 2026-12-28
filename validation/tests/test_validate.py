@@ -1872,6 +1872,11 @@ def test_parenthesized_comparisons_stay_portable(expression: str) -> None:
         "1E10+1e10-1.",
         "1e10+2e5-3",
         "1e10+1e10+1",
+        "x BETWEEN .5 AND .9",
+        "CASE WHEN x THEN .5 ELSE .25 END",
+        "x > .5",
+        "ABS(.5)",
+        "x IN (.5, .9)",
     ],
 )
 def test_grammar_number_literals_stay_portable(expression: str) -> None:
@@ -2696,15 +2701,25 @@ def test_cast_and_is_null_are_not_an_alias_root(expression: str, dialect: str) -
         "CAST(v AS DECIMAL(10 .2, 1))",
         "CAST(v AS DECIMAL(10, 2 .5))",
         "TRY_CAST(v AS DECIMAL(10 /* , */ .2))",
-        "CAST(v AS DECIMAL(1.2.3))",
         "CAST(v AS DECIMAL(.5 2))",
-        "CAST(v AS DECIMAL(.5.3))",
     ],
 )
 def test_portable_invalid_cast_parameters(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
         "[SQL] ctx: missing comma between numeric type parameters"
     )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(v AS DECIMAL(1.2.3))",
+        "CAST(v AS DECIMAL(.5.3))",
+    ],
+)
+def test_portable_cast_rejects_a_malformed_numeric_type_parameter(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == ("[SQL] ctx: malformed numeric literal")
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
