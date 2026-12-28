@@ -24,7 +24,7 @@ from collections.abc import Hashable
 from dataclasses import dataclass, field
 
 from ossie.ontology.expr import Node, acceptor
-from ossie.ontology.expr.common import AggMethod
+from ossie.ontology.expr.common import AggMethod, ScalarFunction
 from ossie.ontology.expr.model import BinOp
 from ossie.ontology.expr.model import Expression as ExprNode
 from ossie.ontology.model import (
@@ -322,6 +322,30 @@ class FactRef(Atom):
 
 
 @acceptor
+class FunctionCall(Atom):
+    """A math function applied to values, `FLOOR(Trade.quantity * 100)`."""
+
+    def __init__(self, function: ScalarFunction, *args):
+        self._function = function
+        self._args = args
+
+    def function(self) -> ScalarFunction:
+        return self._function
+
+    def args(self):
+        return self._args
+
+    def _key(self) -> Hashable:
+        return (self._function, *self._args)
+
+    def __str__(self):
+        return f"{self._function.value}({', '.join(str(arg) for arg in self._args)})"
+
+    def __repr__(self):
+        return f"FunctionCall{{{self._function.value}( {', '.join(repr(arg) for arg in self._args)} )}}"
+
+
+@acceptor
 class DotJoinHandle(Atom):
     def __init__(self, handle1: Atom, handle2: Atom):
         self._handle1 = handle1
@@ -394,7 +418,7 @@ class Formula(OSIFormula):
     def formula_target(self):
         if len(self._expr) == 1 and isinstance(
             self._expr[0],
-            (ExprNode, LiteralHandle, DotJoinHandle, AggExpr),
+            (ExprNode, LiteralHandle, DotJoinHandle, AggExpr, FunctionCall),
         ):
             last_head_var = self.last_head_var()
             if last_head_var and self._head_vars[last_head_var].is_primitive:
