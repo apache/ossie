@@ -5255,9 +5255,30 @@ def test_dataset_scoped_metric_reads_a_date_part_as_a_unit_not_a_field() -> None
     assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
-def test_dataset_scoped_metric_reads_a_column_in_the_unit_slot_as_a_field() -> None:
-    # Under the default parser the last DATEDIFF argument lands in `unit`, so an
-    # undeclared field there must still be reported.
+@pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "ANSI_SQL"])
+@pytest.mark.parametrize(("end", "field"), [("q", "q"), ('"closed at"', "closed at")])
+def test_datediff_checks_the_last_field_even_when_day_is_declared(dialect, end, field):
+    metric = {"name": "duration", "expression": _ds_expr(f"MAX(DATEDIFF(day, opened, {end}))", dialect)}
+    valid = _orders_with(fields=[_field("opened"), _field(field, "closed_ts")], metrics=[metric])
+    missing = _orders_with(fields=[_field("opened"), _field("day")], metrics=[metric])
+
+    assert _VALIDATE.validate_metric_scoping(valid) == []
+    errors = _VALIDATE.validate_metric_scoping(missing)
+    assert len(errors) == 1
+    assert f"'{end}'" in errors[0]
+
+
+@pytest.mark.parametrize("end", ["'2026-01-01'", "CURRENT_DATE", "CAST(opened AS DATE)"])
+def test_datediff_does_not_invent_a_field_for_the_end_expression(end):
+    doc = _orders_with(
+        fields=[_field("opened")],
+        metrics=[{"name": "duration", "expression": _ds_expr(f"MAX(DATEDIFF(day, opened, {end}))")}],
+    )
+
+    assert _VALIDATE.validate_metric_scoping(doc) == []
+
+
+def test_dataset_scoped_metric_checks_the_end_date_of_datediff() -> None:
     doc = _orders_with(
         fields=[{"name": "opened_at", "expression": _ds_expr("opened_at")}],
         metrics=[{"name": "days_open", "expression": _ds_expr("MAX(DATEDIFF(day, opened_at, closed_at))")}],
@@ -5266,7 +5287,7 @@ def test_dataset_scoped_metric_reads_a_column_in_the_unit_slot_as_a_field() -> N
     errors = _VALIDATE.validate_metric_scoping(doc)
 
     assert len(errors) == 1
-    assert errors[0].startswith("[Scope]") and "'CLOSED_AT'" in errors[0] and "'day'" not in errors[0]
+    assert errors[0].startswith("[Scope]") and "'closed_at'" in errors[0] and "'day'" not in errors[0]
 
 
 def test_dataset_scoped_metric_still_reports_a_bare_field_named_like_a_unit() -> None:
@@ -8051,9 +8072,7 @@ def test_field_shadowing_check_reads_the_portable_sql_form() -> None:
     ]
 
 
-def test_metric_check_reads_a_column_in_the_unit_slot_as_a_column() -> None:
-    # Under the default parser the last DATEDIFF argument lands in `unit` as a
-    # Var, so without this it would escape every check.
+def test_metric_check_reads_the_end_date_of_datediff() -> None:
     document = _renamed_model(
         metrics=[
             _metric("age", "SUM(DATEDIFF(day, orders.total_usd, closed_at))"),
@@ -8063,10 +8082,10 @@ def test_metric_check_reads_a_column_in_the_unit_slot_as_a_column() -> None:
     errors = _VALIDATE.validate_metric_references(document)
 
     assert len(errors) == 1
-    assert "'CLOSED_AT' is not qualified" in errors[0]
+    assert "'closed_at' is not qualified" in errors[0]
 
 
-def test_field_shadowing_check_reads_a_column_in_the_unit_slot_as_a_column() -> None:
+def test_field_shadowing_check_reads_the_end_date_of_datediff() -> None:
     document = _renamed_model()
     document["datasets"][0]["fields"] += [
         _field("closed_at", "closed_ts"),
@@ -8076,7 +8095,7 @@ def test_field_shadowing_check_reads_a_column_in_the_unit_slot_as_a_column() -> 
     errors = _VALIDATE.validate_field_shadowing(document)
 
     assert errors == [
-        "[Reference] Warning: Field 'orders.open_days' in model 'm' (ANSI_SQL): 'CLOSED_AT' is the "
+        "[Reference] Warning: Field 'orders.open_days' in model 'm' (ANSI_SQL): 'closed_at' is the "
         "source column, not the field 'closed_at' defined as 'closed_ts'"
     ]
 
