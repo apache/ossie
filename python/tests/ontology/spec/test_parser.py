@@ -618,6 +618,72 @@ def test_quoted_key_rejects_ambiguous_normalized_columns(tmp_path: Path):
         OssieParser().parse(path)
 
 
+@pytest.mark.parametrize("referent", [False, True])
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("line.no", 'T."line.no"'),
+        ('line "no"', 'T."line ""no"""'),
+        ("123x", 'T."123x"'),
+        ("金額", 'T."金額"'),
+        ("x$1", 'T."X$1"'),
+        ("newId", "T.newId"),
+    ],
+)
+def test_renamed_mapping_field_round_trips(tmp_path: Path, referent: bool, name: str, expected: str):
+    key = {"expression": "T.id"}
+    if referent:
+        key = {"referent_mappings": [{"relationship": "nr", **key}]}
+    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store", key)])
+    model = OssieParser().parse(path)
+    _field(model).name = name
+    exported = OssieToSpecConverter.convert(model)
+    obj = exported.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+    assert (obj.referent_mappings[0] if referent else obj).expression == expected
+
+    for suffix in ("yaml", "json"):
+        path = path.with_suffix("." + suffix)
+        path.write_text(exported.to_ossie_yaml() if suffix == "yaml" else exported.to_ossie_json())
+        reloaded = OssieParser().parse(path)
+        obj = reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+        assert (obj.referent_mappings[0] if referent else obj).expression is _field(reloaded, name)
+        exported = OssieToSpecConverter.convert(reloaded)
+
+
+@pytest.mark.parametrize(
+    "owner, other, expected",
+    [("sales.order", "other", '"sales.order".id'), ("straße", "STRASSE", '"ID"')],
+)
+def test_bare_field_in_delimited_dataset_round_trips(tmp_path: Path, owner: str, other: str, expected: str):
+    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr", {"expression": "id"})])
+    data = yaml.safe_load(path.read_text())
+    datasets = data["ontology_mappings"][0]["semantic_model"]["datasets"]
+    datasets[0]["name"] = owner
+    datasets.append({"name": other, "source": "db.other", "fields": [{"name": "code", "expression": {"sql": "code"}}]})
+    path.write_text(yaml.safe_dump(data))
+    exported = OssieToSpecConverter.convert(OssieParser().parse(path))
+    assert exported.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression == expected
+    path.write_text(exported.to_ossie_yaml())
+    reloaded = OssieParser().parse(path)
+    assert reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(reloaded)
+
+
+def test_renamed_field_omits_ambiguous_qualifier_only_when_quoting(tmp_path: Path):
+    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr")])
+    data = yaml.safe_load(path.read_text())
+    datasets = data["ontology_mappings"][0]["semantic_model"]["datasets"]
+    datasets.append({"name": "t", "source": "db.other", "fields": [{"name": "id", "expression": {"sql": "other_id"}}]})
+    path.write_text(yaml.safe_dump(data))
+    model = OssieParser().parse(path)
+    for name, expected in [("id", "T.id"), ("line.no", '"line.no"')]:
+        _field(model).name = name
+        exported = OssieToSpecConverter.convert(model)
+        assert exported.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression == expected
+        path.write_text(exported.to_ossie_yaml())
+        reloaded = OssieParser().parse(path)
+        assert reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(reloaded, name)
+
+
 def test_quoting_belongs_to_each_mapping_and_follows_field_edits(tmp_path: Path):
     path = _write_mapped_spec(
         tmp_path,

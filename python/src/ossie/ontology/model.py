@@ -966,7 +966,7 @@ class SemanticModel:
 # ---------------------------------------------------------------------------
 
 
-QuotedReference = Literal["bare", "qualified"]
+QuotedReference = Literal["bare", "qualified", "bare_if_quoted"]
 
 
 @dataclass
