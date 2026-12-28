@@ -31,7 +31,7 @@ object. This dialect is intended only for boolean field expressions, not for non
 fields or metric calculations.
 
 A model author or converter working from Iceberg tables can supply a boolean field with
-two forms: an `ANSI_SQL` or `OSSIE_SQL_2026` expression as the portable definition, and a
+two forms: a top-level `sql` as the portable definition, and a
 `PYICEBERG` predicate alongside it where an equivalent predicate exists. A PyIceberg-based
 consumer can pass the latter string directly to a table scan as its `row_filter`, without
 translating SQL. This does not provide PyIceberg equivalents for arbitrary SQL expressions.
@@ -108,7 +108,7 @@ A boolean field carrying both its portable definition and its PyIceberg form:
 name: is_recent_emea_order
 datatype: Boolean
 expression:
-  dialects:
+  nonportable_dialects:
     - dialect: ANSI_SQL
       expression: order_date >= DATE '2026-01-01' AND region = 'EMEA'
     - dialect: PYICEBERG

@@ -27,56 +27,38 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: order_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: order_id
+          sql: order_id
         datatype: Integer
       - name: customer_id
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: customer_id
+          sql: customer_id
         datatype: Integer
 metrics:
   - name: sum_amount
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(sales.amount)
+      sql: SUM(sales.amount)
     datatype: Decimal
   - name: count_orders
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: COUNT(sales.order_id)
+      sql: COUNT(sales.order_id)
     datatype: Integer
   - name: distinct_customers
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: COUNT(DISTINCT sales.customer_id)
+      sql: COUNT(DISTINCT sales.customer_id)
     datatype: Integer
   - name: avg_amount
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: AVG(sales.amount)
+      sql: AVG(sales.amount)
     datatype: Decimal
   - name: min_amount
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: MIN(sales.amount)
+      sql: MIN(sales.amount)
     datatype: Decimal
   - name: max_amount
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: MAX(sales.amount)
+      sql: MAX(sales.amount)
     datatype: Decimal

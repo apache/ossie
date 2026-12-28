@@ -31,7 +31,7 @@ _EXTENSIONS = Path(__file__).parents[2] / "extensions"
 
 # (file, heading of the section whose table is the registry)
 _REGISTRIES = [
-    ("dialects.md", "## Known dialects"),
+    ("nonportable_dialects.md", "## Known dialects"),
     ("vendors.md", "## Known vendors"),
 ]
 

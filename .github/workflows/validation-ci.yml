@@ -22,7 +22,7 @@ name: Validation CI
 on:
   push:
     branches: ["main"]
-    paths:
+    paths: &validation_paths
       - "validation/**"
       - "python/**"
       - "core-spec/**"
@@ -30,8 +30,12 @@ on:
       - "ontology/**"
       - "examples/flights*.yaml"
       - "examples/sap_business_partner*.yaml"
+      - "examples/people*.yaml"
       - "examples/tpcds_semantic_model.yaml"
       - "examples/renamed_fields.yaml"
+      - "examples/dataset_sources.yaml"
+      - "examples/minimal.yaml"
+      - "examples/minimal.json"
       - "examples/foaf_owl_import.yaml"
       - ".github/workflows/validation-ci.yml"
       - "scripts/generate-spec-types.py"
@@ -39,21 +43,7 @@ on:
       - "scripts/tests/**"
   pull_request:
     branches: ["main"]
-    paths:
-      - "validation/**"
-      - "python/**"
-      - "core-spec/**"
-      - "extensions/**"
-      - "ontology/**"
-      - "examples/flights*.yaml"
-      - "examples/sap_business_partner*.yaml"
-      - "examples/tpcds_semantic_model.yaml"
-      - "examples/renamed_fields.yaml"
-      - "examples/foaf_owl_import.yaml"
-      - ".github/workflows/validation-ci.yml"
-      - "scripts/generate-spec-types.py"
-      - "scripts/audit-spec-changes.py"
-      - "scripts/tests/**"
+    paths: *validation_paths
 
 permissions:
   contents: read
@@ -76,10 +66,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.19"
 
+      # dev/release/verify-release.sh -t runs the steps below, except the run on
+      # the declared sqlglot minimum, from a source release archive. Keep the
+      # two lists in sync.
       - name: Run duplicate-key validator tests
         run: uv run validation/test_validate.py
 
@@ -96,7 +89,7 @@ jobs:
           uv run --with pytest --with pyyaml --with jsonschema --with "sqlglot==$minimum" -m pytest validation/tests/
 
       - name: Run shared Python model tests
-        run: uv run --with pytest --with jsonschema --with ./python -m pytest python/tests/
+        run: uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/
 
       - name: Run spec change audit tests
         run: uv run --with pytest -m pytest scripts/tests/
@@ -117,6 +110,12 @@ jobs:
       - name: Validate renamed-fields example
         run: uv run validation/validate.py examples/renamed_fields.yaml
 
+      - name: Validate dataset sources example
+        run: uv run validation/validate.py examples/dataset_sources.yaml
+
+      - name: Validate minimal examples
+        run: uv run validation/validate.py examples/minimal.yaml examples/minimal.json
+
       - name: Validate FOAF example
         run: uv run validation/validate.py examples/foaf_owl_import.yaml --schema ontology/ontology.json
 
@@ -125,3 +124,9 @@ jobs:
           uv run validation/validate.py examples/sap_business_partner.ontology.yaml --schema ontology/ontology.json
           uv run validation/validate.py examples/sap_business_partner.semantic_model.yaml
           uv run validation/validate.py examples/sap_business_partner.mapping.yaml --schema ontology/mapping.json
+
+      - name: Validate People examples
+        run: |
+          uv run validation/validate.py examples/people.ontology.yaml --schema ontology/ontology.json
+          uv run validation/validate.py examples/people.semantic_model.yaml
+          uv run validation/validate.py examples/people.mapping.yaml --schema ontology/mapping.json

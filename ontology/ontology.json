@@ -28,9 +28,9 @@
         "$ref": "#/$defs/Expression"
       },
       "uniqueItems": true,
-      "description": "Expressions that constrain the population of this ontology"
+      "description": "Expressions that constrain the population of this ontology; all of them must hold"
     },
-    "ontology": {
+    "concepts": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/OntologyComponent"
@@ -59,7 +59,7 @@
       }
     }
   },
-  "required": ["version", "name", "ontology"],
+  "required": ["version", "name", "concepts"],
   "additionalProperties": false,
   "$defs": {
     "Annotations": {
@@ -71,7 +71,7 @@
       "type": "object",
       "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept",
       "properties": {
-        "concept": {
+        "name": {
           "type": "string",
           "minLength": 1,
           "description": "Unique name of the concept defined by this component"
@@ -98,7 +98,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that define how this concept is derived"
+          "description": "Expressions that define how this concept is derived; each is an alternative rule, and their results are unioned"
         },
         "identify_by": {
           "type": "array",
@@ -115,7 +115,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that constrain the population of this concept"
+          "description": "Expressions that constrain the population of this concept; all of them must hold"
         },
         "relationships": {
           "type": "array",
@@ -133,7 +133,7 @@
           "description": "Optional global identifier for this concept, expressed as a full IRI or as a QName (prefix:local) resolved against the ontology-level 'prefixes' map."
         }
       },
-      "required": ["concept", "type"],
+      "required": ["name", "type"],
       "additionalProperties": false
     },
     "Expression": {
@@ -170,7 +170,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that define how this concept is derived"
+          "description": "Expressions that define how this relationship is derived; each is an alternative rule, and their results are unioned"
         },
         "requires": {
           "type": "array",
@@ -178,7 +178,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that constrain the population of this relationship"
+          "description": "Expressions that constrain the population of this relationship; all of them must hold"
         },
         "verbalizes": {
           "type": "array",

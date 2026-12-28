@@ -98,14 +98,14 @@ the first one does not already say.
 | `description` | string | No | Human-readable description |
 | `ai_context` | string/object | No | Additional context for AI tools |
 | `requires` | list | No | Expressions that constrain the population of this ontology; each must be non-empty and listed once |
-| `ontology` | list | Yes | Concepts and relationships they group that form this ontology |
+| `concepts` | list | Yes | Concepts and relationships they group that form this ontology |
 | `prefixes` | object | No | Namespace prefixes used to abbreviate [IRIs](#global-identifiers); each prefix's IRI must be non-empty |
 | `ontology_mappings` | list | No | Deprecated; accepted only so existing documents continue to validate. Write mappings as [mapping documents](#mapping-documents) instead |
 | `annotations` | object | No | Open set of annotations for data not covered by this spec (see [Annotations](#annotations)) |
 
-Each component of an ontology declares a concept and lists the relationships where that
-concept plays the first role. The concept's name is the value of the `concept` field, and
-the concept's remaining fields are declared alongside it.
+Each entry of `concepts` declares a concept and lists the relationships where that concept
+plays the first role. The concept's name is the value of the `name` field, and the concept's
+remaining fields are declared alongside it.
 
 ### Concepts
 
@@ -117,7 +117,7 @@ Concepts have the following schema:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `concept` | string | Yes | Unique name of this concept; must be non-empty |
+| `name` | string | Yes | Unique name of this concept; must be non-empty |
 | `type` | ConceptType | Yes | Entity type or value type |
 | `description` | string | No | Human-readable description |
 | `extends` | list | No | Names of this concept's supertypes; each must be non-empty and listed once |
@@ -144,11 +144,11 @@ implicitly extends the built-in concept `Any`.
 This ontology snippet:
 ```yaml
 name: EnterpriseOntology
-ontology:
-  - concept: SocialSecurityNr
+concepts:
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]
-  - concept: Employee
+  - name: Employee
     type: EntityType
     extends: [Person]
 ```
@@ -178,8 +178,8 @@ Each relationship is uniquely identified by prepending its declared name with th
 concept. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     identify_by: [ nr ]
     relationships:
@@ -221,8 +221,8 @@ using this schema:
 For instance, in:
 
 ```yaml
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     relationships:
       - name: files_married_joint
@@ -245,8 +245,8 @@ any additional role whose player's name does not distinguish it from other roles
 the same relationship. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Store
+concepts:
+  - name: Store
     type: EntityType
     relationships:
       - name: ships_to_in_days
@@ -301,8 +301,8 @@ relationship as a view whose objects or links are derived from those of other co
 relationships. For instance:
 
 ```yaml
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     relationships:
       - name: parent_of
@@ -347,12 +347,16 @@ explicitly or implicitly. If an expression evaluates to some object then that ob
 play the last role, and the expression must reference each of the other roles explicitly.
 If an expression does not evaluate to any object, then it must explicitly reference each role.
 
+The entries of a relationship's `derived_by` list are alternative rules, like the rules that
+define one predicate in datalog. Each entry derives links on its own, and the list derives the
+union of those links. Conditions that must hold together belong in one entry, joined by `AND`.
+
 A derived concept is one whose population is derived from that of its supertype concepts
 using one or more expressions. For instance:
 
 ```yaml
-ontology:
-  - concept: Employee
+concepts:
+  - name: Employee
     type: EntityType
     extends: [Person]
     derived_by: [ "EXISTS ( Person.earns )" ]
@@ -361,6 +365,11 @@ ontology:
 declares that the population of Employee is derived from the population of Person by
 classifying each Person who earns some salary as an Employee.
 
+A concept's `derived_by` entries are alternative rules as well: the derived population is the
+union of the objects that the individual entries select. Every derived object is also an object
+of each concept that the derived concept extends, because the derived concept is a subtype of
+each of them.
+
 ### Requires
 
 The requires list contains expressions that give additional semantics to a concept or relationship
@@ -368,8 +377,8 @@ by declaring conditions that must hold over their populations. When applied to a
 expression must reference the concept, as in:
 
 ```yaml
-ontology:
-  - concept: SocialSecurityNr
+concepts:
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]
     requires: [ "0 < SocialSecurityNr", "SocialSecurityNr <= 999999999" ]
@@ -379,8 +388,8 @@ When applied to a relationship, each expression must reference one or more roles
 relationship. For instance, in:
 
 ```yaml
-ontology:
-  - concept: Item
+concepts:
+  - name: Item
     type: EntityType
     relationships:
       - name: offers_in
@@ -399,6 +408,11 @@ ontology:
 
 the first expression requires any value that plays the `Amount` role to be positive while the second
 requires any item that has sales in some store to be offered in that store.
+
+Each entry of a `requires` list is a separate constraint, and all of them must hold: the entries
+combine by conjunction. This applies to the `requires` list of the ontology, of a concept, and of
+a relationship. To require that at least one of several conditions holds, write them in one entry,
+joined by `OR`.
 
 ### Global identifiers
 
@@ -423,8 +437,8 @@ name: OrganizationOntology
 prefixes:
   foaf: http://xmlns.com/foaf/0.1/
   org: http://www.w3.org/ns/org#
-ontology:
-  - concept: Agent
+concepts:
+  - name: Agent
     type: EntityType
     iri: foaf:Agent
     description: "A generic agent (person, organization, etc.)"
@@ -435,10 +449,10 @@ ontology:
           - concept: Homepage
         multiplicity: ManyToOne
         verbalizes: [ "{Agent} has {Homepage}" ]
-  - concept: Homepage
+  - name: Homepage
     type: ValueType
     extends: [String]
-  - concept: Organization
+  - name: Organization
     type: EntityType
     extends: [Agent]
     iri: http://www.w3.org/ns/org#Organization
@@ -478,8 +492,8 @@ prefixes:
   rdfs: "http://www.w3.org/2000/01/rdf-schema#"
   owl: "http://www.w3.org/2002/07/owl#"
   vs: "http://www.w3.org/2003/06/sw-vocab-status/ns#"
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     description: A person.
     iri: foaf:Person
@@ -524,7 +538,10 @@ Both `ontology_ref` and `semantic_model_ref` are references with the following s
 | `iri` | string | No | Where to resolve the referenced document from. A relative reference such as `./flights.ontology.yaml` is resolved against the mapping document's own location or base IRI; an absolute IRI identifies the location directly. May be omitted where a catalog resolves documents by `name`. Must be non-empty when present |
 
 A mapping document references exactly one ontology and exactly one semantic model. When more than
-one semantic model maps to an ontology, each mapping is its own document.
+one semantic model maps to an ontology, each mapping is its own document. A semantic model and an
+ontology are related by at most one mapping document, so a consumer never chooses between two
+mappings of the same model to the same ontology. Two mapping documents relate the same pair when
+their `ontology_ref` and `semantic_model_ref` have the same `name`.
 
 A mapping document is recognized by the combination of `concept_mappings`, `ontology_ref`, and
 `semantic_model_ref`. These reference keys do not overlap with the root keys of ontology or
@@ -538,9 +555,8 @@ list (`OntologyMap` in `ontology.json`), each carrying a complete
 [core document](../core-spec/spec.md#semantic-model), with its own `version`, `name`, and at
 least one dataset, as its `semantic_model`. That list is still accepted so existing documents
 continue to validate, but it is deprecated and will be removed in a future version. New mappings
-should be written as mapping documents. Parser and converter support for standalone mapping
-documents is not yet available and will be added separately; until then, use embedded mappings
-when a tool requires them.
+should be written as mapping documents; use embedded mappings only when a converter or tool has
+not yet adopted standalone mapping documents.
 
 ### Concept mappings
 
@@ -573,12 +589,12 @@ When the concept is a value type or an entity type with a simple identifier, the
 a SQL expression. For instance, given this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: SocialSecurityNr
+concepts:
+  - name: SocialSecurityNr
     type: ValueType
     extends: [ Integer ]
     requires: [ "0 < SocialSecurityNr", "SocialSecurityNr <= 999999999" ]
-  - concept: Person
+  - name: Person
     type: EntityType
     identify_by: [ nr ]
     relationships:
@@ -589,7 +605,7 @@ ontology:
         verbalizes: [ "{Person} is identified by {SocialSecurityNr}" ]
 ```
 
-an object mapping that computes `SocialSecurityNumber` values would use a SQL expression to retrieve or
+an object mapping that computes `SocialSecurityNr` values would use a SQL expression to retrieve or
 stitch together an integer value and check that the value satisfies the constraints on that concept.
 
 Because `Person` uses a simple identifier -- one that involves one relationship that uses some
@@ -621,8 +637,8 @@ Referent mappings have the following schema:
 For instance, consider this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: OrderLineItem
+concepts:
+  - name: OrderLineItem
     type: EntityType
     identify_by: [ "nr", "order" ]
     requires: [ "OrderLineItem.nr", "OrderLineItem.order" ]
@@ -654,8 +670,8 @@ concept_mappings:
 
 contains a single object mapping that uses two referent mappings, which use:
 1. an expression to map the `L_LINENUMBER` field to `LineNr` values to provide to the `nr` relationship, and
-2. a nested referent mapping that maps to `Order` objects to provide to the `order` relationship.
-The nested referent mapping is needed because `Order` is an entity type.
+2. a nested referent mapping that maps to `CustOrder` objects to provide to the `order` relationship.
+The nested referent mapping is needed because `CustOrder` is an entity type.
 
 #### Link mappings
 
@@ -683,8 +699,8 @@ relationship, and so forth.
 For instance, this ontology snippet:
 
 ```yaml
-ontology:
-  - concept: Item
+concepts:
+  - name: Item
     type: EntityType
     identify_by: [ nr ]
     relationships:
@@ -745,6 +761,10 @@ though `Store` plays a role in three of the relationships.
 ## Version History
 
 - **0.3.0.dev0** (Unreleased; started as 0.2.0.dev0 on 2026-05-29): Basic support for ontologies and logical schema mappings
+  - Breaking: the root `ontology` list is renamed to `concepts`.
+  - Breaking: a concept declares its name in `name`, not `concept`, like relationships, roles
+    and the ontology itself. `concept` keeps its meaning wherever it refers to a concept: a role's
+    player, and the concept a concept mapping or object mapping maps to.
   - Breaking: each ontology map's `semantic_model` now requires its own `version`.
   - Breaking: names, IRIs, prefix IRIs and expressions can no longer be empty strings.
   - Breaking: `extends`, `identify_by`, `verbalizes`, and `requires` and `derived_by` wherever
@@ -753,7 +773,8 @@ though `Store` plays a role in three of the relationships.
   - Schema mappings from one or more logical models into an ontology
   - Optional IRIs on concepts and relationships, with namespace prefixes declared at the top level
   - Mapping documents (`ontology/mapping.json`) that reference one ontology and one semantic
-    model; embedded `ontology_mappings` is deprecated
+    model, with at most one mapping document per semantic model and ontology; embedded
+    `ontology_mappings` is deprecated
   - `annotations` on the ontology root, concepts, relationships, and roles for carrying
     data not covered by the core spec (e.g. when importing from OWL/RDF)
 

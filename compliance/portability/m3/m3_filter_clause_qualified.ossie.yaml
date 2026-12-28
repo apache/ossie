@@ -28,20 +28,14 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: status
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: status
+          sql: status
         datatype: String
 metrics:
   - name: completed_amount
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(sales.amount) FILTER (WHERE sales.status = 'completed')
+      sql: SUM(sales.amount) FILTER (WHERE sales.status = 'completed')
     datatype: Decimal

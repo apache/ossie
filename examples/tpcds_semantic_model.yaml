@@ -52,8 +52,7 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "sale date"
-            - "transaction date"
+            - "sale date key"
 
       - name: ss_item_sk
         expression:
@@ -64,8 +63,8 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "product"
-            - "item"
+            - "item key"
+            - "product key"
 
       - name: ss_ticket_number
         expression:
@@ -84,8 +83,7 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "customer"
-            - "buyer"
+            - "customer key"
 
       - name: ss_store_sk
         expression:
@@ -96,8 +94,7 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "store"
-            - "location"
+            - "store key"
 
       - name: ss_quantity
         expression:
@@ -117,7 +114,7 @@ datasets:
         ai_context:
           synonyms:
             - "unit price"
-            - "price"
+            - "sales price"
 
       - name: ss_ext_sales_price
         expression:
@@ -136,7 +133,7 @@ datasets:
         datatype: Decimal
         ai_context:
           synonyms:
-            - "profit"
+            - "profit per sale"
             - "margin"
 
     # Dataset-scoped metric: aggregates this dataset's own declared field by
@@ -181,6 +178,8 @@ datasets:
           synonyms:
             - "date"
             - "calendar date"
+            - "sale date"
+            - "transaction date"
 
       - name: d_year
         expression:
@@ -374,7 +373,7 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "price"
+            - "current price"
             - "list price"
 
   # Dimension table: Store
@@ -433,7 +432,7 @@ datasets:
         ai_context:
           synonyms:
             - "city"
-            - "location"
+            - "store location"
 
       - name: s_state
         expression:
@@ -521,7 +520,6 @@ metrics:
       synonyms:
         - "net profit"
         - "total earnings"
-        - "profit"
 
   - name: customer_lifetime_value
     expression:

@@ -85,4 +85,5 @@ CREATE TABLE stores.store_returns (
 
 INSERT INTO stores.store_returns VALUES
   ('SR1', 'I1', 'D2023',  10),
-  ('SR2', 'I2', 'D2024a',  5);
+  ('SR2', 'I2', 'D2024a',  5),
+  ('SR3', 'I9', 'D2024a', 20);

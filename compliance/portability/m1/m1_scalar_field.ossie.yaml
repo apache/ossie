@@ -30,20 +30,14 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: amount_with_tax
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount * 1.1
+          sql: amount * 1.1
         datatype: Decimal
 metrics:
   - name: total_amount
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: SUM(sales.amount)
+      sql: SUM(sales.amount)
     datatype: Decimal

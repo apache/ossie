@@ -28,25 +28,17 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: region
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: region
+          sql: region
         datatype: String
       - name: pct_of_total
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount / SUM(amount) OVER ()
+          sql: amount / SUM(amount) OVER ()
         datatype: Decimal
       - name: pct_of_region
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount / SUM(amount) OVER (PARTITION BY region)
+          sql: amount / SUM(amount) OVER (PARTITION BY region)
         datatype: Decimal

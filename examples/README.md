@@ -27,8 +27,8 @@ Semantic models are standalone documents. `version` and the model properties are
 
 - [`minimal.yaml`](minimal.yaml) and [`minimal.json`](minimal.json) contain the same small semantic model in YAML and JSON. The model has one dataset, one field, one primary key, and one model-scoped metric.
 - [`tpcds_semantic_model.yaml`](tpcds_semantic_model.yaml) is a complete semantic model for TPC-DS.
-- [`structured_source_semantic_model.yaml`](structured_source_semantic_model.yaml) shows a dataset backed directly by Parquet files using a structured `source`.
 - [`renamed_fields.yaml`](renamed_fields.yaml) shows a field whose semantic name differs from its source column name. Keys, relationships, and metric expressions use the field name.
+- [`dataset_sources.yaml`](dataset_sources.yaml) shows string, structured table, and structured file-backed sources.
 
 ## Ontology and mappings
 
@@ -36,6 +36,7 @@ Semantic models are standalone documents. `version` and the model properties are
 - [`flights.semantic_model.yaml`](flights.semantic_model.yaml) is the semantic model referenced by the flights mapping.
 - [`flights.mapping.yaml`](flights.mapping.yaml) and [`sap_business_partner.mapping.yaml`](sap_business_partner.mapping.yaml) are mapping documents validated against [`ontology/mapping.json`](../ontology/mapping.json).
 - [`sap_business_partner.ontology.yaml`](sap_business_partner.ontology.yaml) and [`sap_business_partner.semantic_model.yaml`](sap_business_partner.semantic_model.yaml) are the ontology and semantic model for the SAP example.
+- [`people.ontology.yaml`](people.ontology.yaml), [`people.semantic_model.yaml`](people.semantic_model.yaml), and [`people.mapping.yaml`](people.mapping.yaml) are a small HR example: employees, departments, a reporting line where `Employee` plays both roles, and employee exits.
 
 ## Validation
 

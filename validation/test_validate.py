@@ -111,8 +111,16 @@ class UniqueKeyLoaderTest(unittest.TestCase):
         )
         loaded = self.load(content)
 
-        self.assertEqual(loaded, yaml.safe_load(content))
-        self.assertEqual(loaded["dataset"], {"name": "orders", "source": "production.orders"})
+        # PyYAML 6.0.5 keeps only the last of repeated merge keys; this loader merges them all.
+        self.assertEqual(
+            loaded,
+            {
+                "first": {"source": "staging.orders", "name": "orders"},
+                "second": {"source": "production.orders"},
+                "dataset": {"source": "production.orders", "name": "orders"},
+                "reused": {"source": "production.orders", "name": "orders"},
+            },
+        )
         self.assertIs(loaded["dataset"], loaded["reused"])
 
     def test_preserves_merge_precedence(self):
@@ -521,7 +529,7 @@ class ValidatorIntegrationTest(unittest.TestCase):
                                 {
                                     "name": "customer_id",
                                     "expression": {
-                                        "dialects": [
+                                        "nonportable_dialects": [
                                             {
                                                 "dialect": "ANSI_SQL",
                                                 "expression": "customer_id",
@@ -532,7 +540,7 @@ class ValidatorIntegrationTest(unittest.TestCase):
                                 {
                                     "name": "region_id",
                                     "expression": {
-                                        "dialects": [
+                                        "nonportable_dialects": [
                                             {
                                                 "dialect": "ANSI_SQL",
                                                 "expression": "region_id",
@@ -549,12 +557,12 @@ class ValidatorIntegrationTest(unittest.TestCase):
                             "fields": [
                                 {
                                     "name": "id",
-                                    "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]},
+                                    "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]},
                                 },
                                 {
                                     "name": "region_id",
                                     "expression": {
-                                        "dialects": [
+                                        "nonportable_dialects": [
                                             {
                                                 "dialect": "ANSI_SQL",
                                                 "expression": "region_id",
@@ -587,7 +595,7 @@ class ValidatorIntegrationTest(unittest.TestCase):
                     self.assertIn("Validation PASSED", result.stdout)
 
     def test_root_dialects_and_vendors_are_rejected(self):
-        # Dialects and vendors belong under expression.dialects and nonportable_extensions,
+        # Dialects and vendors belong under expression.nonportable_dialects and nonportable_extensions,
         # not alongside the model properties at the document root.
         result = self.run_validator(
             "version: 0.3.0.dev0\n"

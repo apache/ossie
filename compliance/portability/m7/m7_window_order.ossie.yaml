@@ -21,7 +21,7 @@
 # rank orders DESC without NULLS FIRST or NULLS LAST, so it alone relies on the
 # default placement expression_language.md sets for OSSIE_SQL_2026 (#587: NULL
 # sorts as the largest value, first for DESC). That default applies to
-# OSSIE_SQL_2026 only, so this rung is authored in it. The fields are window
+# OSSIE_SQL_2026 only, so this rung is authored in it, in the top-level sql. The fields are window
 # expressions over sibling columns of their own dataset.
 version: "0.3.0.dev0"
 name: m7_sales
@@ -32,31 +32,21 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: order_date
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: order_date
+          sql: order_date
         datatype: Date
       - name: prior_order_amount
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: LAG(amount) OVER (ORDER BY order_date NULLS LAST)
+          sql: LAG(amount) OVER (ORDER BY order_date NULLS LAST)
         datatype: Decimal
       - name: running_total_amount
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: SUM(amount) OVER (ORDER BY order_date NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+          sql: SUM(amount) OVER (ORDER BY order_date NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
         datatype: Decimal
       - name: amount_rank
         expression:
-          dialects:
-            - dialect: OSSIE_SQL_2026
-              expression: RANK() OVER (ORDER BY amount DESC)
+          sql: RANK() OVER (ORDER BY amount DESC)
         datatype: Integer

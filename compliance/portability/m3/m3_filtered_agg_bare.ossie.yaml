@@ -32,20 +32,14 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: status
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: status
+          sql: status
         datatype: String
     metrics:
       - name: completed_amount
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: SUM(CASE WHEN status = 'completed' THEN amount END)
+          sql: SUM(CASE WHEN status = 'completed' THEN amount END)
         datatype: Decimal
