@@ -214,6 +214,7 @@ NON_SQL_DIALECTS = {
     "SPARQL",
     "PYICEBERG",
     "OMNI",
+    "QLIK_EXPRESSION",
 }
 
 # Every dialect token this validator knows, for close-match suggestions on a typo.
@@ -2120,6 +2121,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if not node.args.get("expressions"):
                 return f"[SQL] {context}: IN list must contain at least one value"
 
+    # SQLGlot supplies WHERE even for FILTER (predicate). A postfix FILTER
+    # follows a closing parenthesis, unlike a function named FILTER.
+    for i in range(1, len(tokens) - 2):
+        if (
+            tokens[i].token_type == TokenType.FILTER
+            and tokens[i - 1].token_type == TokenType.R_PAREN
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and tokens[i + 2].token_type != TokenType.WHERE
+        ):
+            return f"[SQL] {context}: FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)"
+
     # SQLGlot drops missing entries from lists, so inspect the original
     # tokens. Only look before commas: a trailing comma is a separate case.
     for i, token in enumerate(tokens):
@@ -2144,6 +2156,12 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
                 continue
             if node.args.get("this") is None and not node.args.get("expressions"):
                 return f"[SQL] {context}: DISTINCT requires an argument"
+
+    # sqlglot drops an empty PARTITION BY, leaving the same window as
+    # OVER () or OVER (ORDER BY ...). An omitted clause is valid.
+    for keyword, following in zip(tokens, tokens[1:], strict=False):
+        if keyword.token_type == TokenType.PARTITION_BY and following.token_type in (TokenType.R_PAREN, TokenType.ORDER_BY):
+            return f"[SQL] {context}: PARTITION BY requires at least one expression"
 
     # The portable frameClause ends at the last bound, even for EXCLUDE NO OTHERS.
     for frame in tree.find_all(exp.WindowSpec):
@@ -2211,6 +2229,24 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             bound = frame.args.get(key)
             if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
                 return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
+
+    # sqlglot supplies the separator in "x BETWEEN 1 5". Each predicate,
+    # boolean AND and two-bound frame needs its own AND in the source.
+    # Counting all three keeps a later conjunction from masking the omission.
+    if tokens and tree.find(exp.Between) is not None:
+        required = sum(1 for _ in tree.find_all(exp.And, exp.Between))
+        required += sum(frame.args.get("end") is not None for frame in tree.find_all(exp.WindowSpec))
+        # sqlglot builds exp.And for an unqualified "AND"(a, b) call, which
+        # consumes no AND token. Qualified calls stay anonymous functions.
+        required -= sum(
+            token.token_type == TokenType.IDENTIFIER
+            and token.text.upper() == "AND"
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and (i == 0 or tokens[i - 1].token_type != TokenType.DOT)
+            for i, token in enumerate(tokens[:-1])
+        )
+        if sum(token.token_type == TokenType.AND for token in tokens) < required:
+            return f"[SQL] {context}: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
 
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"

@@ -1180,6 +1180,12 @@ def test_pyiceberg_is_skipped_rather_than_parsed_as_sql() -> None:
     assert "PYICEBERG" not in _VALIDATE.SQLGLOT_DIALECTS
 
 
+def test_qlik_expression_is_skipped_rather_than_parsed_as_sql() -> None:
+    # Qlik expressions are not SQL.
+    assert "QLIK_EXPRESSION" in _VALIDATE.NON_SQL_DIALECTS
+    assert "QLIK_EXPRESSION" not in _VALIDATE.SQLGLOT_DIALECTS
+
+
 def _registered_dialects() -> set[str]:
     """Return the tokens in the table of extensions/nonportable_dialects.md."""
     registry = Path(__file__).parents[2] / "extensions" / "nonportable_dialects.md"
@@ -1319,6 +1325,7 @@ def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
         ("ARRAY[1, 2]", "POSTGRES"),
         ("x[1]", "POSTGRES"),
         ("{'a': 1}", "POSTGRES"),
+        ("SUM(amount) FILTER (amount > 0)", "DUCKDB"),
         ("x LIKE 'a!%' ESCAPE '!'", "POSTGRES"),
         ("*", "POSTGRES"),
         ("t.*", "POSTGRES"),
@@ -1383,11 +1390,33 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    "expression",
+    [
+        "FILTER(a, b)",
+        "COALESCE(FILTER(a, b), 0)",
+        "SUM(x) FILTER (/* predicate */ WHERE filter > 0)",
+        "COUNT(*) FILTER (WHERE name = ') FILTER (x)')",
+    ],
+)
+def test_portable_filter_distinguishes_the_clause_from_names_and_strings(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     ("expression", "detail"),
     [
         ("order_date + INTERVAL '7 days'", "INTERVAL is not part of OSSIE_SQL_2026"),
         ("DATE_ADD(d, INTERVAL 7 DAY)", "INTERVAL is not part of OSSIE_SQL_2026"),
         ("INTERVAL '7 days'", "INTERVAL is not part of OSSIE_SQL_2026"),
+        (
+            "COUNT(*) FILTER (WHERE a) + SUM(x) filter (/* WHERE */ (x > 0))",
+            "FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)",
+        ),
+        (
+            'COUNT(*) FILTER ("where" > 0)',
+            "FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)",
+        ),
         ("x IN ()", "IN list must contain at least one value"),
         ("x NOT IN ()", "IN list must contain at least one value"),
         ("a b", "expected an expression, found an alias"),
@@ -1536,6 +1565,8 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         "interval-add",
         "date-add-interval",
         "bare-interval",
+        "second-filter-without-where",
+        "filter-quoted-where",
         "empty-in",
         "empty-not-in",
         "juxtaposition",
@@ -1814,6 +1845,55 @@ def test_accepts_a_portable_window_function_with_over(expression: str) -> None:
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    "expression",
+    [
+        "x BETWEEN 1 5",
+        "x NOT BETWEEN 1 /* AND */ 5",
+        "x between 1 5 and flag",
+        "x BETWEEN 'AND' z OR y BETWEEN 2 AND 3",
+        "x BETWEEN (a AND b) TRUE",
+        'x BETWEEN 1 5 OR "AND"(a, b)',
+        'x BETWEEN 1 5 OR "AND" = 1',
+        "x BETWEEN 1 5 OR active AND (a OR b)",
+        'x BETWEEN 1 5 OR schema."AND"(a, b)',
+        'x BETWEEN 1 5 OR "and"(a AND b, c)',
+        'x BETWEEN 1 5 OR "OTHER"(a, b)',
+        "SUM(CASE WHEN x BETWEEN 1 5 THEN x END)",
+        "SUM(x) OVER (ORDER BY x BETWEEN 1 5 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+    ],
+)
+def test_between_predicate_requires_and(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x NOT BETWEEN 1 /* low */ and 5 AND y BETWEEN 2 AND 3",
+        "x BETWEEN (a AND b) AND TRUE",
+        "x BETWEEN (CASE WHEN a AND b THEN 1 ELSE 2 END) AND 5",
+        "SUM(x) OVER (ORDER BY x BETWEEN 1 AND 5 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY x BETWEEN 1 AND 5 ROWS 1 PRECEDING)",
+        'x BETWEEN 1 AND 5 OR "AND"(a, b)',
+        'x BETWEEN 1 AND 5 OR "and"(a, b)',
+        '"And" /* call */ (a, "AND"(b, c)) AND x NOT BETWEEN 1 AND 5',
+        'x BETWEEN 1 AND 5 OR "AND"(a AND b, c)',
+    ],
+)
+def test_between_predicate_keeps_its_own_and(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_between_separator_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("x BETWEEN 1 5", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     "frame",
     [
         "ROWS BETWEEN 1 PRECEDING AND t.following",
@@ -1942,6 +2022,36 @@ def test_groups_frame_without_a_bound_is_reported_as_groups() -> None:
 @pytest.mark.parametrize("dialect", ["POSTGRES", "DUCKDB", "DATABRICKS", "SNOWFLAKE", "BIGQUERY", "TSQL"])
 def test_window_frame_bounds_are_unchanged_in_other_dialects(expression: str, dialect: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x) OVER (PARTITION BY)",
+        "SUM(x) OVER (partition by /* key */ ORDER BY y)",
+        "ROW_NUMBER() OVER (PARTITION BY ORDER BY y ROWS 1 PRECEDING)",
+        "SUM(x) OVER (PARTITION BY a) + AVG(y) OVER (PARTITION BY /* missing */)",
+    ],
+)
+def test_partition_by_requires_a_key(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: PARTITION BY requires at least one expression"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "window",
+    ["", "ORDER BY y", "PARTITION BY rows", 'PARTITION BY "order by"', "PARTITION BY x, y ORDER BY z"],
+)
+def test_window_without_partition_or_with_keys(window: str) -> None:
+    assert _VALIDATE.validate_sql_expression(f"SUM(x) OVER ({window})", "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_partition_key_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("SUM(x) OVER (PARTITION BY)", "DUCKDB", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")

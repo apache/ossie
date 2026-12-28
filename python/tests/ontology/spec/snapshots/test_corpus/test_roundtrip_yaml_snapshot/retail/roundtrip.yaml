@@ -1,0 +1,1256 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: 0.3.0.dev0
+name: RETAIL_REFACTORED
+description: Retail ontology with employees, stores, products, transactions, orders,
+  payments, and weekly sales facts.
+concepts:
+- name: Payment
+  type: EntityType
+  description: Order Payment.
+  identify_by:
+  - id
+  relationships:
+  - name: id
+    roles:
+    - concept: PaymentId
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Payment} is identified by {PaymentId}'
+  - name: type
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Payment} has type {String}'
+  - name: amount
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Payment} has amount {Decimal}'
+- name: CashPayment
+  type: EntityType
+  description: Payment made in cash.
+  extends:
+  - Payment
+  derived_by:
+  - Payment.type == 'cash'
+  relationships:
+  - name: cashReceived
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{CashPayment} has cash received {Decimal}'
+  - name: change
+    roles:
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{CashPayment} has change {Decimal}'
+- name: CardPayment
+  type: EntityType
+  description: Payment made by card.
+  extends:
+  - Payment
+  derived_by:
+  - Payment.type == 'card'
+  relationships:
+  - name: cardNumber
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{CardPayment} has card number {String}'
+  - name: cardHolderName
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{CardPayment} has card holder name {String}'
+- name: OrderLineItem
+  type: EntityType
+  description: LineItem in an Order.
+  identify_by:
+  - order
+  - nr
+  relationships:
+  - name: order
+    roles:
+    - concept: Order
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} belongs to {Order}'
+  - name: nr
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has line item number {Integer}'
+  - name: lineitem_extended_price
+    description: Extended price for the line item.
+    roles:
+    - concept: Decimal
+      name: lineitem_extended_price
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has extended price {Decimal:lineitem_extended_price}'
+  - name: lineitem_discount
+    description: Discount factor applied to the line.
+    roles:
+    - concept: Decimal
+      name: lineitem_discount
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{OrderLineItem} has discount factor {Decimal:lineitem_discount}'
+  - name: net_revenue
+    description: The net extended price of the order line after discount, but before
+      tax.
+    roles:
+    - concept: Decimal
+      name: net_revenue
+    multiplicity: ManyToOne
+    derived_by:
+    - extended_price == OrderLineItem.lineitem_extended_price AND discount == OrderLineItem.lineitem_discount
+      AND net_revenue == extended_price * (1 - discount)
+    verbalizes:
+    - '{OrderLineItem} has net revenue {Decimal:net_revenue}'
+  - name: discounted_amount
+    description: The amount paid after subtracting the discount from the extended
+      price.
+    roles:
+    - concept: Amount
+      name: discounted_amount
+    multiplicity: ManyToOne
+    derived_by:
+    - discounted_amount == Amount(OrderLineItem.lineitem_extended_price - OrderLineItem.lineitem_discount)
+    verbalizes:
+    - '{OrderLineItem} has discounted amount {Amount:discounted_amount}'
+- name: Order
+  type: EntityType
+  description: Order in a Store.
+  identify_by:
+  - nr
+  relationships:
+  - name: nr
+    roles:
+    - concept: OrderNr
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Order} is identified by {OrderNr}'
+  - name: orderDate
+    roles:
+    - concept: Date
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Order} has {Date}'
+- name: Transaction
+  type: EntityType
+  description: Transaction registered by a point-of-sale terminal.
+  identify_by:
+  - nr
+  relationships:
+  - name: nr
+    roles:
+    - concept: TransactionNr
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Transaction} is identified by {TransactionNr}'
+  - name: registeredBy
+    roles:
+    - concept: Terminal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Transaction} is registered by {Terminal}'
+  - name: returns
+    roles:
+    - concept: Item
+    - concept: Amount
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Transaction} refunds {Item} for {Amount}'
+  - name: sales
+    roles:
+    - concept: Item
+    - concept: Amount
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Transaction} sells {Item} for {Amount}'
+  - name: transactionTerminalStore
+    roles:
+    - concept: Terminal
+    - concept: Store
+    derived_by:
+    - Transaction.registeredBy(Terminal) AND Terminal.deployedTo(Store)
+    verbalizes:
+    - '{Transaction} registered at {Terminal} deployed to {Store}'
+  - name: storeNrViaBinaryChain
+    roles:
+    - concept: StoreNr
+      name: store_nr
+    multiplicity: ManyToOne
+    derived_by:
+    - store_nr == Transaction.registeredBy(Terminal).deployedTo.nr
+    verbalizes:
+    - '{Transaction} was registered at a terminal deployed to store {StoreNr:store_nr}'
+  - name: storeNrViaTernaryChain
+    roles:
+    - concept: StoreNr
+      name: store_nr
+    multiplicity: ManyToOne
+    derived_by:
+    - store_nr == Transaction.transactionTerminalStore(Terminal).nr
+    verbalizes:
+    - '{Transaction} occurred at store {StoreNr:store_nr}'
+  - name: transactionRegion
+    roles:
+    - concept: Region
+    multiplicity: ManyToOne
+    derived_by:
+    - Transaction.registeredBy(Terminal) AND Terminal.deployedTo(Store) AND Store.storeToRegion(Region)
+    verbalizes:
+    - '{Transaction} occurred in {Region}'
+  - name: transactionStoreManager
+    roles:
+    - concept: Employee
+    multiplicity: ManyToOne
+    derived_by:
+    - Transaction.registeredBy(Terminal) AND Terminal.deployedTo(Store) AND Store.storeToManager(Employee)
+    verbalizes:
+    - '{Transaction} associated with store manager {Employee}'
+- name: Terminal
+  type: EntityType
+  description: A point-of-sale terminal for conducting retail transactions.
+  identify_by:
+  - id
+  relationships:
+  - name: id
+    roles:
+    - concept: RegisterId
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Terminal} is identified by {RegisterId}'
+  - name: deployedTo
+    roles:
+    - concept: Store
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Terminal} is deployed to {Store}'
+- name: Store
+  type: EntityType
+  description: Physical store that offers items for sale to the public.
+  identify_by:
+  - nr
+  relationships:
+  - name: nr
+    roles:
+    - concept: StoreNr
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Store} is identified by {StoreNr}'
+  - name: storeToManager
+    roles:
+    - concept: Employee
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Store} is managed by {Employee}'
+  - name: storeToRegion
+    roles:
+    - concept: Region
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Store} belongs to {Region}'
+  - name: avgReturns
+    roles:
+    - concept: Item
+    - concept: Amount
+      name: amt
+    multiplicity: ManyToOne
+    derived_by:
+    - amt == AVG[Amount WHERE Transaction.registeredBy(Terminal) AND Transaction.returns(Transaction,
+      Item, Amount) AND Terminal.deployedTo(Store) GROUP BY Item, Store]
+    verbalizes:
+    - '{Store} reports returns of {Item} for average {Amount:amt}'
+  - name: avgReturnsWithMarkup
+    roles:
+    - concept: Item
+    - concept: Amount
+      name: amt
+    multiplicity: ManyToOne
+    derived_by:
+    - amt == Amount(AVG[Amount WHERE Transaction.registeredBy(Terminal) AND Transaction.returns(Transaction,
+      Item, Amount) AND Terminal.deployedTo(Store) GROUP BY Item, Store] * 1.1)
+    verbalizes:
+    - '{Store} reports returns of {Item} for 10%-marked-up average {Amount:amt}'
+- name: Region
+  type: EntityType
+  description: Region of a country.
+  identify_by:
+  - name
+  relationships:
+  - name: name
+    roles:
+    - concept: RegionName
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Region} is identified by {RegionName}'
+- name: Class
+  type: EntityType
+  description: Class of the Product.
+  identify_by:
+  - nr
+  relationships:
+  - name: nr
+    roles:
+    - concept: ClassNr
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Class} is identified by {ClassNr}'
+  - name: classToCategory
+    roles:
+    - concept: Category
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Class} is part of {Category}'
+  - name: classToLabel
+    roles:
+    - concept: ClassLabel
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Class} has {ClassLabel}'
+- name: ClassLabel
+  type: EntityType
+  description: ClassLabel of the Product.
+  identify_by:
+  - name
+  relationships:
+  - name: name
+    roles:
+    - concept: ClassLabelName
+    multiplicity: OneToOne
+    verbalizes:
+    - '{ClassLabel} is identified by {ClassLabelName}'
+- name: Category
+  type: EntityType
+  description: Category of the Product.
+  identify_by:
+  - name
+  relationships:
+  - name: name
+    roles:
+    - concept: CategoryName
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Category} is identified by {CategoryName}'
+- name: Item
+  type: EntityType
+  description: An item for sale at a retailer.
+  identify_by:
+  - upc
+  relationships:
+  - name: upc
+    roles:
+    - concept: UniversalProductCode
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Item} is identified by {UniversalProductCode}'
+  - name: description
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Item} has description {String}'
+  - name: itemToClass
+    roles:
+    - concept: Class
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Item} is grouped by {Class}'
+  - name: weekly_sales
+    roles:
+    - concept: Store
+    - concept: Integer
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Item} sold at {Store} in week {Integer} for {Decimal}'
+  - name: weekly_gross_sales
+    roles:
+    - concept: Store
+    - concept: Integer
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Item} sold at {Store} in week {Integer} for gross {Decimal}'
+  - name: weekly_gross_returns
+    roles:
+    - concept: Store
+    - concept: Integer
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Item} returned at {Store} in week {Integer} for {Decimal}'
+  - name: weekly_net_revenue
+    roles:
+    - concept: Store
+    - concept: Integer
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Item} sold at {Store} in week {Integer} for net {Decimal}'
+  - name: item_store_sales
+    roles:
+    - concept: Store
+    - concept: Decimal
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Item} sold at {Store} for total {Decimal}'
+- name: Employee
+  type: EntityType
+  description: Employee of the company.
+  identify_by:
+  - nr
+  relationships:
+  - name: nr
+    roles:
+    - concept: EmployeeNr
+    multiplicity: OneToOne
+    verbalizes:
+    - '{Employee} is identified by {EmployeeNr}'
+  - name: reportsTo
+    roles:
+    - concept: Employee
+      name: mgr
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employee} reports to {Employee:mgr}'
+  - name: firstName
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employee} has first name {String}'
+  - name: lastName
+    roles:
+    - concept: String
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Employee} has last name {String}'
+- name: PermanentEmployee
+  type: EntityType
+  description: Employee with indefinite contract.
+  extends:
+  - Employee
+  relationships:
+  - name: salary
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{PermanentEmployee} has monthly salary {Integer}'
+- name: Contractor
+  type: EntityType
+  description: Employee with temporary contract.
+  extends:
+  - Employee
+  relationships:
+  - name: hourlyRate
+    roles:
+    - concept: Integer
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Contractor} is paid hourly {Integer}'
+- name: PaymentId
+  type: ValueType
+  description: Unique id for a Payment.
+  extends:
+  - Integer
+- name: OrderNr
+  type: ValueType
+  description: Unique id for an Order.
+  extends:
+  - Integer
+- name: RegionName
+  type: ValueType
+  description: Unique name for a Region.
+  extends:
+  - String
+- name: ClassLabelName
+  type: ValueType
+  description: Unique name for a ClassLabel.
+  extends:
+  - String
+- name: CategoryName
+  type: ValueType
+  description: Unique name for a Category.
+  extends:
+  - String
+- name: ClassNr
+  type: ValueType
+  description: Unique number generated for Class.
+  extends:
+  - Integer
+- name: UniversalProductCode
+  type: ValueType
+  description: 12-digit number used for tracking trade items.
+  extends:
+  - Integer
+  requires:
+  - 0 < UniversalProductCode AND UniversalProductCode <= 999999999999
+- name: TransactionNr
+  type: ValueType
+  description: Unique transaction number generated by a point-of-sale terminal.
+  extends:
+  - Integer
+  requires:
+  - TransactionNr > 0
+- name: StoreNr
+  type: ValueType
+  description: Unique identifier for a physical store.
+  extends:
+  - Integer
+- name: RegisterId
+  type: ValueType
+  description: Unique identifier for point-of-sale terminals (cash registers).
+  extends:
+  - Integer
+  requires:
+  - RegisterId > 0
+- name: EmployeeNr
+  type: ValueType
+  description: Unique company-assigned employee number.
+  extends:
+  - Integer
+  requires:
+  - EmployeeNr > 0
+- name: Amount
+  type: ValueType
+  description: Amount of money exchanged in return for some item(s).
+  extends:
+  - Decimal
+ontology_mappings:
+- name: retail_refactored_mapping
+  semantic_model:
+    version: 0.3.0.dev0
+    name: Retail refactored semantic model
+    datasets:
+    - name: EMPLOYEES
+      source: DB.SCHEMA.EMPLOYEES
+      fields:
+      - name: empNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: empNr
+        datatype: Integer
+      - name: lastName
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: lastName
+        datatype: String
+      - name: firstName
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: firstName
+        datatype: String
+      - name: mgr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: mgr
+        datatype: Integer
+      - name: addr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: addr
+      - name: city
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: city
+      - name: state
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: state
+      - name: zip
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: zip
+    - name: CONTRACTORS
+      source: DB.SCHEMA.CONTRACTORS
+      fields:
+      - name: empNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: empNr
+        datatype: Integer
+      - name: hourlyRate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: hourlyRate
+        datatype: Integer
+    - name: PERMANENT_EMPLOYEES
+      source: DB.SCHEMA.PERMANENT_EMPLOYEES
+      fields:
+      - name: empNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: empNr
+        datatype: Integer
+      - name: salary
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: salary
+        datatype: Integer
+    - name: LOCATIONS
+      source: DB.SCHEMA.LOCATIONS
+      fields:
+      - name: storeNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: storeNr
+        datatype: Integer
+      - name: mgr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: mgr
+        datatype: Integer
+      - name: region
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: region
+        datatype: String
+      - name: addr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: addr
+      - name: city
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: city
+      - name: state
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: state
+      - name: zip
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: zip
+    - name: PRODUCTS
+      source: DB.SCHEMA.PRODUCTS
+      fields:
+      - name: upc
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: upc
+        datatype: Integer
+      - name: description
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: description
+        datatype: String
+      - name: classNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: classNr
+        datatype: Integer
+      - name: classLabel
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: classLabel
+        datatype: String
+      - name: category
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: category
+        datatype: String
+    - name: TRANSACTIONS
+      source: DB.SCHEMA.TRANSACTIONS
+      fields:
+      - name: txn
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: txn
+        datatype: Integer
+      - name: sku
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: sku
+        datatype: Integer
+      - name: terminal
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: terminal
+        datatype: Integer
+      - name: amt
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: amt
+      - name: refundYN
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: refundYN
+      - name: timestamp
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: timestamp
+    - name: TERMINALS
+      source: DB.SCHEMA.TERMINALS
+      fields:
+      - name: id
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: id
+        datatype: Integer
+      - name: store
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: store
+        datatype: Integer
+      - name: svcDate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: svcDate
+    - name: LINEITEMS
+      source: DB.SCHEMA.LINEITEMS
+      fields:
+      - name: quantity
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: quantity
+      - name: extendedPrice
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: extendedPrice
+        datatype: Decimal
+      - name: discount
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: discount
+        datatype: Decimal
+      - name: tax
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: tax
+      - name: orderNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: orderNr
+        datatype: Integer
+      - name: lineItemNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: lineItemNr
+        datatype: Integer
+      - name: upc
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: upc
+      - name: status
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: status
+      - name: shipMode
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: shipMode
+      - name: shipDate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: shipDate
+      - name: receiptDate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: receiptDate
+    - name: ORDERS
+      source: DB.SCHEMA.ORDERS
+      fields:
+      - name: nr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: nr
+        datatype: Integer
+      - name: store
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: store
+      - name: ordDate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: ordDate
+        datatype: Date
+    - name: PAYMENTS
+      source: DB.SCHEMA.PAYMENTS
+      fields:
+      - name: id
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: id
+        datatype: Integer
+      - name: orderNr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: orderNr
+      - name: paymentDate
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: paymentDate
+      - name: amount
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: amount
+        datatype: Decimal
+      - name: type
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: type
+        datatype: String
+      - name: cardNumber
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: cardNumber
+        datatype: String
+      - name: cardExpiry
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: cardExpiry
+      - name: cardHolderName
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: cardHolderName
+        datatype: String
+      - name: cashReceived
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: cashReceived
+        datatype: Decimal
+    - name: RETAIL_FACTS
+      source: DB.SCHEMA.RETAIL_FACTS
+      fields:
+      - name: item_nr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: item_nr
+        datatype: Integer
+      - name: store_nr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: store_nr
+        datatype: Integer
+      - name: week_nr
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: week_nr
+        datatype: Integer
+      - name: sls
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: sls
+        datatype: Decimal
+      - name: returns
+        expression:
+          nonportable_dialects:
+          - dialect: ANSI_SQL
+            expression: returns
+        datatype: Decimal
+  concept_mappings:
+  - concept: Employee
+    object_mappings:
+    - referent_mappings:
+      - relationship: nr
+        expression: EMPLOYEES.empNr
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: nr
+          expression: EMPLOYEES.empNr
+      children:
+      - relationship: reportsTo
+        object_mapping:
+          concept: Employee
+          referent_mappings:
+          - relationship: nr
+            expression: EMPLOYEES.mgr
+      - relationship: firstName
+        object_mapping:
+          concept: String
+          expression: EMPLOYEES.firstName
+      - relationship: lastName
+        object_mapping:
+          concept: String
+          expression: EMPLOYEES.lastName
+  - concept: Contractor
+    object_mappings:
+    - concept: Employee
+      referent_mappings:
+      - relationship: nr
+        expression: CONTRACTORS.empNr
+    link_mappings:
+    - object_mapping:
+        concept: Employee
+        referent_mappings:
+        - relationship: nr
+          expression: CONTRACTORS.empNr
+      children:
+      - relationship: hourlyRate
+        object_mapping:
+          concept: Integer
+          expression: CONTRACTORS.hourlyRate
+  - concept: PermanentEmployee
+    object_mappings:
+    - concept: Employee
+      referent_mappings:
+      - relationship: nr
+        expression: PERMANENT_EMPLOYEES.empNr
+    link_mappings:
+    - object_mapping:
+        concept: Employee
+        referent_mappings:
+        - relationship: nr
+          expression: PERMANENT_EMPLOYEES.empNr
+      children:
+      - relationship: salary
+        object_mapping:
+          concept: Integer
+          expression: PERMANENT_EMPLOYEES.salary
+  - concept: Item
+    object_mappings:
+    - referent_mappings:
+      - relationship: upc
+        expression: PRODUCTS.upc
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: upc
+          expression: PRODUCTS.upc
+      children:
+      - relationship: itemToClass
+        object_mapping:
+          concept: Class
+          referent_mappings:
+          - relationship: nr
+            expression: PRODUCTS.classNr
+      - relationship: description
+        object_mapping:
+          concept: String
+          expression: PRODUCTS.description
+    - object_mapping:
+        referent_mappings:
+        - relationship: upc
+          expression: RETAIL_FACTS.item_nr
+      children:
+      - object_mapping:
+          concept: Store
+          referent_mappings:
+          - relationship: nr
+            expression: RETAIL_FACTS.store_nr
+        children:
+        - object_mapping:
+            concept: Integer
+            expression: RETAIL_FACTS.week_nr
+          children:
+          - relationship: weekly_sales
+            object_mapping:
+              concept: Decimal
+              expression: RETAIL_FACTS.sls
+          - relationship: weekly_gross_sales
+            object_mapping:
+              concept: Decimal
+              expression: RETAIL_FACTS.sls + RETAIL_FACTS.returns
+          - relationship: weekly_gross_returns
+            object_mapping:
+              concept: Decimal
+              expression: RETAIL_FACTS.returns
+          - relationship: weekly_net_revenue
+            object_mapping:
+              concept: Decimal
+              expression: RETAIL_FACTS.sls * 0.9 - RETAIL_FACTS.returns * 1.1 + 100
+    - object_mapping:
+        referent_mappings:
+        - relationship: upc
+          expression: RETAIL_FACTS.item_nr
+      children:
+      - object_mapping:
+          concept: Store
+          referent_mappings:
+          - relationship: nr
+            expression: RETAIL_FACTS.store_nr
+        children:
+        - relationship: item_store_sales
+          object_mapping:
+            concept: Decimal
+            expression: SUM[RETAIL_FACTS.sls WHERE RETAIL_FACTS.sls > 0 GROUP BY RETAIL_FACTS.item_nr,
+              RETAIL_FACTS.store_nr]
+  - concept: Category
+    object_mappings:
+    - referent_mappings:
+      - relationship: name
+        expression: PRODUCTS.category
+  - concept: ClassLabel
+    object_mappings:
+    - referent_mappings:
+      - relationship: name
+        expression: PRODUCTS.classLabel
+  - concept: Class
+    object_mappings:
+    - referent_mappings:
+      - relationship: nr
+        expression: PRODUCTS.classNr
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: nr
+          expression: PRODUCTS.classNr
+      children:
+      - relationship: classToCategory
+        object_mapping:
+          concept: Category
+          referent_mappings:
+          - relationship: name
+            expression: PRODUCTS.category
+      - relationship: classToLabel
+        object_mapping:
+          concept: ClassLabel
+          referent_mappings:
+          - relationship: name
+            expression: PRODUCTS.classLabel
+  - concept: Region
+    object_mappings:
+    - referent_mappings:
+      - relationship: name
+        expression: LOCATIONS.region
+  - concept: Store
+    object_mappings:
+    - referent_mappings:
+      - relationship: nr
+        expression: LOCATIONS.storeNr
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: nr
+          expression: LOCATIONS.storeNr
+      children:
+      - relationship: storeToManager
+        object_mapping:
+          concept: Employee
+          referent_mappings:
+          - relationship: nr
+            expression: LOCATIONS.mgr
+      - relationship: storeToRegion
+        object_mapping:
+          concept: Region
+          referent_mappings:
+          - relationship: name
+            expression: LOCATIONS.region
+  - concept: Terminal
+    object_mappings:
+    - referent_mappings:
+      - relationship: id
+        expression: TERMINALS.id
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: id
+          expression: TERMINALS.id
+      children:
+      - relationship: deployedTo
+        object_mapping:
+          concept: Store
+          referent_mappings:
+          - relationship: nr
+            expression: TERMINALS.store
+  - concept: Transaction
+    object_mappings:
+    - referent_mappings:
+      - relationship: nr
+        expression: TRANSACTIONS.txn
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: nr
+          expression: TRANSACTIONS.txn
+      children:
+      - relationship: registeredBy
+        object_mapping:
+          concept: Terminal
+          referent_mappings:
+          - relationship: id
+            expression: TRANSACTIONS.terminal
+      - object_mapping:
+          concept: Item
+          referent_mappings:
+          - relationship: upc
+            expression: TRANSACTIONS.sku
+        children:
+        - relationship: returns
+          object_mapping:
+            concept: Amount
+            expression: TRANSACTIONS.amt WHERE (TRANSACTIONS.refundYN == 'Y')
+        - relationship: sales
+          object_mapping:
+            concept: Amount
+            expression: TRANSACTIONS.amt WHERE (NOT TRANSACTIONS.refundYN == 'Y')
+  - concept: Order
+    object_mappings:
+    - referent_mappings:
+      - relationship: nr
+        expression: ORDERS.nr
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: nr
+          expression: ORDERS.nr
+      children:
+      - relationship: orderDate
+        object_mapping:
+          concept: Date
+          expression: ORDERS.ordDate
+  - concept: OrderLineItem
+    object_mappings:
+    - referent_mappings:
+      - relationship: order
+        referent_mappings:
+        - relationship: nr
+          expression: LINEITEMS.orderNr
+      - relationship: nr
+        expression: LINEITEMS.lineItemNr
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: order
+          referent_mappings:
+          - relationship: nr
+            expression: LINEITEMS.orderNr
+        - relationship: nr
+          expression: LINEITEMS.lineItemNr
+      children:
+      - relationship: lineitem_extended_price
+        object_mapping:
+          concept: Decimal
+          expression: LINEITEMS.extendedPrice
+      - relationship: lineitem_discount
+        object_mapping:
+          concept: Decimal
+          expression: LINEITEMS.discount
+  - concept: Payment
+    object_mappings:
+    - referent_mappings:
+      - relationship: id
+        expression: PAYMENTS.id
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: id
+          expression: PAYMENTS.id
+      children:
+      - relationship: type
+        object_mapping:
+          concept: String
+          expression: PAYMENTS.type
+      - relationship: amount
+        object_mapping:
+          concept: Decimal
+          expression: PAYMENTS.amount
+  - concept: CardPayment
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: id
+          expression: PAYMENTS.id WHERE (PAYMENTS.type == 'card')
+      children:
+      - relationship: cardNumber
+        object_mapping:
+          concept: String
+          expression: PAYMENTS.cardNumber
+      - relationship: cardHolderName
+        object_mapping:
+          concept: String
+          expression: PAYMENTS.cardHolderName
+  - concept: CashPayment
+    link_mappings:
+    - object_mapping:
+        referent_mappings:
+        - relationship: id
+          expression: PAYMENTS.id WHERE (PAYMENTS.type == 'cash')
+      children:
+      - relationship: cashReceived
+        object_mapping:
+          concept: Decimal
+          expression: PAYMENTS.cashReceived
+      - relationship: change
+        object_mapping:
+          concept: Decimal
+          expression: PAYMENTS.cashReceived - PAYMENTS.amount
