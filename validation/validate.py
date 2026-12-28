@@ -2429,8 +2429,10 @@ def _is_frame_bound(tokens: list, start: int, end: int) -> bool:
     """Check for CURRENT ROW or a bound ending in PRECEDING or FOLLOWING."""
     if end - start < 2:
         return False
-    # In t.preceding and t.following the last token names a column, not a direction.
-    if tokens[end - 2].token_type == TokenType.DOT:
+    # A direction needs a complete offset. After an operator it names an operand.
+    if tokens[end - 2].token_type in _token_types(
+        ("DOT", "PLUS", "DASH", "STAR", "SLASH", "MOD", "DPIPE", "TILDE", "AMP", "PIPE", "CARET")
+    ):
         return False
     last = tokens[end - 1].text.upper()
     return last in ("PRECEDING", "FOLLOWING") or (end - start == 2 and tokens[start].text.upper() == "CURRENT" and last == "ROW")
