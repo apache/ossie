@@ -397,6 +397,9 @@ A measure is evaluated through the aggregate function `AGG`:
   `AGG(a) + AGG(b)` instead.
   Later extensions may add other expressions of type `T measure`, such as a measure whose input
   set is modified, or an anonymous inline measure. This rule admits them without change.
+- **Filter.** `AGG(m)` MAY take a SQL filter clause, `AGG(m) FILTER (WHERE p)`. The predicate
+  `p` follows the rules of a `WHERE` predicate (Section 7.3) and restricts only the input set of
+  that call (Section 8.1).
 
 `AGG(m)` evaluates `m`'s calculation over its input set: the source rows of `m` that remain
 in each group after the enclosing query's joins and filters (Section 8.1).
@@ -488,6 +491,9 @@ Non-normative examples:
 
 ```sql
 SELECT region, AGG(total_revenue) FROM v GROUP BY region;   -- ok
+SELECT region, AGG(total_revenue),
+       AGG(total_revenue) FILTER (WHERE order_date >= DATE '2025-01-01')
+FROM v GROUP BY region;   -- ok: the filter restricts the input set of the second AGG() only
 SELECT AGG(total_sales) FROM v;               -- ok: aggregated grand total
 SELECT region, MAX(order_date), AGG(total_revenue) FROM v
 GROUP BY region;   -- ok: an ordinary aggregate over a field, beside a measure
@@ -653,6 +659,9 @@ source row, as on the null-padded side of an outer join), `m` takes the aggregat
 **empty-input value** in the host SQL dialect: `SUM` and `AVG` yield NULL, `COUNT` yields 0, and
 so on, just as the aggregate would over an empty input in an ordinary query.
 
+**Filter clause.** `AGG(m) FILTER (WHERE p)` evaluates `m` as defined above, considering only
+those rows of `g` for which `p` is true.
+
 It follows that:
 
 - Filters and joins anywhere between `m`'s definition and its evaluation restrict `m`'s input
@@ -800,6 +809,9 @@ multi-argument `CORR(a, b)` each consume every distinct source row once.
 
 Each measure in the query is evaluated by its own such subquery over its own source rows, and the
 query's scalar expressions over the resulting per-group scalars are applied per group (Section 7.2).
+
+For `AGG(m) FILTER (WHERE p)`, step 1 additionally discards joined rows for which `p` is not
+true, before de-duplication. The spine is unchanged.
 
 ---
 

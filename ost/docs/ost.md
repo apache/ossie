@@ -594,6 +594,12 @@ that are deterministic:
   per row-identity key of *m*'s relation (its dataset's
   `primary_key`), then applies *m*'s aggregate.
 
+  For `AGG(m) FILTER (WHERE p)` on a single relation, the expander
+  applies `p` to each aggregate in the expression of *m*, combining
+  it with any existing filter predicate using `AND`. In a join,
+  `joined` projects `p`, and the subquery for that `AGG` keeps only
+  rows for which `p` is true.
+
   The expander does not support, yet: `METRIC()`, the construct that
   defines a measure in a query; in a join, measures of a subquery, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
