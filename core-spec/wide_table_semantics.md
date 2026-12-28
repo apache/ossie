@@ -260,7 +260,7 @@ The process is: split metrics into components (Section 5.2), check reachability 
 A **component** is an aggregate expression over fields of one **home dataset**. A row of a home dataset is a **home row**. The lowering defines each component as an internally named measure of its home dataset, and evaluates it with one `AGG()` call (Layer 2 Sections 3.4 and 5.1).
 
 - A dataset-scoped metric `D.m` is one component with home dataset `D`, whatever its expression. The expression may combine several aggregate calls, such as `SUM(revenue) / NULLIF(COUNT(*), 0)`, and may use `COUNT(*)` with or without a `FILTER (WHERE ...)` clause. It is still one measure and one `AGG()` call. This also holds when the expression calls `AGG(source.measure)`: the source measure keeps the rows that it aggregates and their row identity (core specification, Metric Scoping, rule 8), and `D.m` is still one measure of `D` and one `AGG()` call.
-- In a model-scoped metric, each aggregate call is a separate component. Its home dataset is the one dataset that its arguments read. Its `FILTER (WHERE ...)` clause MUST read only that dataset (Layer 1, `FILTER (WHERE ...)`), and it does not determine the home dataset. The metric's scalar expression is evaluated from the component values afterward (Section 5.5), as in Layer 1 and Layer 2 (Layer 2 Section 8.1). An `AGG(D.m)` call is one component with home dataset `D`, evaluated as the dataset-scoped metric `D.m`.
+- In a model-scoped metric, each aggregate call is a separate component. Its home dataset is the one dataset that its arguments read. Its `FILTER (WHERE ...)` clause may read the home dataset and any dataset that the home dataset reaches (Section 4; Layer 1, `FILTER (WHERE ...)`), and it does not determine the home dataset. A home row reads each field of such a dataset from the row that its path reaches, or NULL if the path finds no match; Section 5.4 gives the lowering. The metric's scalar expression is evaluated from the component values afterward (Section 5.5), as in Layer 1 and Layer 2 (Layer 2 Section 8.1). An `AGG(D.m)` call is one component with home dataset `D`, evaluated as the dataset-scoped metric `D.m`.
 
 The **empty-input value** of a component is its value over no rows. For example, `SUM(x)` gives NULL, `COUNT(*)` gives 0, `COALESCE(SUM(x), 0)` gives 0, and `SUM(revenue) / NULLIF(COUNT(*), 0)` gives NULL. It equals the value of `AGG()` for an empty input set (Layer 2 Section 8.1). Section 5.5 requires it.
 
@@ -269,7 +269,7 @@ An engine MUST reject a query that names a model-scoped metric whose expression 
 - an unaggregated field, such as `SUM(orders.amount) * customers.rate` ([`E_UNAGGREGATED_FINER_GRAIN_REFERENCE`](#8-errors));
 - a window function, such as `SUM(orders.amount) OVER (ORDER BY orders.order_date)` (deferred; [`E_DEFERRED_WINDOWED_METRIC`](#8-errors));
 - aggregate arguments that read several datasets, such as `SUM(order_lines.quantity * products.price)` (deferred; [`E_AMBIGUOUS_MEASURE_GRAIN`](#8-errors));
-- an aggregate `FILTER` that reads a dataset other than the one its arguments read, such as `SUM(orders.amount) FILTER (WHERE customers.region = 'WEST')`, which Layer 1 does not allow ([`E_AMBIGUOUS_MEASURE_GRAIN`](#8-errors));
+- an aggregate `FILTER` that reads a dataset that the home dataset does not reach, such as `SUM(orders.amount) FILTER (WHERE returns.amount > 0)`, which Layer 1 does not allow ([`E_AMBIGUOUS_MEASURE_GRAIN`](#8-errors)). A dataset on the many side of a relationship is not reached: a home row can match several of its rows;
 - an aggregate whose arguments read no dataset, such as `COUNT(*)` or `COUNT(*) FILTER (WHERE orders.status = 'completed')` ([`E_AMBIGUOUS_MEASURE_GRAIN`](#8-errors)). A dataset-scoped metric on `orders` with the expression `COUNT(*) FILTER (WHERE status = 'completed')` expresses the second count.
 
 For example, `revenue_per_customer` = `SUM(orders.amount) / COUNT(DISTINCT customers.customer_id)` has two components: `c1` on `orders` and `c2` on `customers`. Without dimensions:
@@ -298,7 +298,7 @@ Thus, a filter on `orders` cannot apply to a query also containing a metric from
 
 ### 5.4 Branches
 
-Components with the same home dataset form a **branch**. Its **join tree** is the union of the paths from that home dataset to every dimension dataset and to the filter dataset, if any.
+Components with the same home dataset form a **branch**, except a component whose `FILTER` reads another dataset (below). Its **join tree** is the union of the paths from that home dataset to every dimension dataset and to the filter dataset, if any.
 
 Illustrative lowering:
 
@@ -314,6 +314,31 @@ GROUP BY <dimensions>
 Each step adds a `LEFT JOIN` using the relationship's equality predicate, after the dataset it starts from. Omit `WHERE` if there is no filter; omit `GROUP BY` if there are no dimensions. A branch without dimensions produces one row.
 
 The left joins preserve all home rows, placing unmatched rows in a NULL group. The filter is applied as a `WHERE` clause in every branch, removing rows for which it is FALSE or NULL. A branch has at most one row for each dimension tuple.
+
+A component whose `FILTER (WHERE <predicate>)` reads a dataset other than its home dataset (Section 5.2) is not in the branch of its home dataset. It forms a branch with the components that have the same home dataset and the same predicate:
+
+- The branch's join tree also has the path from the home dataset to each dataset that the predicate reads. If two or more paths lead to one of them, the engine MUST raise [`E_AMBIGUOUS_PATH`](#8-errors) (Section 4).
+- Each component is evaluated as `AGG()` of its aggregate without the `FILTER`, and the predicate is a condition of the branch's `WHERE` clause, after the filter, if any, and joined to it with `AND`.
+- With dimensions, the home dataset also has a branch without the predicate, with no components if no other component has that home dataset. Its rows are keys (Section 5.5), so a group whose home rows the predicate removes is still a row of the result, and the component takes its empty-input value there, as a `FILTER` on the home dataset gives. The predicate changes no group membership (Layer 1, `FILTER (WHERE ...)`).
+
+`AGG()` counts each home row at most once in a group (Section 6, S2). If the data violates the declared cardinality, so that the path matches a home row to several rows, the home row counts once if the predicate is true for at least one of them.
+
+Illustrative lowering of `west_revenue`, `SUM(orders.amount) FILTER (WHERE customers.region = 'WEST')`, by `customers.region`, with `c1` the measure `SUM(amount)` of `orders`:
+
+```sql
+WITH b_orders AS (
+  SELECT customers.region
+  FROM orders LEFT JOIN customers ON orders.customer_id = customers.customer_id
+  GROUP BY customers.region
+), b_orders_1 AS (
+  SELECT customers.region, AGG(orders.c1) AS c1
+  FROM orders LEFT JOIN customers ON orders.customer_id = customers.customer_id
+  WHERE customers.region = 'WEST'
+  GROUP BY customers.region
+)
+-- keys and the result as in Section 5.5: EAST, which has orders, none of
+-- them from a WEST customer, has west_revenue NULL.
+```
 
 ### 5.5 Combining branches and evaluating metrics
 
@@ -419,7 +444,7 @@ An engine reports each error with its code. If a query meets the conditions of s
 | 9 | `E_CROSS_DATASET_FILTER` | The filter reads fields of more than one dataset. | Section 3.4 |
 | 10 | `E_UNAGGREGATED_FINER_GRAIN_REFERENCE` | A model-scoped metric of the query has a field reference outside every aggregate. | Section 5.2 |
 | 11 | `E_DEFERRED_WINDOWED_METRIC` | A model-scoped metric of the query contains a window function. Deferred. | Section 5.2 |
-| 12 | `E_AMBIGUOUS_MEASURE_GRAIN` | An aggregate in a model-scoped metric of the query has arguments that read several datasets (deferred), has a `FILTER` that reads a dataset other than the one its arguments read, or has arguments that read no dataset. | Section 5.2 |
+| 12 | `E_AMBIGUOUS_MEASURE_GRAIN` | An aggregate in a model-scoped metric of the query has arguments that read several datasets (deferred), has a `FILTER` that reads a dataset its home dataset does not reach, or has arguments that read no dataset. | Section 5.2 |
 | 13 | `E_NO_PATH` | The query has metrics, and there is a dimension whose dataset none of them reaches. | Section 5.3 |
 | 14 | `E_PARTIAL_DIMENSION_REACHABILITY` | There is a dimension whose dataset some, but not all, metrics of the query reach. | Section 5.3 |
 | 15 | `E_NO_ANCHOR` | A query without metrics has no anchor. | Section 5.6 |

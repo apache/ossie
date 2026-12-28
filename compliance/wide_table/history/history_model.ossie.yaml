@@ -75,3 +75,10 @@ relationships:
     from_columns: [customer_id]
     to_columns: [customer_id]
     cardinality: ManyToOne
+
+metrics:
+  - name: smb_revenue
+    description: Order amount of customers in the SMB segment, a FILTER that reads customers
+    datatype: Integer
+    expression:
+      sql: "SUM(orders.amount) FILTER (WHERE customers.segment = 'SMB')"
