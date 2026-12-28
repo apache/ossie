@@ -954,6 +954,19 @@ WHERE
 +---------------+
 |           130 |
 +---------------+
+# An unknown condition type must not hide an explicitly non Boolean operand.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.flag AND orders.amount"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.flag AND orders.amount
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount AND orders.flag"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount AND orders.flag
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.flag AND orders.amount > 0"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  orders.flag AND orders.amount > 0
+|_} : string
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NOT orders.is_urgent"]});
 > {_|
 SELECT
