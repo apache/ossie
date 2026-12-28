@@ -7295,6 +7295,41 @@ def test_field_drift_ignores_other_changes_and_parse_failures(variant):
     assert not any("[Drift]" in finding for finding in _VALIDATE.validate_semantic_model(document))
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("end", "other"), [("q", "w"), ('"closed at"', '"due at"')])
+def test_field_drift_compares_datediff_end_columns(end, other):
+    def findings(dialect, variant):
+        doc = _orders_with_field(
+            {
+                "sql": f"DATEDIFF(day, opened, {end})",
+                "nonportable_dialects": [{"dialect": dialect, "expression": variant}],
+            }
+        )
+        return _VALIDATE.validate_field_agreement(doc)
+
+    assert findings("DUCKDB", f"date_diff('day', opened, {end})") == []
+    warnings = findings("ANSI_SQL", f"DATEDIFF(day, opened, {other})")
+    assert len(warnings) == 1
+    for name in (end, other):
+        assert repr(name.strip('"')) in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("sql", "variant"), [("price", "1"), ("1", "price")])
+def test_field_drift_compares_an_empty_column_set(sql, variant):
+    doc = _orders_with_field(
+        {
+            "sql": sql,
+            "nonportable_dialects": [{"dialect": "TRINO", "expression": variant}],
+        }
+    )
+
+    warnings = _VALIDATE.validate_field_agreement(doc)
+
+    assert len(warnings) == 1
+    assert "=[]" in warnings[0] and "=['price']" in warnings[0]
+
+
 @pytest.mark.parametrize(
     ("expression", "names"),
     [
