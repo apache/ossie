@@ -26,13 +26,13 @@ modelFile("scott_model", "scott/scott_model.ossie.yaml");
 # Modulo returns the remainder, including zero for a multiple of the divisor.
 executeExpand(
   SELECT deptno,
-         deptno % 30 AS remainder
+         deptno % 15 AS remainder
   FROM scott_model.dept
   ORDER BY deptno);
 > {_|
 SELECT
   deptno,
-  deptno % 30 AS remainder
+  deptno % 15 AS remainder
 FROM scott.dept
 ORDER BY
   deptno
@@ -41,7 +41,7 @@ ORDER BY
 | deptno | remainder |
 +--------+-----------+
 |     10 |        10 |
-|     20 |        20 |
+|     20 |         5 |
 |     30 |         0 |
 |     40 |        10 |
 +--------+-----------+
