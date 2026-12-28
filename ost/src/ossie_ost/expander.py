@@ -362,7 +362,7 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
-    _drop_unread_source_columns(tree)
+    _drop_unread_source_columns(tree, {name for output in outputs.values() for name in output.hidden})
     return tree.sql(dialect=Sql, pretty=True)
 
 
@@ -516,6 +516,12 @@ def _expand_select(
     inputs = [(r, m) for r in relations if (m := _measures(r, catalog, ctes, outputs))]
     if joins:
         _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
+    hidden: set[str] = set()
+    for relation, _ in inputs:
+        source_output, _ = _query_output(relation, ctes, outputs)
+        if source_output:
+            hidden |= source_output.hidden
+    _reject_hidden_columns(select, hidden)
     if not inputs or not _uses_measures(select, inputs, _known_columns(relations, catalog, ctes, outputs)):
         for relation in relations:
             _replace_dataset(relation, catalog)
@@ -532,7 +538,7 @@ def _expand_select(
     if calls := list(_measure_calls(select)):
         for node, ref in calls:
             _evaluate_measure(node, ref, alias, measures)
-        _hide_source_columns(select, measures)
+        _hide_source_columns(select, measures, hidden)
         return {}
 
     source, aliases = _query_output(relation, ctes, outputs)
@@ -545,7 +551,7 @@ def _expand_select(
 
     output = _project_measures(select, alias, measures, result)
     if top:
-        _hide_source_columns(select, measures)
+        _hide_source_columns(select, measures, hidden)
     if output and _passed_column_aliases(select):
         raise ValueError("use AS in the SELECT list instead of a column list when a subquery or CTE carries measures")
     if output and select.args.get("distinct"):
@@ -1344,19 +1350,58 @@ def _source_columns(dataset: OssieDataset) -> list[str]:
     return names
 
 
-def _hide_source_columns(select: exp.Select, measures: Measures) -> None:
-    """Exclude from each ``*`` in ``select`` the ``"$source.column"`` columns that ``measures`` read.
+def _reject_hidden_columns(select: exp.Select, hidden: set[str]) -> None:
+    """Reject a user reference to a reserved measure-input name of this SELECT's input.
 
-    They carry source columns to the measures; the relation's columns
+    Those names are not columns of the relation (relational_semantics.md §3).
+    ``hidden_from`` stays visible so a correlated outer column with the
+    original field name still binds, as in ``sal > 2900``.
+    """
+    if not hidden:
+        return
+    for column in select.find_all(exp.Column):
+        if column.find_ancestor(exp.Select, exp.Pivot) is not select:
+            continue
+        if isinstance(column.this, exp.Star):
+            continue
+        if column.name.lower() in hidden:
+            raise ValueError(f"unknown column {column.sql(dialect=Sql)}")
+
+
+def _is_backing_name(name: str, hidden: set[str]) -> bool:
+    """Return whether ``name`` is a ``$source.`` column or a reserved measure input."""
+    return name.startswith("$source.") or name.lower() in hidden
+
+
+def _backing_key(name: str, hidden: set[str]) -> str:
+    """Return the lookup key for a backing column in read/projected sets."""
+    return name.lower() if name.lower() in hidden else name
+
+
+def _hide_source_columns(select: exp.Select, measures: Measures, hidden: set[str] | None = None) -> None:
+    """Exclude from each ``*`` in ``select`` backing columns that are not columns of the relation.
+
+    That is each ``"$source.column"`` that ``measures`` read, and each
+    reserved measure-input name in ``hidden``. The relation's columns
     are its fields and metrics (Relational Query Interface, Section 3).
     """
     names: list[str] = []
+    seen: set[str] = set()
+
+    def add(name: str) -> None:
+        key = name.lower()
+        if key not in seen:
+            seen.add(key)
+            names.append(name)
+
     for expression in measures.values():
         if isinstance(expression, ValueError):
             continue
         for column in expression.find_all(exp.Column):
-            if column.name.startswith("$source.") and column.name not in names:
-                names.append(column.name)
+            if column.name.startswith("$source."):
+                add(column.name)
+    for name in hidden or ():
+        add(name)
     if not names:
         return
     for item in select.expressions:
@@ -1368,8 +1413,8 @@ def _hide_source_columns(select: exp.Select, measures: Measures) -> None:
             star.set("except_", excluded + [exp.column(exp.to_identifier(n, quoted=True)) for n in names])
 
 
-def _drop_unread_source_columns(tree: exp.Expression) -> None:
-    """Remove each ``"$source.column"`` column that the expanded query does not read.
+def _drop_unread_source_columns(tree: exp.Expression, hidden: set[str] | None = None) -> None:
+    """Remove each backing column that the expanded query does not read.
 
     A derived table projects a source column for each metric that reads
     it as ``source.column``, so that a measure can pass through ``*``.
@@ -1377,37 +1422,57 @@ def _drop_unread_source_columns(tree: exp.Expression) -> None:
     derived table that only projects it, or a ``*`` that only excludes
     it, does not read it) belongs to a metric that the query does not evaluate.
     Removing it keeps such a metric from failing the query when the
-    source does not have the column.
+    source does not have the column. The same drop applies to reserved
+    measure-input names, which nest a new name at each pass-through, so
+    unread names are removed until the tree is stable.
     """
+    hidden = hidden or set()
 
     def projects(item: exp.Expression) -> str | None:
         name = item.alias if isinstance(item, exp.Alias) else item.name if isinstance(item, exp.Column) else ""
-        return name if name.startswith("$source.") else None
+        return name if _is_backing_name(name, hidden) else None
 
-    read: set[str] = set()
-    for column in tree.find_all(exp.Column):
-        if not column.name.startswith("$source."):
-            continue
-        if isinstance(column.parent, exp.Select) and column in column.parent.expressions:
-            # A SELECT that passes its columns to another SELECT only
-            # projects the column; one whose result is the query's reads it.
-            parent = column.parent.parent
-            if isinstance(parent, exp.CTE) or (
-                isinstance(parent, exp.Subquery) and isinstance(parent.parent, (exp.From, exp.Join))
-            ):
+    while True:
+        read: set[str] = set()
+        for column in tree.find_all(exp.Column):
+            if not _is_backing_name(column.name, hidden):
                 continue
-        if isinstance(column.parent, exp.Star):
-            continue
-        read.add(column.name)
-    for select in list(tree.find_all(exp.Select)):
-        items = [item for item in select.expressions if (name := projects(item)) is None or name in read]
-        if len(items) != len(select.expressions):
-            select.set("expressions", items)
-    for star in tree.find_all(exp.Star):
-        excluded = star.args.get("except_")
-        if excluded:
-            kept = [c for c in excluded if not c.name.startswith("$source.") or c.name in read]
-            star.set("except_", kept or None)
+            if isinstance(column.parent, exp.Select) and column in column.parent.expressions:
+                # A SELECT that passes its columns to another SELECT only
+                # projects the column; one whose result is the query's reads it.
+                parent = column.parent.parent
+                if isinstance(parent, exp.CTE) or (
+                    isinstance(parent, exp.Subquery) and isinstance(parent.parent, (exp.From, exp.Join))
+                ):
+                    continue
+            if isinstance(column.parent, exp.Star):
+                continue
+            read.add(_backing_key(column.name, hidden))
+        changed = False
+        for select in list(tree.find_all(exp.Select)):
+            items = [
+                item for item in select.expressions if (name := projects(item)) is None or _backing_key(name, hidden) in read
+            ]
+            if not items:
+                continue
+            if len(items) != len(select.expressions):
+                select.set("expressions", items)
+                changed = True
+        projected: set[str] = set()
+        for select in tree.find_all(exp.Select):
+            for item in select.expressions:
+                if name := projects(item):
+                    projected.add(_backing_key(name, hidden))
+        for star in tree.find_all(exp.Star):
+            excluded = star.args.get("except_")
+            if not excluded:
+                continue
+            kept = [c for c in excluded if not _is_backing_name(c.name, hidden) or _backing_key(c.name, hidden) in projected]
+            if len(kept) != len(excluded):
+                star.set("except_", kept or None)
+                changed = True
+        if not changed:
+            break
 
 
 def _source_column(relation: exp.Table, name: str) -> exp.Identifier:

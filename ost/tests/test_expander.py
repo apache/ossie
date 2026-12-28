@@ -271,12 +271,44 @@ def test_hidden_measure_input_does_not_capture_an_outer_column():
 
 def test_hidden_measure_input_is_not_a_column_of_the_view():
     catalog = _payroll_catalog()
+    scott = (Path(__file__).resolve().parents[2] / "compliance/query/scott/scott.sql").read_text()
     with duckdb.connect() as db:
-        db.execute((Path(__file__).resolve().parents[2] / "compliance/query/scott/scott.sql").read_text())
+        db.execute(scott)
         with pytest.raises(duckdb.BinderException, match="sal"):
             db.execute(expand("SELECT MAX(sal) FROM payroll", catalog))
+        with pytest.raises(ValueError, match=r'unknown column "sum_sal\$sal"'):
+            expand('SELECT MAX("sum_sal$sal") FROM payroll', catalog)
+        with pytest.raises(ValueError, match=r'unknown column "sum_sal\$sal"'):
+            expand(
+                'WITH p AS (SELECT job, sum_sal FROM m.emp) SELECT MAX("sum_sal$sal") AS m FROM p',
+                catalog,
+            )
         names = [column[0].lower() for column in db.execute(expand("SELECT * FROM payroll", catalog)).description]
-        assert "sal" not in names
+        assert names == ["job"]
+        cte_names = [
+            column[0].lower()
+            for column in db.execute(expand("WITH p AS (SELECT job, sum_sal FROM m.emp) SELECT * FROM p", catalog)).description
+        ]
+        assert cte_names == ["job"]
+        assert db.execute(expand("SELECT AGG(sum_sal) FROM payroll", catalog)).fetchall() == [(Decimal("29025.00"),)]
+
+
+def test_user_column_named_like_a_hidden_input_keeps_its_values():
+    catalog = _payroll_catalog()
+    with duckdb.connect() as db:
+        db.execute((Path(__file__).resolve().parents[2] / "compliance/query/scott/scott.sql").read_text())
+        assert db.execute(
+            expand(
+                'SELECT MAX("sum_sal$sal") FROM (SELECT 1 AS "sum_sal$sal", sum_sal FROM m.emp) t',
+                catalog,
+            )
+        ).fetchall() == [(1,)]
+        assert db.execute(
+            expand(
+                'SELECT AGG(sum_sal) FROM (SELECT 1 AS "sum_sal$sal", sum_sal FROM m.emp) t',
+                catalog,
+            )
+        ).fetchall() == [(Decimal("29025.00"),)]
 
 
 @pytest.mark.parametrize("composite", [False, True])
