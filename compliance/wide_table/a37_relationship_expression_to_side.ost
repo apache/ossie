@@ -1,0 +1,97 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Wide table compliance case a37
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a37_relationship_expression_to_side.ost
+
+connect("retail");
+set("doubleDigits", 2);
+
+# The customers and visits of retail/retail_model.ossie.yaml, except that the
+# predicate of customers_to_visits is an expression.
+modelInline("retail_visits", {_|
+version: 0.3.0.dev0
+name: retail_visits
+datasets:
+  - name: customers
+    source: retail.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: region
+        expression:
+          sql: region
+  - name: visits
+    source: retail.visits
+    primary_key: [visit_id]
+    fields:
+      - name: visit_id
+        expression:
+          sql: visit_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+    metrics:
+      - name: visit_count
+        expression:
+          sql: COUNT(*)
+relationships:
+  - name: customers_to_visits
+    from: customers
+    to: visits
+    cardinality: OneToMany
+    expression:
+      sql: from.customer_id = to.customer_id AND to.visit_id <> 'V1'
+|_});
+
+# ----------------------------------------------------------------------------
+# a37. A relationship expression, in a step from the to side.
+# Question: How many visits are there by customer region?
+# The query and data are those of a22. customers_to_visits is declared from
+# customers, as OneToMany, so a step crosses it from visits to customers. In
+# the expression, from is customers and to is visits, as declared, although
+# the step starts at visits. The condition on visits is in the ON condition,
+# so V1 has no match and the LEFT JOIN keeps it in the NULL group. V2 matches
+# C4 in NORTH and V3 matches C3 in WEST.
+# Spec: core-spec/spec.md, Relationship Expression; wide_table_semantics.md, 4, 5.4
+# ----------------------------------------------------------------------------
+executeLower("retail_visits", {
+  "dimensions": ["customers.region"],
+  "metrics": ["visits.visit_count"]
+});
+> {_|
+SELECT
+  customers.region,
+  AGG(visits.visit_count) AS visit_count
+FROM retail_visits.visits
+LEFT JOIN retail_visits.customers
+  ON customers.customer_id = visits.customer_id AND visits.visit_id <> 'V1'
+GROUP BY
+  customers.region
+|_} : string
++--------+-------------+
+| region | visit_count |
++--------+-------------+
+|        |           1 |
+| NORTH  |           1 |
+| WEST   |           1 |
++--------+-------------+
+
+# End a37_relationship_expression_to_side.ost

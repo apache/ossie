@@ -73,9 +73,12 @@ primary
  | qualifiedName                                                                 # referencePrimary
 ;
 
-// Field | Field '.' Field, and deeper: dataset.field, schema.dataset.field.
+// Field | Field '.' Field, and deeper: dataset.field, schema.dataset.field. In a relationship
+// expression, from.field and to.field name a field of one end of the relationship. `to` is an
+// identifier; `from` is a keyword, which is a qualifier only when a '.' follows it.
 qualifiedName
  : identifier (DOT identifier)*
+ | FROM DOT identifier
 ;
 
 // A regular identifier is case-insensitive, a quoted one is exact ("" is a quote inside).

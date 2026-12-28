@@ -247,7 +247,7 @@ SQL-native names. The correspondence:
 | field | `field` | A scalar (non-measure) column; we adopt Ossie's term. Ossie's optional `dimension` role (e.g. `is_time`) is metadata this interface does not require. |
 | measure | dataset-scoped `metric` (`datasets[].metrics`) | A measure on the dataset's relation, of any scalar result type. A dataset-scoped metric that composes measures of the dataset's `source` with `AGG(source.measure)` is a derived measure (Section 5.2), and the dataset remains a relation. The `source` must be a measure relation (see [Measure Relation as a `source`](spec.md#measure-relation-as-a-source)). Each measure of the `source` that it references keeps its own source rows and row identity, which can originate upstream of the dataset (Sections 3.2 and 3.3); its other aggregates read the dataset's rows. The metric's expression is the operand of `METRIC()` (Section 5). Model-scoped metrics are not exposed as measure columns (Section 10.3). |
 | row identity (Section 3.2) | `primary_key` | A dataset's declared primary key is a natural source of the row identity of a base measure. A measure of the dataset's `source` that a derived measure evaluates keeps the row identity that it has there. |
-| join relationship (Section 11.3) | `relationship` (`from`/`to`, `from_columns`/`to_columns`) | `from`/`to` map to source/target, the columns to the join predicate, and `cardinality` to the cardinality (`MANY_TO_ONE` if absent); Section 11.3 adds roles and arbitrary `ON`. |
+| join relationship (Section 11.3) | `relationship` (`from`/`to`, `from_columns`/`to_columns` or `expression`) | `from`/`to` map to source/target, the columns or the `expression` to the join predicate, and `cardinality` to the cardinality (`MANY_TO_ONE` if absent); Section 11.3 adds roles and arbitrary `ON`. |
 | Layer 1 expression | `OSSIE_SQL_2026` expression (`expression.sql`) | The portable form of an Ossie expression, in the Layer 1 language (Section 1.1). For the resolution rules, see [Expression Object](spec.md#expression-object). |
 
 Ossie model metadata this interface does not natively surface (`ai_context`, `nonportable_extensions`,
@@ -954,8 +954,7 @@ across tools. A relationship is a **named, directional, informational** declarat
 - a **name**, unique among the source relation's relationships;
 - the **target** relation;
 - a **join predicate**: an equi-join on declared column pairs (`USING` columns, or `ON`
-  equalities between them), which is what current Ossie metadata represents; a relationship MAY
-  additionally use an arbitrary boolean `ON` expression, an extension beyond Ossie (see below);
+  equalities between them), or an arbitrary boolean `ON` expression;
 - a **cardinality** (`ONE_TO_ONE`, `ONE_TO_MANY`, `MANY_TO_ONE`, `MANY_TO_MANY`): the expected
   business cardinality induced by the join predicate, informational only and not enforced; and
 - an optional **target alias**, required only to disambiguate a self-relationship.
@@ -982,18 +981,20 @@ ALTER VIEW model.flights
   ON flights.departure_city_id = cities.id;
 ```
 
-An Ossie `relationship` maps onto the equi-join baseline: its `from`/`to` datasets are the
-source and target, its `from_columns`/`to_columns` the joined column pairs, and its
-`cardinality` the cardinality (`MANY_TO_ONE` if absent), which round-trips between this
-interface and the Ossie model. The richer elements above (`MANY_TO_MANY`, semantic roles, and
-arbitrary boolean `ON` predicates) have no home in current Ossie relationship metadata and do
-not round-trip without a future Ossie schema extension (Section 13.2).
+An Ossie `relationship` maps onto this declaration: its `from`/`to` datasets are the
+source and target, its `from_columns`/`to_columns` the joined column pairs or its `expression`
+an `ON` predicate written in `OSSIE_SQL_2026`, and its `cardinality` the cardinality
+(`MANY_TO_ONE` if absent), which round-trips between this interface and the Ossie model. The
+richer elements above (`MANY_TO_MANY` and semantic roles) have no home in current Ossie
+relationship metadata and do not round-trip without a future Ossie schema extension
+(Section 13.2). An `ON` predicate that `OSSIE_SQL_2026` cannot express has no portable
+representation in Ossie metadata.
 
 **Using a relationship.** A tool reads the relationships on a relation, selects the one that
 fits the analysis, and generates the join from its predicate. The relationship fixes the
 predicate, cardinality, and role; the tool still chooses the join type (INNER, LEFT, ...) and
 how filters propagate (Section 10.2), and the join then behaves under Section 7.6 like any
-other. ASOF and range relationships, and `RELY` optimization hints, are future extensions
+other. ASOF relationships and `RELY` optimization hints are future extensions
 (Section 13.2).
 
 ### 11.4 Descriptive metadata (non-normative)
@@ -1075,8 +1076,8 @@ Deferred query and modeling features:
 - **Parameterization.** Whether a model, a dataset, or a measure can take parameters (values
   supplied at query time that vary within a single query) is out of scope.
 - **Relationships beyond equi- and boolean joins.** The relationship model (Section 11.3)
-  covers `ON` and `USING` predicates. ASOF and range relationships, and `RELY` optimization
-  hints, are future extensions; whether Ossie standardizes the relationship declaration (name,
+  covers `ON` and `USING` predicates. ASOF relationships and `RELY` optimization
+  hints are future extensions; whether Ossie standardizes the relationship declaration (name,
   direction, cardinality, predicate, role) and at what conformance level is open.
 - **Advisory hints.** Whether a model author's preferred join type or filter-propagation
   direction is carried as discoverable hints (Sections 10.2, 11.3); part of Ossie's broader

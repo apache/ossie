@@ -90,7 +90,7 @@ Measure evaluation belongs to [Layer 2](relational_semantics.md). The model form
 
 Expressions use `OSSIE_SQL_2026` (Layer 1). Engines MAY accept other dialects, but conformance covers only `OSSIE_SQL_2026`.
 
-Each dimension, filter, and aggregate call reads fields from a single dataset; row-level expressions across datasets are unsupported in this version.
+Each dimension, filter, and aggregate call reads fields from a single dataset; row-level expressions across datasets are unsupported in this version, except in the predicate of a relationship.
 
 **Sections 3, 4, 5, 8, and 9 are normative.** JSON and SQL examples are illustrative.
 
@@ -235,7 +235,7 @@ In `rows`, numbers are JSON numbers, booleans are JSON booleans, strings are JSO
 
 ## 4. Paths
 
-The **relationship graph** contains one node per dataset and one edge per relationship. Each relationship equates its `from_columns` with its `to_columns`. Its `cardinality` is its **declared cardinality** (core specification, Relationships); the data need not satisfy it (Layer 2 Section 11.3).
+The **relationship graph** contains one node per dataset and one edge per relationship. The predicate of each relationship equates its `from_columns` with its `to_columns`, or is its `expression`. Its `cardinality` is its **declared cardinality** (core specification, Relationships); the data need not satisfy it (Layer 2 Section 11.3).
 
 - A **step** crosses a relationship from `from` to `to` if its declared cardinality is `ManyToOne` or `OneToOne`, and from `to` to `from` if it is `OneToMany` or `OneToOne`. If the data satisfies the declared cardinality, a step matches at most one row where it ends for each row where it starts.
 - A **path** from dataset X to dataset Y is a sequence of steps from X to Y with no repeated dataset. The path from a dataset to itself is empty. Y is **reachable** from X if such a path exists.
@@ -311,7 +311,7 @@ WHERE  <filter>
 GROUP BY <dimensions>
 ```
 
-Each step adds a `LEFT JOIN` using the relationship's equality predicate, after the dataset it starts from. Omit `WHERE` if there is no filter; omit `GROUP BY` if there are no dimensions. A branch without dimensions produces one row.
+Each step adds a `LEFT JOIN` using the relationship's predicate, after the dataset it starts from. If a step has no match, all subsequent steps along that path have no match. Omit `WHERE` if there is no filter; omit `GROUP BY` if there are no dimensions. A branch without dimensions produces one row.
 
 The left joins preserve all home rows, placing unmatched rows in a NULL group. The filter is applied as a `WHERE` clause in every branch, removing rows for which it is FALSE or NULL. A branch has at most one row for each dimension tuple.
 

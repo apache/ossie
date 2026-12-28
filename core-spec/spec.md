@@ -255,17 +255,18 @@ datasets:
 
 ## Relationships
 
-Relationships connect logical datasets through equality conditions between their fields. They support simple and composite keys.
+Relationships connect logical datasets through a join predicate. The predicate is either a list of equality conditions between their fields, for simple and composite keys, or a boolean [expression](#relationship-expression).
 
 ### Schema
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique identifier for the relationship |
-| `from` | string | Yes | The logical dataset containing `from_columns` |
-| `to` | string | Yes | The logical dataset containing `to_columns` |
-| `from_columns` | array | Yes | Array of field names in the "from" dataset |
-| `to_columns` | array | Yes | Array of field names in the "to" dataset |
+| `from` | string | Yes | The logical dataset on the `from` side of the relationship |
+| `to` | string | Yes | The logical dataset on the `to` side of the relationship |
+| `from_columns` | array | Yes, unless `expression` is present | Array of field names in the "from" dataset |
+| `to_columns` | array | Yes, unless `expression` is present | Array of field names in the "to" dataset |
+| `expression` | object | No | Boolean join predicate, as an alternative to `from_columns` and `to_columns`. See [Relationship Expression](#relationship-expression). |
 | `cardinality` | string (enum) | No | `ManyToOne`, `OneToMany`, or `OneToOne`. See [Cardinality](#cardinality). |
 | `ai_context` | string/object | No | Additional context for AI tools |
 | `nonportable_extensions` | array | No | Vendor-specific attributes |
@@ -290,6 +291,16 @@ Relationships connect logical datasets through equality conditions between their
 
 The default is `ManyToOne`. Cardinality is informational and does not imply referential integrity, join type, or filter propagation. Many-to-many cardinality is unsupported.
 
+### Relationship Expression
+
+A relationship MUST declare either `from_columns` and `to_columns` or an `expression`, but not both. The column form is shorthand for the conjunction of equalities between corresponding fields.
+
+A relationship expression uses the same [Expression Object](#expression-object) structure as a field expression. Its portable `sql` MUST be a boolean scalar expression and MUST NOT contain aggregate functions, window functions, or `AGG`.
+
+Each field reference MUST be qualified by `from` or `to`, identifying a field of the relationship's declared `from` or `to` dataset, respectively (see [Name Resolution](#name-resolution)). These qualifiers are independent of the direction in which the relationship is traversed.
+
+Two rows match if and only if the predicate evaluates to TRUE. A consumer MUST NOT approximate a relationship predicate by evaluating only part of it.
+
 ### Examples
 
 **Simple Relationship:**
@@ -311,6 +322,24 @@ The default is `ManyToOne`. Cardinality is informational and does not imply refe
   to: products
   from_columns: [product_id, variant_id]
   to_columns: [id, variant_id]
+```
+
+**Relationship with an Expression:**
+
+```yaml
+# A call joins its account only if the account is active
+- name: calls_to_accounts
+  from: calls
+  to: accounts
+  expression:
+    sql: from.account_id = to.id AND to.is_active
+
+# A range join: no pair of fields is equal
+- name: employees_to_salary_grades
+  from: employees
+  to: salary_grades
+  expression:
+    sql: from.salary BETWEEN to.low AND to.high
 ```
 
 ---
@@ -861,6 +890,7 @@ exposes nothing to keys, relationships, or model-scoped metrics.
 | `datasets[].primary_key`, `datasets[].unique_keys` | A field of the same dataset |
 | `relationships[].from_columns` | A field of the `from` dataset |
 | `relationships[].to_columns` | A field of the `to` dataset |
+| `relationships[].expression` | `from.field`: a field of the `from` dataset. `to.field`: a field of the `to` dataset |
 | Dataset-scoped metric `expression` (`datasets[].metrics`) | Unqualified: a field of the same dataset. `source.column`: a column of its `source` that is not a measure. Inside `AGG`: a measure column of its `source`, qualified as `source.measure` |
 | Model-scoped metric `expression` (model-root `metrics`) | A field of the named dataset, qualified as `dataset.field`. Inside `AGG`: a dataset-scoped metric of the named dataset, qualified as `dataset.metric` |
 

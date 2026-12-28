@@ -77,6 +77,11 @@ found no match, or a NULL value (Section 3.4): a comparison removes the row,
 and `IS DISTINCT FROM` keeps it.
 `a34` repeats `a05` with expressions on both ends of the relationship
 ([Name Resolution](../../core-spec/spec.md#name-resolution)).
+`a35` to `a38` test a relationship whose predicate is an `expression`
+([Relationship Expression](../../core-spec/spec.md#relationship-expression)):
+an equality with a condition, which leaves a home row unmatched and does not
+remove it; a range join with no equality; a step from the `to` side; and a
+step from a dataset that has no matching row (Section 5.4).
 
 [`a44`](a44_filter_on_branch_home.ost) applies the same region filter to
 both branches of `stores_model`: the sales branch joins `customers`, and
@@ -97,7 +102,8 @@ error precedence. Any other outcome fails the case.
 Fixtures
 --------
 
-A case loads its data with `connect` and its model with `modelFile`:
+A case loads its data with `connect` and its model with `modelFile`. Cases
+`a35` to `a38` define their models in the script, with `modelInline`:
 
 | Data | Model | Cases |
 |------|-------|-------|
@@ -106,6 +112,10 @@ A case loads its data with `connect` and its model with `modelFile`:
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | `a16` to `a20`, `a23`, `a32`, `a33`, `a42`, `e22`, `e23` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_ambiguous_model.ossie.yaml`](stores/stores_ambiguous_model.ossie.yaml) | `a21`, `e24`, `e25`, `e34` |
 | [`history/history.sql`](history/history.sql) | [`history/history_model.ossie.yaml`](history/history_model.ossie.yaml) | `a29` to `a31` |
+| [`history/history.sql`](history/history.sql) | In the script | `a35` |
+| [`../query/scott/scott.sql`](../query/scott/scott.sql) | In the script | `a36` |
+| [`retail/retail.sql`](retail/retail.sql) | In the script | `a37` |
+| [`stores/stores.sql`](stores/stores.sql) | In the script | `a38` |
 | [`stores/stores.sql`](stores/stores.sql) | [`stores/stores_model.ossie.yaml`](stores/stores_model.ossie.yaml) | [`a44`](a44_filter_on_branch_home.ost) (filter on the branch home) |
 
 The `retail` data matches Appendix B.1–B.2 and B.4–B.5: every order, return,

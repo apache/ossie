@@ -1,0 +1,125 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Wide table compliance case a38
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a38_relationship_expression_unmatched_start.ost
+
+connect("stores");
+set("doubleDigits", 2);
+
+# The store_sales and customers of stores/stores_model.ossie.yaml, and a
+# territory for each region. A customer with no region is in the territory
+# UNASSIGNED, so customers_to_territories matches NULL to NULL.
+modelInline("stores_territories", {_|
+version: 0.3.0.dev0
+name: stores_territories
+datasets:
+  - name: store_sales
+    source: stores.store_sales
+    primary_key: [sale_id]
+    fields:
+      - name: sale_id
+        expression:
+          sql: sale_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: sales_amount
+        expression:
+          sql: sales_amount
+    metrics:
+      - name: total_sales
+        expression:
+          sql: SUM(sales_amount)
+  - name: customers
+    source: stores.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: region
+        expression:
+          sql: region
+  - name: territories
+    source: >-
+      SELECT * FROM (VALUES ('EAST', 'ATLANTIC'), ('WEST', 'PACIFIC'), (NULL, 'UNASSIGNED'))
+      AS t(region, territory)
+    primary_key: [territory]
+    fields:
+      - name: region
+        expression:
+          sql: region
+      - name: territory
+        expression:
+          sql: territory
+relationships:
+  - name: store_sales_to_customers
+    from: store_sales
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+  - name: customers_to_territories
+    from: customers
+    to: territories
+    expression:
+      sql: from.region IS NOT DISTINCT FROM to.region
+|_});
+
+# ----------------------------------------------------------------------------
+# a38. A step from a dataset that has no matching row.
+# Question: What are the sales by customer territory?
+# The path has two steps. C3 has no region, so SS5 is in UNASSIGNED. SS4 has
+# no customer, so the second step starts where customers has no row. That step
+# has no match, although its expression is TRUE for a NULL region, so SS4 is
+# in the NULL group. A lowering that evaluates the expression on the NULL
+# fields of the missing customer puts SS4 in UNASSIGNED, which is then 65.
+# Spec: wide_table_semantics.md, 5.4; 6, S1
+# ----------------------------------------------------------------------------
+executeLower("stores_territories", {
+  "dimensions": ["territories.territory"],
+  "metrics": ["store_sales.total_sales"]
+});
+> {_|
+SELECT
+  territories.territory,
+  AGG(store_sales.total_sales) AS total_sales
+FROM stores_territories.store_sales
+LEFT JOIN (
+  SELECT
+    customer_id,
+    region,
+    TRUE AS present
+  FROM stores_territories.customers
+) AS customers
+  ON store_sales.customer_id = customers.customer_id
+LEFT JOIN stores_territories.territories
+  ON customers.present AND customers.region IS NOT DISTINCT FROM territories.region
+GROUP BY
+  territories.territory
+|_} : string
++------------+-------------+
+| territory  | total_sales |
++------------+-------------+
+|            |          25 |
+| ATLANTIC   |         150 |
+| PACIFIC    |         200 |
+| UNASSIGNED |          40 |
++------------+-------------+
+
+# End a38_relationship_expression_unmatched_start.ost

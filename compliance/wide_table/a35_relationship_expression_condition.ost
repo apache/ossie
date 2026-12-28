@@ -1,0 +1,102 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Wide table compliance case a35
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a35_relationship_expression_condition.ost
+
+connect("history");
+set("doubleDigits", 2);
+
+# The model of history/history_model.ossie.yaml, except that the predicate of
+# orders_to_customers is an expression, and the field customer_version has
+# the source column version.
+modelInline("history_versions", {_|
+version: 0.3.0.dev0
+name: history_versions
+datasets:
+  - name: customers
+    source: history.customers
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: customer_version
+        expression:
+          sql: version
+      - name: region
+        expression:
+          sql: region
+  - name: orders
+    source: history.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: amount
+        expression:
+          sql: amount
+    metrics:
+      - name: total_revenue
+        expression:
+          sql: SUM(amount)
+relationships:
+  - name: orders_to_customers
+    from: orders
+    to: customers
+    expression:
+      sql: from.customer_id = to.customer_id AND to.customer_version = 2
+|_});
+
+# ----------------------------------------------------------------------------
+# a35. A relationship expression: an equality and a condition on one dataset.
+# Question: What is the order amount by customer region?
+# The query and data are those of a29. An order matches only version 2 of its
+# customer. C1 is in EAST and C2 is in WEST. C3 has no version 2, so O4 has no
+# match. The expression is the ON condition, so the LEFT JOIN keeps O4 in the
+# NULL group. The equality alone gives the result of a29. The condition as a
+# filter removes O4. The expression reads declared fields: customer_version
+# is a field, and the source has no column of that name.
+# Spec: core-spec/spec.md, Relationship Expression; wide_table_semantics.md, 4, 5.4
+# ----------------------------------------------------------------------------
+executeLower("history_versions", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_revenue"]
+});
+> {_|
+SELECT
+  customers.region,
+  AGG(orders.total_revenue) AS total_revenue
+FROM history_versions.orders
+LEFT JOIN history_versions.customers
+  ON orders.customer_id = customers.customer_id AND customers.customer_version = 2
+GROUP BY
+  customers.region
+|_} : string
++--------+---------------+
+| region | total_revenue |
++--------+---------------+
+|        |           300 |
+| EAST   |           200 |
+| WEST   |            50 |
++--------+---------------+
+
+# End a35_relationship_expression_condition.ost
