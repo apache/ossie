@@ -21,7 +21,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Protocol, get_args
+from typing import Any, Literal, Protocol, get_args
 
 from ossie.models import (
     OssieAIContext,
@@ -966,6 +966,9 @@ class SemanticModel:
 # ---------------------------------------------------------------------------
 
 
+QuotedReference = Literal["bare", "qualified"]
+
+
 @dataclass
 class ObjectMapping:
     """Maps to objects of some concept — either a direct `expression` (value
@@ -982,6 +985,8 @@ class ObjectMapping:
     concept: Concept | None = None
     expression: DatasetField | Formula | None = None
     referent_mappings: list[ReferentMapping] | None = None
+    # Quoting belongs to this reference. The same field can also be used unquoted.
+    quoted_reference: QuotedReference | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         has_expr = self.expression is not None
@@ -1004,6 +1009,8 @@ class ReferentMapping:
     relationship: Relationship
     expression: DatasetField | Formula | None = None
     referent_mappings: list[ReferentMapping] | None = None
+    # Quoting belongs to this reference. The same field can also be used unquoted.
+    quoted_reference: QuotedReference | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         has_expr = self.expression is not None

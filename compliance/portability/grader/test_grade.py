@@ -1078,6 +1078,53 @@ def test_query_sources_preserve_quoted_content_when_keyword_case_changes():
         assert rename("SELECT " + token, "select " + token.lower()) == {}, token
 
 
+def test_query_sources_with_dialect_quoting_are_compared_as_is():
+    def rename(before, after):
+        return grade._dataset_aliases(
+            _doc(datasets=[{"name": "a", "source": before}]),
+            _doc(datasets=[{"name": "b", "source": after}]),
+        )
+
+    # Each pair differs only in case inside a literal or a path. The
+    # apostrophe or bracket in the first literal used to shift the quote
+    # pairing, so the second literal was folded as plain SQL.
+    q = "SELECT v FROM t WHERE a = q'<It's>' AND b = "
+    for before, after in [
+        # An apostrophe inside a prefixed or triple-quoted string.
+        (q + "q'<O'Neil>'", q + "q'<o'Neil>'"),
+        ('SELECT """It\'s "X" """ FROM t', 'SELECT """It\'s "x" """ FROM t'),
+        # A bracket inside an array or map key.
+        ("SELECT ARRAY['X]', 'Y'] AS a, ARRAY['[W'] AS b FROM t", "SELECT ARRAY['X]', 'y'] AS a, ARRAY['[W'] AS b FROM t"),
+        ("SELECT m['A]B'], 'Q[', n[1] FROM t", "SELECT m['A]b'], 'q[', n[1] FROM t"),
+        # An apostrophe in a Snowflake line comment.
+        ("SELECT * FROM t // don't\nWHERE g = 'A' // it's", "SELECT * FROM t // don't\nWHERE g = 'a' // it's"),
+        # A case-sensitive Snowflake path.
+        ("SELECT src:Customer.Name::string FROM t", "SELECT src:customer.name::string FROM t"),
+    ]:
+        assert rename(before, after) == {}, after
+        assert rename(before, before.lower()) == {}, before
+    # Each source is still its own alias.
+    for source in ["SELECT N'A' FROM t", "SELECT src:Customer FROM t", "SELECT m['A'] FROM t"]:
+        assert rename(source, source) == {"b": "a"}, source
+
+
+def test_dialect_quoting_does_not_stop_plain_query_folding():
+    def rename(before, after):
+        return grade._dataset_aliases(
+            _doc(datasets=[{"name": "a", "source": before}]),
+            _doc(datasets=[{"name": "b", "source": after}]),
+        )
+
+    for before in [
+        "SELECT a::INT, 'x' || 'Y' FROM Orders",
+        "SELECT n[1], [Order Id] FROM t WHERE c = 'A' AND d = \"B\"",
+        "SELECT a / 2, 'http://X' FROM t",
+        "SELECT '' AS e, 'It''s' AS f FROM T",
+    ]:
+        after = before.replace("SELECT", "select").replace("FROM", "from")
+        assert rename(before, after) == {"b": "a"}, before
+
+
 def test_query_operators_allow_cosmetic_renames_without_hiding_changed_operands():
     def document(name, query):
         return _doc(

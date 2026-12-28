@@ -1,0 +1,56 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: NVL is a two-argument alias for COALESCE
+#
+# Spec: core-spec/expression_language.md, "Conditional Functions (REQUIRED)"
+# ============================================================================
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# NVL replaces BLAKE's and JAMES's missing commissions with the default.
+# TURNER's zero commission must be preserved, as must the positive values.
+executeExpand(
+  SELECT ename, NVL(comm, -1) AS nvl_comm,
+         COALESCE(comm, -1) AS coalesce_comm
+  FROM scott_model.emp
+  WHERE deptno = 30
+  ORDER BY ename);
+> {_|
+SELECT
+  ename,
+  COALESCE(comm, -1) AS nvl_comm,
+  COALESCE(comm, -1) AS coalesce_comm
+FROM scott.emp
+WHERE
+  deptno = 30
+ORDER BY
+  ename
+|_} : string
++--------+----------+---------------+
+| ename  | nvl_comm | coalesce_comm |
++--------+----------+---------------+
+| ALLEN  |   300.00 |        300.00 |
+| BLAKE  |    -1.00 |         -1.00 |
+| JAMES  |    -1.00 |         -1.00 |
+| MARTIN |  1400.00 |       1400.00 |
+| TURNER |     0.00 |          0.00 |
+| WARD   |   500.00 |        500.00 |
++--------+----------+---------------+
+
+# End nvl_default.ost

@@ -29,10 +29,11 @@
 # only themselves. A converter that writes STARTSWITH as LIKE, with the prefix
 # followed by "%", reads them as wildcards. A converter that uses CONTAINS
 # for ENDSWITH matches text in the middle of a name. Non-normative: an
-# engine without ENDSWITH needs a rewrite, for example with a LIKE pattern,
-# and these rows show whether the rewrite escapes its input.
+# engine without ENDSWITH needs a rewrite, for example with a LIKE pattern.
+# The first case fails a rewrite that does not escape its input, and the
+# second one that escapes it wrongly.
 # The spec does not state NULL input or an empty prefix or suffix, so the
-# case does not test them.
+# script does not test them.
 #
 # Run, from the root of the repository:
 #   uv run --project ost ost -d compliance compliance/query/starts_with_ends_with.ost
@@ -103,5 +104,48 @@ ORDER BY
 | TURNER | false | false         | false      | false     | false | false      |
 | WARD   | false | false         | false      | false     | false | false      |
 +--------+-------+---------------+------------+-----------+-------+------------+
+
+# ----------------------------------------------------------------------------
+# A "_", "%" or "\" in a prefix or suffix matches itself.
+# Question: For each employee of department 10, does the name with "A_",
+#   "A%" or "\" before it start with that text, and does the name with "%N"
+#   after it end with "%N"?
+# Each string starts or ends with the text itself, so every value is TRUE.
+# A rewrite to LIKE that escapes "_" and "%" with "\" but has no ESCAPE
+# clause gives FALSE on an engine with no default escape character, such as
+# DuckDB, where "\" in a pattern is an ordinary character. With ESCAPE '\',
+# a rewrite that does not also escape "\" itself gives FALSE for
+# sw_backslash: the pattern "\%" then matches a literal "%", not a "\"
+# followed by any text.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         STARTSWITH('A_' || ename, 'A_') AS sw_underscore,
+         STARTSWITH('A%' || ename, 'A%') AS sw_percent,
+         STARTSWITH('\' || ename, '\') AS sw_backslash,
+         ENDSWITH(ename || '%N', '%N') AS ew_percent
+  FROM scott_model.emp
+  WHERE deptno = 10
+  ORDER BY ename);
+> {_|
+SELECT
+  ename,
+  STARTS_WITH('A_' || ename, 'A_') AS sw_underscore,
+  STARTS_WITH('A%' || ename, 'A%') AS sw_percent,
+  STARTS_WITH('\' || ename, '\') AS sw_backslash,
+  ENDS_WITH(ename || '%N', '%N') AS ew_percent
+FROM scott.emp
+WHERE
+  deptno = 10
+ORDER BY
+  ename
+|_} : string
++--------+---------------+------------+--------------+------------+
+| ename  | sw_underscore | sw_percent | sw_backslash | ew_percent |
++--------+---------------+------------+--------------+------------+
+| CLARK  | true          | true       | true         | true       |
+| KING   | true          | true       | true         | true       |
+| MILLER | true          | true       | true         | true       |
++--------+---------------+------------+--------------+------------+
 
 # End starts_with_ends_with.ost
