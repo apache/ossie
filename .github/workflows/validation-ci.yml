@@ -89,7 +89,7 @@ jobs:
           uv run --with pytest --with pyyaml --with jsonschema --with "sqlglot==$minimum" -m pytest validation/tests/
 
       - name: Run shared Python model tests
-        run: uv run --with pytest --with jsonschema --with ./python -m pytest python/tests/
+        run: uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/
 
       - name: Run spec change audit tests
         run: uv run --with pytest -m pytest scripts/tests/
