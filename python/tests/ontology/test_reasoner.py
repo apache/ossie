@@ -118,6 +118,89 @@ def test_ref_scheme_is_none_when_nothing_identifies_the_concept(reasoner_for):
 
 
 # ---------------------------------------------------------------------------
+# identifiers, and ref_scheme across type hierarchies
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def hierarchies(behaviours_dir: Path):
+    """The ref_scheme_hierarchies behaviour spec, and a reasoner registered on it."""
+    ontology = OssieParser().parse(behaviours_dir / "ref_scheme_hierarchies.yaml")
+    reasoner = OntologyReasoner()
+    ontology.ontology.register(reasoner)
+
+    def concept(name: str) -> Concept:
+        found = ontology.ontology.lookup_concept(name)
+        assert found is not None, name
+        return found
+
+    return reasoner, concept
+
+
+def groups(identifiers) -> list[tuple[str, tuple[str, ...]]]:
+    return [(i.concept.name, tuple(rel.full_name for rel in i.relationships)) for i in identifiers]
+
+
+def test_ref_scheme_adds_a_subtypes_own_identifier_to_its_supertypes(hierarchies):
+    """Supplier needs Company's tax id and its own vendor number."""
+    reasoner, concept = hierarchies
+    supplier = concept("Supplier")
+
+    assert names(reasoner.ref_scheme(supplier)) == ("Company.tax_id", "Supplier.vendor_nr")
+    assert names(reasoner.ref_scheme(supplier, shallow=True)) == ("Supplier.vendor_nr",)
+
+
+def test_ref_scheme_collects_the_identifier_of_every_supertype(hierarchies):
+    """Bank needs both supertypes' identifiers, not only the first one's."""
+    reasoner, concept = hierarchies
+    bank = concept("Bank")
+
+    assert groups(reasoner.identifiers(bank)) == [
+        ("SwiftMember", ("SwiftMember.bic",)),
+        ("Company", ("Company.tax_id",)),
+    ]
+    assert names(reasoner.ref_scheme(bank)) == ("SwiftMember.bic", "Company.tax_id")
+    # Bank declares nothing itself.
+    assert reasoner.identifiers(bank, shallow=True) == ()
+    assert reasoner.ref_scheme(bank, shallow=True) is None
+
+
+def test_identifiers_keep_a_compound_identifier_together(hierarchies):
+    """Warehouse is `[(country, site_code), warehouse_nr]`, not three loose parts."""
+    reasoner, concept = hierarchies
+    warehouse = concept("Warehouse")
+
+    identifiers = reasoner.identifiers(warehouse)
+
+    assert groups(identifiers) == [
+        ("Site", ("Site.country", "Site.site_code")),
+        ("Warehouse", ("Warehouse.warehouse_nr",)),
+    ]
+    assert [i.compound for i in identifiers] == [True, False]
+    assert names(reasoner.ref_scheme(warehouse)) == ("Site.country", "Site.site_code", "Warehouse.warehouse_nr")
+
+
+def test_a_supertype_reached_along_two_branches_counts_once(hierarchies):
+    """BankSupplier reaches Company through Bank and through Supplier."""
+    reasoner, concept = hierarchies
+
+    assert groups(reasoner.identifiers(concept("BankSupplier"))) == [
+        ("SwiftMember", ("SwiftMember.bic",)),
+        ("Company", ("Company.tax_id",)),
+        ("Supplier", ("Supplier.vendor_nr",)),
+    ]
+
+
+def test_an_identifier_restated_by_a_subtype_counts_once(hierarchies):
+    """Subcontractor restates the tax id it inherits from Company."""
+    reasoner, concept = hierarchies
+    subcontractor = concept("Subcontractor")
+
+    assert groups(reasoner.identifiers(subcontractor)) == [("Company", ("Company.tax_id",))]
+    assert names(reasoner.ref_scheme(subcontractor)) == ("Company.tax_id",)
+
+
+# ---------------------------------------------------------------------------
 # in_subtype_closure
 # ---------------------------------------------------------------------------
 
@@ -183,6 +266,7 @@ def test_a_cycle_in_extends_terminates_instead_of_recursing():
 
     assert reasoner.in_subtype_closure(a, unrelated) is False
     assert OntologyReasoner.ref_scheme(a) is None
+    assert OntologyReasoner.identifiers(a) == ()
     # The cycle itself is still a subtype edge, and is reported as one.
     assert reasoner.in_subtype_closure(a, b)
     assert reasoner.in_subtype_closure(b, a)
