@@ -21,17 +21,16 @@
 connect("scott");
 modelFile("scott_model", "scott/scott_model.ossie.yaml");
 
-# Question: Which commissions are nonzero, and what would each employee
-#   receive under a manager-specific default or a flat default?
-# ALLEN keeps 300. TURNER keeps zero under both defaults, but NULLIF
-# turns it into NULL. BLAKE and JAMES both lack a commission. Only BLAKE
-# is a manager, so COALESCE takes its second argument for BLAKE and
-# reaches its third argument for JAMES.
+# Question: What does each employee receive with a tiered or flat default?
+# ALLEN and TURNER both qualify for 100. Their commissions take precedence,
+# so they keep 300 and zero. Only NULLIF turns zero into NULL.
+# BLAKE has no commission and gets the manager default of 100.
+# JAMES has neither a commission nor a qualifying job and gets 50.
 executeExpand(
   SELECT ename,
          comm,
          NULLIF(comm, 0) AS nonzero_comm,
-         COALESCE(comm, CASE WHEN job = 'MANAGER' THEN 100 END, 50) AS tiered_comm,
+         COALESCE(comm, CASE WHEN job = 'MANAGER' OR job = 'SALESMAN' THEN 100 END, 50) AS tiered_comm,
          IFNULL(comm, 50) AS flat_comm
   FROM scott_model.emp
   WHERE ename IN ('ALLEN', 'BLAKE', 'JAMES', 'TURNER')
@@ -41,7 +40,7 @@ SELECT
   ename,
   comm,
   NULLIF(comm, 0) AS nonzero_comm,
-  COALESCE(comm, CASE WHEN job = 'MANAGER' THEN 100 END, 50) AS tiered_comm,
+  COALESCE(comm, CASE WHEN job = 'MANAGER' OR job = 'SALESMAN' THEN 100 END, 50) AS tiered_comm,
   COALESCE(comm, 50) AS flat_comm
 FROM scott.emp
 WHERE
