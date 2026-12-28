@@ -16,8 +16,10 @@
 # under the License.
 
 import json
+import math
 import os
 import re
+import threading
 import time
 from importlib import resources
 from pathlib import Path
@@ -116,8 +118,114 @@ def test_row_count_is_not_output():
         run(text)
 
 
+@pytest.mark.parametrize(
+    ("setup", "dml", "value"),
+    [
+        ("insert into t values (1);\n", 'insert into t values (2) returning "Count";\n', 2),
+        ("insert into t values (1);\n", 'update t set "Count" = 2 returning "Count";\n', 2),
+        ("insert into t values (1);\n", 'delete from t returning "Count";\n', 1),
+        (
+            'insert into t values (1);\ncreate table s("Count" integer);\ninsert into s values (2);\n',
+            'merge into t using s on t."Count" = s."Count" when not matched then insert values (s."Count") returning "Count";\n',
+            2,
+        ),
+    ],
+    ids=("insert", "update", "delete", "merge"),
+)
+def test_dml_returning_count_column_is_output(setup, dml, value):
+    before_followup = 'create table t("Count" integer);\n' + setup + dml
+    followup = 'update t set "Count" = 99;\n'
+    expected = (
+        "\n".join(
+            [
+                before_followup.rstrip("\n"),
+                "+-------+",
+                "| Count |",
+                "+-------+",
+                f"| {value:5} |",
+                "+-------+",
+                followup.rstrip("\n"),
+            ]
+        )
+        + "\n"
+    )
+    assert run(before_followup + followup).output == expected
+
+
 def test_value_type_must_match():
     assert not run("plus(1, 2);\n> 3 : double\n").passed
+
+
+@pytest.mark.parametrize(
+    "expression,other,family,other_family",
+    [
+        ("date '2024-02-29'", "'2024-02-29'", "date", "string"),
+        ("null::date", "null::timestamp", "date", "timestamp"),
+        ("null::timestamp", "null::timestamptz", "timestamp", "timestamptz"),
+        ("1", "'1'", "integer", "string"),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+def test_show_types_distinguishes_equal_cells(expression, other, family, other_family, strict):
+    settings = 'set("matchStrict", true);\n' if strict else ""
+    query = f"select {expression} as x;\n"
+    changed = f"select {other} as x;\n"
+    # Keep the same expected table while changing just the query.
+    plain = output(settings + query)
+    assert run(plain.replace(query, changed)).passed
+    enabled = 'set("showTypes", true);\n'
+    # A script switching on the check must acquire the type header.
+    assert not run(enabled + plain).passed
+    typed = output(enabled + settings + query)
+    assert f"| {family} " in typed
+    assert run(typed).passed
+    result = run(typed.replace(query, changed))
+    assert not result.passed
+    assert f"| {other_family} " in result.output
+    assert run(result.output).passed
+
+
+def test_show_types_checks_empty_columns_by_position():
+    text = 'set("showTypes", true);\nselect null::date as x, null::int as x where false;\n'
+    table = "+--+--+\n|X|x|\n|date|integer|\n+--+--+\n+--+--+\n"
+    assert run(text + table).passed
+    for row in ("|integer|date|", "|date|", "|date||", "|date|integer|extra|", "|date|integer"):
+        assert not run(text + table.replace("|date|integer|", row)).passed
+
+
+def test_show_types_preserves_unordered_rows_and_multiplicity():
+    text = 'set("showTypes", true);\nqueryUnordered(select * from (values (1), (1), (2)) as t(x));\n'
+    table = "+--+\n|x|\n|integer|\n+--+\n|2|\n|1|\n|1|\n+--+\n"
+    assert run(text + table).passed
+    assert not run(text + table.replace("|1|", "|2|", 1)).passed
+    assert not run(text.replace("queryUnordered", "queryOrdered") + table).passed
+    assert not run(text.replace("true", "false") + table).passed
+    assert not run(text + table.replace("|integer|\n", "")).passed
+
+
+def test_show_types_uses_families_and_preserves_quoted_headers():
+    text = 'set("showTypes", true);\nselect 1::integer as "a|b", null::decimal(9,2) as d;\n'
+    script = output(text)
+    assert '| "a|b"   | d       |' in script
+    assert "| integer | decimal |" in script
+    assert run(script.replace("1::integer", "1::bigint")).passed
+    assert not run(script.replace("decimal(9,2)", "double")).passed
+
+
+def test_show_types_does_not_leak_between_runs():
+    query = "select null::date as d;\n"
+    typed = output('set("showTypes", true);\n' + query)
+    assert "| date |" in typed
+    assert "| date |" not in output(query)
+    assert 'property "showTypes" must be bool' in output('set("showTypes", 1);\n')
+
+
+def test_show_types_in_expanded_query():
+    text = 'set("showTypes", true);\nexecuteExpand(select null::date as d);\n'
+    script = output(text)
+    assert "| date |" in script
+    assert run(script).passed
+    assert not run(script.replace("| date |", "| time |")).passed
 
 
 def test_two_blocks_do_not_match():
@@ -230,6 +338,39 @@ def test_timeout_between_statements():
     result = run(sql, timeout=0.1)
     assert result.output.endswith("> error: ost: timeout after 0.1 seconds\n")
     assert result.fatal_errors == ((1, "timeout after 0.1 seconds"),)
+
+
+@pytest.mark.parametrize(
+    "timeout",
+    [
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        -0.1,
+        True,
+        "nan",
+        10**20,
+        10**1000,
+        math.nextafter(threading.TIMEOUT_MAX, math.inf),
+    ],
+)
+def test_run_rejects_invalid_timeout(timeout):
+    with pytest.raises(ValueError, match="within the supported timer range"):
+        run("select 1;\n", timeout=timeout)
+
+
+def test_run_accepts_the_largest_timeout():
+    assert run("select 1;\n", timeout=threading.TIMEOUT_MAX).fatal_errors == ()
+
+
+def test_run_accepts_zero_timeout_for_scripts_without_commands():
+    assert run("", timeout=0).passed
+
+
+def test_run_normalizes_negative_zero_timeout():
+    result = run("select 1;\n", timeout=-0.0)
+
+    assert result.fatal_errors == ((1, "timeout after 0 seconds"),)
 
 
 def test_file_access(tmp_path, monkeypatch):
@@ -541,3 +682,10 @@ def test_compliance_skips_name_an_issue():
     reasons = [(p.name, r) for p in scripts for r in skip.findall(p.read_text())]
     bad = [(name, r) for name, r in reasons if not re.fullmatch(r"https://github\.com/apache/ossie/issues/\d+", r)]
     assert not bad
+
+
+def test_count_skipped_commands():
+    assert run('skip(" ");\nplus(1, 2);\n').skipped == 0
+    assert run('skip("last");\n').skipped == 0
+    assert run('skip("first");\nskip("second");\nplus(1, 2);\n').skipped == 1
+    assert run('ost({|skip("nested");\nplus(1, 2);\n|});\n').skipped == 1

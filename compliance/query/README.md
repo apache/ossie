@@ -113,14 +113,27 @@ comment that describes their group.
 Some scripts test a rule of the
 [Ossie expression language](../../core-spec/expression_language.md) in a
 query, rather than a rule of the Relational Query Interface:
+[`try_cast.ost`](try_cast.ost) (for implementations supporting TRY_CAST),
 [`commission_percentiles.ost`](commission_percentiles.ost),
+[`date_parts.ost`](date_parts.ost),
+[`date_time_construction.ost`](date_time_construction.ost),
+[`date_trunc_parts.ost`](date_trunc_parts.ost),
 [`dayofweek_iso.ost`](dayofweek_iso.ost),
 [`decimal_division.ost`](decimal_division.ost),
 [`distinct_join.ost`](distinct_join.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
+[`integer_true_division.ost`](integer_true_division.ost),
+[`is_distinct_from.ost`](is_distinct_from.ost),
 [`lag_lead.ost`](lag_lead.ost),
-[`numeric_semantics.ost`](numeric_semantics.ost), and
-[`sample_population.ost`](sample_population.ost). Their cases have no IDs.
+[`like_ilike.ost`](like_ilike.ost),
+[`min_max.ost`](min_max.ost),
+[`numeric_semantics.ost`](numeric_semantics.ost),
+[`nvl_default.ost`](nvl_default.ost),
+[`position_one_based.ost`](position_one_based.ost),
+[`ranking.ost`](ranking.ost),
+[`trim_spaces.ost`](trim_spaces.ost),
+[`sample_population.ost`](sample_population.ost), and
+[`starts_with_ends_with.ost`](starts_with_ends_with.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
 section of `expression_language.md`, so the comment of a case has a title
 but no ID and no `Spec:` line. Such a script needs
@@ -170,6 +183,8 @@ implementation-defined, a case follows the expression language. For example,
 `DAYOFWEEK` is the ISO 8601 day number, `ROUND` breaks ties half away from
 zero, and `/` keeps the fractional part of a quotient of two integers (see
 [Numeric Semantics](../../core-spec/expression_language.md#numeric-semantics)).
+[`round_fallback.ost`](round_fallback.ost) checks the equivalent expression
+for engines that round ties to even or lack two-argument `ROUND`.
 
 A case MUST NOT return an exact numeric whose scale is implementation-defined,
 such as `AVG` over an exact numeric, or a quotient of two exact numerics such
