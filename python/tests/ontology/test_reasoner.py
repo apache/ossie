@@ -284,9 +284,9 @@ def test_a_cycle_in_extends_terminates_instead_of_recursing():
 def test_a_long_extends_chain_does_not_exhaust_the_stack():
     """Depth is bounded by the model, not by Python's recursion limit.
 
-    `in_subtype_closure` walks iteratively for this reason; a chain deeper than
-    the interpreter's limit is pathological but it should not be the thing that
-    decides whether the query works.
+    `in_subtype_closure` and `identifiers` walk iteratively for this reason; a
+    chain deeper than the interpreter's limit is pathological but it should not
+    be the thing that decides whether the query works.
     """
     chain = [Concept(name="C0", type=ConceptType.ENTITY_TYPE)]
     for i in range(1, 2000):
@@ -295,3 +295,5 @@ def test_a_long_extends_chain_does_not_exhaust_the_stack():
     reasoner = OntologyReasoner()
     assert reasoner.in_subtype_closure(chain[-1], chain[0])
     assert not reasoner.in_subtype_closure(chain[0], chain[-1])
+    assert reasoner.identifiers(chain[-1]) == ()
+    assert reasoner.ref_scheme(chain[-1]) is None

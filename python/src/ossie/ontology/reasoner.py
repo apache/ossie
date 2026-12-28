@@ -97,23 +97,24 @@ class OntologyReasoner(OntologyObserver):
         if shallow:
             own = concept.identifier
             return (own,) if own else ()
+        # Iterative, so a long `extends` chain can't hit the recursion limit.
         found: list[Identifier] = []
-        OntologyReasoner._collect_identifiers(concept, set(), found)
+        keys: set[frozenset[Relationship]] = set()  # a key in any order is the same key
+        seen = {concept}
+        stack = [(concept, iter(concept.extends))]
+        while stack:
+            node, parents = stack[-1]
+            parent = next(parents, None)
+            if parent is None:
+                stack.pop()
+                own = node.identifier
+                if own and (key := frozenset(own.relationships)) not in keys:
+                    keys.add(key)
+                    found.append(own)
+            elif parent not in seen:
+                seen.add(parent)
+                stack.append((parent, iter(parent.extends)))
         return tuple(found)
-
-    @staticmethod
-    def _collect_identifiers(concept: Concept, seen: set[Concept], found: list[Identifier]) -> None:
-        # `seen` stops diamonds from counting twice and cycles from looping.
-        if concept in seen:
-            return
-        seen.add(concept)
-        for parent in concept.extends:
-            OntologyReasoner._collect_identifiers(parent, seen, found)
-        # A key is a set of relationships: a restatement in another order is
-        # the same key, kept in the order first declared.
-        own = concept.identifier
-        if own and all(set(own.relationships) != set(other.relationships) for other in found):
-            found.append(own)
 
     @staticmethod
     def ref_scheme(concept: Concept, shallow: bool = False) -> tuple[Relationship, ...] | None:
