@@ -2339,11 +2339,13 @@ def test_rejects_an_alias_root_in_every_dialect(expression: str, dialect: str) -
         "SUM(CAST(v AS VARCHAR(10, 2, 3)))",
         "CAST(CAST(v AS DECIMAL(10, 2 /* scale */, 3, 4)) AS INTEGER)",
         "CAST(v AS DECIMAL(10, 2)) + CAST(w AS DECIMAL(10, 2, 3))",
+        "CONVERT(v, DECIMAL(10, 2, 3))",
+        "SAFE_CAST(v AS DECIMAL(10, 2, 3))",
     ],
 )
 def test_portable_cast_limits_type_parameters(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
-        "[SQL] ctx: a CAST or TRY_CAST type takes at most two parameters"
+        "[SQL] ctx: a cast target type takes at most two parameters"
     )
 
 

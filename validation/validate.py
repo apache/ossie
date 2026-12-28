@@ -2075,11 +2075,12 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: {construct} is not part of OSSIE_SQL_2026"
 
     # The grammar's dataType allows at most precision and scale. SQLGlot
-    # also represents TRY_CAST as a Cast, with the type in the "to" slot.
+    # parses TRY_CAST, SAFE_CAST and CONVERT(x, type) into a Cast too, with
+    # the type in the "to" slot, so the message does not name the syntax.
     for cast in tree.find_all(exp.Cast):
         target = cast.args.get("to")
         if isinstance(target, exp.DataType) and len(target.expressions) > 2:
-            return f"[SQL] {context}: a CAST or TRY_CAST type takes at most two parameters"
+            return f"[SQL] {context}: a cast target type takes at most two parameters"
 
     star_cls = getattr(exp, "Star", None)
     if star_cls is not None:
