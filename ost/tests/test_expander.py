@@ -810,6 +810,10 @@ def test_substring_results_in_duckdb(start: str, length: str | None, expected: s
         # A computed start with a computed length.
         ("SUBSTRING('SMITH', s + 1, s + 4)", ""),
         ("SUBSTRING('SMITH', s, LENGTH('SMITH'))", "SM"),
+        # A user-written CASE that only looks like the rewritten start is
+        # still rewritten: here the start is s, which is -2.
+        ("SUBSTRING('SMITH', CASE FALSE WHEN s < 1 THEN 1 ELSE s END, 2)", ""),
+        ("SUBSTRING('SMITH', CASE WHEN NOT (s < 1) THEN 1 ELSE s END, 2)", ""),
     ],
 )
 def test_substring_other_forms_in_duckdb(expression: str, expected: str) -> None:

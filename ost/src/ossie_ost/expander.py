@@ -145,7 +145,9 @@ def _starts_at_one(generator: DuckDB.Generator, start: exp.Expression) -> bool:
     value = _integer(start)
     if value is not None:
         return value >= 1
-    if not isinstance(start, exp.Case) or len(start.args.get("ifs") or []) != 1:
+    # A simple CASE (``CASE x WHEN ...``) compares x with each WHEN value, so it
+    # is never the searched CASE written below.
+    if not isinstance(start, exp.Case) or start.this is not None or len(start.args.get("ifs") or []) != 1:
         return False
     test = start.args["ifs"][0].this
     true = start.args["ifs"][0].args.get("true")
