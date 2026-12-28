@@ -35,6 +35,7 @@ from ossie.ontology.model import (
     DialectExpressionSet,
     Formula,
     FormulaFactory,
+    Identifier,
     JoinPath,
     LinkMapping,
     Metric,
@@ -58,6 +59,7 @@ __all__ = [
     "Relationship",
     "RelationshipMultiplicity",
     "Role",
+    "Identifier",
     "Formula",
     # Model — semantic layer
     "Dataset",

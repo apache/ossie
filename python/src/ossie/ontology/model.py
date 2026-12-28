@@ -262,6 +262,12 @@ class Concept:
         return dict(self._identify_by)
 
     @property
+    def identifier(self) -> Identifier | None:
+        """This concept's own identifier, not inherited ones, or None."""
+        relationships = tuple(self._identify_by.values())
+        return Identifier(self, relationships) if relationships else None
+
+    @property
     def derived_by(self) -> list[Formula]:
         return list(self._derived_by)
 
@@ -505,6 +511,18 @@ class Role:
 
     def __hash__(self) -> int:
         return hash((self._part_of, self._player, self._name, self._idx))
+
+
+@dataclass(frozen=True)
+class Identifier:
+    """The relationships a concept's `identify_by` lists."""
+
+    concept: Concept
+    relationships: tuple[Relationship, ...]
+
+    @property
+    def compound(self) -> bool:
+        return len(self.relationships) > 1
 
 
 # ---------------------------------------------------------------------------
