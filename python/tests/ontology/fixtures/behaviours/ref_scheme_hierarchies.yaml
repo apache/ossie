@@ -17,8 +17,8 @@
 
 # Reference schemes across type hierarchies: Supplier adds its own key to
 # Company's, Bank has two identified supertypes, Warehouse inherits Site's
-# compound key, BankSupplier is a diamond, and Subcontractor restates Company's
-# key.
+# compound key, BankSupplier is a diamond, Subcontractor restates Company's
+# key, and Depot restates Site's compound key in another order.
 version: 0.3.0.dev0
 name: RefSchemeHierarchies
 concepts:
@@ -84,3 +84,7 @@ concepts:
   type: EntityType
   extends: [Company]
   identify_by: [tax_id]
+- name: Depot
+  type: EntityType
+  extends: [Site]
+  identify_by: [site_code, country]

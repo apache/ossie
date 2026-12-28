@@ -109,8 +109,10 @@ class OntologyReasoner(OntologyObserver):
         seen.add(concept)
         for parent in concept.extends:
             OntologyReasoner._collect_identifiers(parent, seen, found)
+        # A key is a set of relationships: a restatement in another order is
+        # the same key, kept in the order first declared.
         own = concept.identifier
-        if own and all(own.relationships != other.relationships for other in found):
+        if own and all(set(own.relationships) != set(other.relationships) for other in found):
             found.append(own)
 
     @staticmethod

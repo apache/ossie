@@ -200,6 +200,15 @@ def test_an_identifier_restated_by_a_subtype_counts_once(hierarchies):
     assert names(reasoner.ref_scheme(subcontractor)) == ("Company.tax_id",)
 
 
+def test_a_compound_identifier_restated_in_another_order_counts_once(hierarchies):
+    """Depot restates Site's compound key as (site_code, country)."""
+    reasoner, concept = hierarchies
+    depot = concept("Depot")
+
+    assert groups(reasoner.identifiers(depot)) == [("Site", ("Site.country", "Site.site_code"))]
+    assert names(reasoner.ref_scheme(depot)) == ("Site.country", "Site.site_code")
+
+
 # ---------------------------------------------------------------------------
 # in_subtype_closure
 # ---------------------------------------------------------------------------
