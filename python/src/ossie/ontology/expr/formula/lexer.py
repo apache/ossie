@@ -16,6 +16,9 @@
 # under the License.
 
 import ply.lex as lex
+from ply.lex import TOKEN
+
+from ossie.ontology.expr.common import SCALAR_FUNCTION_ALIASES, ScalarFunction
 
 
 class FormulaLexer:
@@ -59,6 +62,7 @@ class FormulaLexer:
         "MINUS",
         "INTEGER",
         "FLOAT",
+        "FUNCTION",
         "NOTEQUALS",
         "PLUS",
         "RBRACKET",
@@ -119,6 +123,12 @@ class FormulaLexer:
     def t_STRING_LITERAL(self, t):
         r"\'[^\']*\'"
         t.value = t.value[1:-1]
+        return t
+
+    # A function name is only a function when called, so other names may share it.
+    # Defined before t_ID, which would match it too.
+    @TOKEN(rf"(?:{'|'.join([*ScalarFunction.__members__, *SCALAR_FUNCTION_ALIASES])})(?=\s*\()")
+    def t_FUNCTION(self, t):
         return t
 
     def t_ID(self, t):

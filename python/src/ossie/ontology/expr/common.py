@@ -38,3 +38,44 @@ class AggMethod(str, Enum):  # noqa: UP042
             return cls(value.strip().upper())
         except ValueError as e:
             raise ValueError(f"Unknown aggregation method: {value}") from e
+
+
+class ScalarFunction(str, Enum):  # noqa: UP042
+    """The core spec's Basic Math functions (expression_language.md), by their canonical names."""
+
+    ABS = "ABS"
+    CEIL = "CEIL"
+    FLOOR = "FLOOR"
+    MOD = "MOD"
+    ROUND = "ROUND"
+    SIGN = "SIGN"
+    TRUNC = "TRUNC"
+
+    @property
+    def arity(self) -> int:
+        """The number of arguments the function takes."""
+        return _SCALAR_FUNCTION_ARITY[self]
+
+    @classmethod
+    def from_name(cls, name: str) -> ScalarFunction:
+        """
+        Look up a function by its name or alias (case-insensitive).
+        """
+        key = name.strip().upper()
+        try:
+            return cls(SCALAR_FUNCTION_ALIASES.get(key, key))
+        except ValueError as e:
+            raise ValueError(f"Unknown function: {name}") from e
+
+
+SCALAR_FUNCTION_ALIASES = {"CEILING": "CEIL", "TRUNCATE": "TRUNC"}
+
+_SCALAR_FUNCTION_ARITY = {
+    ScalarFunction.ABS: 1,
+    ScalarFunction.CEIL: 1,
+    ScalarFunction.FLOOR: 1,
+    ScalarFunction.MOD: 2,
+    ScalarFunction.ROUND: 2,
+    ScalarFunction.SIGN: 1,
+    ScalarFunction.TRUNC: 2,
+}
