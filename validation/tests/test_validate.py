@@ -2074,12 +2074,22 @@ def test_portable_current_row_bound_takes_no_direction(frame: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "||", "+ ~", "&", "|", "^"])
+@pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "||", "+ -"])
 def test_frame_direction_after_an_operator_is_an_operand(operator: str) -> None:
     for unit in ("rows", "range"):
         expression = f"SUM(x) OVER (ORDER BY a = {unit} BETWEEN b {operator} preceding AND c {operator} following)"
         error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
         assert error and "comparisons do not chain" in error, expression
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("operator", ["+ ~", "&", "|", "^"])
+def test_frame_direction_after_a_non_portable_operator_is_rejected(operator: str) -> None:
+    # OSSIE_SQL_2026 has none of these operators, so the error may name the operator instead of the chain.
+    for unit in ("rows", "range"):
+        expression = f"SUM(x) OVER (ORDER BY a = {unit} BETWEEN b {operator} preceding AND c {operator} following)"
+        error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+        assert error and error.startswith("[SQL] ctx:"), expression
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
