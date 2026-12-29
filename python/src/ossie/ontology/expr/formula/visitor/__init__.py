@@ -32,6 +32,7 @@ from ossie.ontology.expr.formula.model import (
     DotJoinHandle,
     Exists,
     FactRef,
+    FunctionCall,
     LiteralHandle,
     Negation,
     RelationshipRefHandle,
@@ -124,6 +125,10 @@ class GenericVisitor(ABC, Generic[Result]):
     def visit_dotjoinhandle(self, node: DotJoinHandle, parent: Node | None) -> Result:
         pass
 
+    @abstractmethod
+    def visit_functioncall(self, node: FunctionCall, parent: Node | None) -> Result:
+        pass
+
 
 class Visitor(GenericVisitor[None]):
     """
@@ -197,6 +202,10 @@ class Visitor(GenericVisitor[None]):
     def visit_dotjoinhandle(self, node: DotJoinHandle, parent: Node | None):
         self._walk_node(node._handle1, node)
         self._walk_node(node._handle2, node)
+
+    def visit_functioncall(self, node: FunctionCall, parent: Node | None):
+        for arg in node._args:
+            self._walk_node(arg, node)
 
     def visit_conjunction(self, node: Conjunction, parent: Node | None):
         self._walk_node(node.left(), node)

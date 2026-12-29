@@ -2074,6 +2074,30 @@ def test_portable_current_row_bound_takes_no_direction(frame: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "||", "+ ~", "&", "|", "^"])
+def test_frame_direction_after_an_operator_is_an_operand(operator: str) -> None:
+    for unit in ("rows", "range"):
+        expression = f"SUM(x) OVER (ORDER BY a = {unit} BETWEEN b {operator} preceding AND c {operator} following)"
+        error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+        assert error and "comparisons do not chain" in error, expression
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "ordering",
+    [
+        "a = b ROWS BETWEEN x + preceding PRECEDING AND y - following FOLLOWING",
+        'a = b RANGE BETWEEN "+" PRECEDING AND "*" FOLLOWING',
+        "rows BETWEEN b + preceding AND c + following",
+        "a = b ROWS BETWEEN -1 PRECEDING AND CURRENT ROW",
+    ],
+)
+def test_frame_with_complete_offsets_or_a_single_predicate(ordering: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY {ordering})"
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_frame_bound_check_is_portable_only() -> None:
     expression = "SUM(x) OVER (ORDER BY x ROWS 2)"
     assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
