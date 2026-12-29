@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from ossie.models import (
     OssieConceptComponent,
@@ -30,6 +31,7 @@ from ossie.models import (
     OssieExpression,
     OssieField,
     OssieLinkMapping,
+    OssieMappingDocument,
     OssieMetric,
     OssieNonportableExtension,
     OssieObjectMapping,
@@ -99,7 +101,11 @@ class SpecToOssieConverter:
         self._formula_factory = formula_factory or FormulaParserFactory()
         self._mapping_formula_factory = mapping_formula_factory or MappingFormulaParserFactory()
 
-    def convert(self, spec: OssieOntologyModel) -> OssieOntology:
+    def convert(
+        self,
+        spec: OssieOntologyModel,
+        mappings: Sequence[tuple[OssieMappingDocument, OssieSemanticModel]] = (),
+    ) -> OssieOntology:
         ontology = OntologyComponent()
         model = OssieOntology(
             name=spec.name,
@@ -115,6 +121,9 @@ class SpecToOssieConverter:
 
         for om_spec in spec.ontology_mappings or []:
             self._convert_ontology_mapping(model, om_spec)
+
+        for mapping_spec, semantic_model_spec in mappings:
+            self.convert_mapping(model, mapping_spec, semantic_model_spec)
 
         return model
 
@@ -274,6 +283,48 @@ class SpecToOssieConverter:
 
         for cm_spec in om_spec.concept_mappings:
             mapping.add_concept_mapping(self._convert_concept_mapping(model, ontology, semantic_model, cm_spec))
+
+    def convert_mapping(
+        self,
+        model: OssieOntology,
+        mapping_spec: OssieMappingDocument,
+        semantic_model_spec: OssieSemanticModel,
+    ) -> OntologyMapping:
+        """Attach one standalone mapping document and its referenced semantic model to *model*."""
+        if mapping_spec.ontology_ref.name != model.name:
+            raise ValueError(
+                f"Mapping '{mapping_spec.name}' ontology_ref names '{mapping_spec.ontology_ref.name}', "
+                f"expected ontology '{model.name}'."
+            )
+        if mapping_spec.semantic_model_ref.name != semantic_model_spec.name:
+            raise ValueError(
+                f"Mapping '{mapping_spec.name}' semantic_model_ref names "
+                f"'{mapping_spec.semantic_model_ref.name}', expected semantic model "
+                f"'{semantic_model_spec.name}'."
+            )
+        for existing in model.ontology_mappings:
+            if existing.semantic_model.name == semantic_model_spec.name:
+                raise ValueError(
+                    f"Semantic model '{semantic_model_spec.name}' is already mapped to ontology "
+                    f"'{model.name}' by mapping '{existing.name}'."
+                )
+
+        semantic_model = self._convert_semantic_model(semantic_model_spec)
+        mapping = OntologyMapping(
+            name=mapping_spec.name,
+            ontology=model.ontology,
+            semantic_model=semantic_model,
+            description=mapping_spec.description,
+            nonportable_extensions=[_convert_custom_extension(ce) for ce in mapping_spec.nonportable_extensions or []],
+            version=mapping_spec.version,
+            ontology_iri=mapping_spec.ontology_ref.iri,
+            semantic_model_iri=mapping_spec.semantic_model_ref.iri,
+        )
+        for cm_spec in mapping_spec.concept_mappings:
+            mapping.add_concept_mapping(self._convert_concept_mapping(model, model.ontology, semantic_model, cm_spec))
+
+        model.add_ontology_mapping(mapping)
+        return mapping
 
     def _convert_concept_mapping(
         self,
