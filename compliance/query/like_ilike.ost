@@ -1,0 +1,215 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: LIKE is case-sensitive, ILIKE is not, and the wildcards
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# The spec's Pattern Matching table gives "LIKE: Case-sensitive pattern
+# match" and "ILIKE: Case-insensitive pattern match", and its wildcards for
+# LIKE are "%: Match any sequence of characters" and "_: Match any single
+# character". The names in emp are upper case, so a case-insensitive LIKE
+# matches a lower-case pattern. The cases below have rows where that reading,
+# a wildcard "_" that matches any sequence, or LIKE as equality, gives a
+# different result.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/like_ilike.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Pattern Matching"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# LIKE is case-sensitive.
+# Question: Which employees have a name that starts with a lower-case a?
+# No name in emp starts with a lower-case letter, so the result is empty.
+# An engine that folds case in LIKE, as one with a case-insensitive default
+# collation does, would return ALLEN and ADAMS, since 'ALLEN' LIKE 'a%' is
+# true there.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename
+  FROM scott_model.emp
+  WHERE ename LIKE 'a%'
+  ORDER BY ename);
+> {_|
+SELECT
+  ename
+FROM scott.emp
+WHERE
+  ename LIKE 'a%'
+ORDER BY
+  ename
+|_} : string
++-------+
+| ename |
++-------+
++-------+
+
+# ----------------------------------------------------------------------------
+# ILIKE is case-insensitive.
+# Question: Which employees have a name that starts with a, in either case?
+# ALLEN and ADAMS start with A. ILIKE 'a%' matches them, where LIKE 'a%'
+# (the case above) matches none.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename
+  FROM scott_model.emp
+  WHERE ename ILIKE 'a%'
+  ORDER BY ename);
+> {_|
+SELECT
+  ename
+FROM scott.emp
+WHERE
+  ename ILIKE 'a%'
+ORDER BY
+  ename
+|_} : string
++-------+
+| ename |
++-------+
+| ADAMS |
+| ALLEN |
++-------+
+
+# ----------------------------------------------------------------------------
+# _ matches exactly one character.
+# Question: Which employees have an A as their second letter?
+# The pattern '_A%' has one character, then A, then any sequence. WARD,
+# MARTIN and JAMES match. ADAMS, ALLEN, BLAKE and CLARK have an A somewhere,
+# but not as the second letter, so an engine that reads _ as % would add them.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename
+  FROM scott_model.emp
+  WHERE ename LIKE '_A%'
+  ORDER BY ename);
+> {_|
+SELECT
+  ename
+FROM scott.emp
+WHERE
+  ename LIKE '_A%'
+ORDER BY
+  ename
+|_} : string
++--------+
+| ename  |
++--------+
+| JAMES  |
+| MARTIN |
+| WARD   |
++--------+
+
+# ----------------------------------------------------------------------------
+# % matches any sequence, here one on each side of LL.
+# Question: Which employees have LL somewhere in their name?
+# ALLEN and MILLER contain LL. An engine that treats LIKE as equality would
+# compare each name with the whole pattern '%LL%' and match none.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename
+  FROM scott_model.emp
+  WHERE ename LIKE '%LL%'
+  ORDER BY ename);
+> {_|
+SELECT
+  ename
+FROM scott.emp
+WHERE
+  ename LIKE '%LL%'
+ORDER BY
+  ename
+|_} : string
++--------+
+| ename  |
++--------+
+| ALLEN  |
+| MILLER |
++--------+
+
+# ----------------------------------------------------------------------------
+# % matches the empty sequence.
+# Question: Which employees have a name that starts with KING, followed by
+#   any sequence?
+# KING is matched by KING%, since % matches the empty sequence after KING.
+# An engine that treats LIKE as equality would compare KING with 'KING%' and
+# match none.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename
+  FROM scott_model.emp
+  WHERE ename LIKE 'KING%'
+  ORDER BY ename);
+> {_|
+SELECT
+  ename
+FROM scott.emp
+WHERE
+  ename LIKE 'KING%'
+ORDER BY
+  ename
+|_} : string
++-------+
+| ename |
++-------+
+| KING  |
++-------+
+
+# ----------------------------------------------------------------------------
+# _ matches exactly one character, so it needs one.
+# Question: Which employees have a name of exactly five letters that starts
+#   with KING?
+# KING has four letters, and no name is KING plus one more letter. '_' needs
+# a fifth character, so the result is empty. An engine that reads _ as % would
+# match KING, since KING% matches it.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename
+  FROM scott_model.emp
+  WHERE ename LIKE 'KING_'
+  ORDER BY ename);
+> {_|
+SELECT
+  ename
+FROM scott.emp
+WHERE
+  ename LIKE 'KING_'
+ORDER BY
+  ename
+|_} : string
++-------+
+| ename |
++-------+
++-------+
+
+# End like_ilike.ost
