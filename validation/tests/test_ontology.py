@@ -1881,6 +1881,98 @@ def test_unnamed_link_constrains_each_child_role(offline, mapping_schema, tmp_pa
     assert _cross_check(tmp_path, mapping_schema, mapping) == []
 
 
+def test_named_link_subtype_constrains_each_child_role(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    ontology["concepts"].append({"name": "Supplier", "type": "EntityType", "extends": ["Party"]})
+    concepts = {c["name"]: c for c in ontology["concepts"]}
+    concepts["Party"]["identify_by"] = ["nr"]
+    concepts["Order"]["relationships"].append(
+        {"name": "buyer", "roles": [{"concept": "Party"}], "verbalizes": ["{Order} is bought by {Party}"]}
+    )
+    for name, player in [("billed_to_for", "Party"), ("supplied_by_for", "Supplier")]:
+        concepts["Order"]["relationships"].append(
+            {
+                "name": name,
+                "roles": [{"concept": player}, {"concept": "Decimal"}],
+                "verbalizes": [f"{{Order}} involves {{{player}}} for {{Decimal}}"],
+            }
+        )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    buyer = {
+        "relationship": "buyer",
+        "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+        "children": [
+            {"relationship": name, "object_mapping": {"expression": "orders.order_id"}}
+            for name in ("billed_to_for", "supplied_by_for")
+        ],
+    }
+    mapping["concept_mappings"][0]["link_mappings"] = [{"object_mapping": {"expression": "orders.order_id"}, "children": [buyer]}]
+
+    # The parent tuple (Order, Party) admits Supplier, but the buyer link maps Customer objects.
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0 -> children -> 1: "
+        "concept 'Customer' from the 'buyer' link does not play role 'Supplier' "
+        "at position 2 of relationship 'supplied_by_for'"
+    ]
+    del buyer["object_mapping"]["concept"]
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
+def test_link_position_that_breaks_the_parent_tuple_is_reported_once(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(c for c in ontology["concepts"] if c["name"] == "Order")
+    for name, players in [
+        ("buyer", ["Party"]),
+        ("returned_in_for", ["Integer", "Decimal"]),
+        ("billed_in", ["Party", "String"]),
+        ("returned_in_at_for", ["Integer", "String", "Decimal"]),
+    ]:
+        order["relationships"].append(
+            {
+                "name": name,
+                "roles": [{"concept": player} for player in players],
+                "verbalizes": ["{Order} involves " + " and ".join(f"{{{player}}}" for player in players)],
+            }
+        )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    customer = {"concept": "Customer", "expression": "orders.customer_id"}
+    leaf = {"expression": "orders.order_id"}
+
+    def root(child: dict) -> dict:
+        return {"object_mapping": {"expression": "orders.order_id"}, "children": [child]}
+
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        # Customer narrows the buyer role, and Integer breaks the parent tuple at the same position.
+        root(
+            {
+                "relationship": "buyer",
+                "object_mapping": customer,
+                "children": [{"relationship": "returned_in_for", "object_mapping": leaf}],
+            }
+        ),
+        # The same position, constrained by an unnamed link two levels up.
+        root(
+            {
+                "object_mapping": customer,
+                "children": [
+                    {
+                        "relationship": "billed_in",
+                        "object_mapping": leaf,
+                        "children": [{"relationship": "returned_in_at_for", "object_mapping": leaf}],
+                    }
+                ],
+            }
+        ),
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0 -> children -> 0: "
+        "relationship 'returned_in_for' does not extend the parent tuple (Order, Party)",
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 1 -> children -> 0 -> children -> 0 -> children -> 0: "
+        "relationship 'returned_in_at_for' does not extend the parent tuple (Order, Party, String)",
+    ]
+
+
 def test_mapping_link_object_accepts_a_subtype_of_the_role(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
     order = next(component for component in ontology["concepts"] if component["name"] == "Order")
