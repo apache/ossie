@@ -169,11 +169,52 @@ def _metric_owners(document):
     return {name: frozenset(datasets) for name, datasets in owners.items()}
 
 
+# Fold only plain SQL text. Keep delimited identifiers and string literals
+# verbatim, including doubled delimiters. Compare the source as-is when it
+# depends on the dialect: a comment, dollar string, escape, unfinished quote,
+# prefixed string (q'<...>', r'...', N'...'), triple-quoted string, quote in
+# brackets (an array or map subscript, not a T-SQL name) or single-colon path.
+_SOURCE_TOKEN = re.compile(
+    r"""(?P<plain>[A-Za-z0-9_.,*()=<>+!|:;/\s-]+)"""
+    r"""|(?P<quoted>'(?:[^'\\]|'')*'|"(?:[^"\\]|"")*"|`(?:[^`\\]|``)*`)"""
+    r"""|\[(?:[^\]'"`]|\]\])*\]"""
+)
+# Comments, including Snowflake's //, and single-colon paths such as
+# Snowflake's case-sensitive src:Customer.Name. A :: cast still folds.
+_DIALECT_PLAIN = re.compile(r"--|/\*|//|(?<!:):(?!:)")
+
+
+def _query_source_key(text):
+    parts = []
+    pos = 0
+    while pos < len(text):
+        match = _SOURCE_TOKEN.match(text, pos)
+        if not match:
+            return text
+        token = match.group()
+        if match.lastgroup == "plain":
+            if _DIALECT_PLAIN.search(token):
+                return text
+            token = token.lower()
+        elif match.lastgroup == "quoted":
+            if token.startswith(token[0] * 3) or re.match(r"\w", text[pos - 1 : pos]):
+                return text
+        parts.append(token)
+        pos = match.end()
+    return "".join(parts)
+
+
 def _source_key(dataset):
     source = dataset.get("source")
     if isinstance(source, dict):
-        return json.dumps(source, sort_keys=True).lower()
-    return str(source or "").strip().lower()
+        return json.dumps(source, sort_keys=True)
+    # Structured parts above are stored names. Only unquoted SQL names fold.
+    text = str(source or "").strip()
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*", text):
+        return text.lower()
+    if re.match(r"(?i)(?:SELECT|WITH)\b", text):
+        return _query_source_key(text)
+    return text
 
 
 def _dataset_aliases(input_document, output_document):
