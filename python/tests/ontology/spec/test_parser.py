@@ -41,12 +41,15 @@ from ossie.ontology.expr.sql import field_expression
 from ossie.ontology.model import (
     Concept,
     ConceptType,
+    Dataset,
     DatasetField,
     DataType,
     Formula,
     MappingFormulaFactory,
+    ObjectMapping,
     OntologyComponent,
     OssieOntology,
+    ReferentMapping,
     Relationship,
     RelationshipMultiplicity,
 )
@@ -668,20 +671,40 @@ def test_bare_field_in_delimited_dataset_round_trips(tmp_path: Path, owner: str,
     assert reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(reloaded)
 
 
-def test_renamed_field_omits_ambiguous_qualifier_only_when_quoting(tmp_path: Path):
-    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr")])
-    data = yaml.safe_load(path.read_text())
-    datasets = data["ontology_mappings"][0]["semantic_model"]["datasets"]
-    datasets.append({"name": "t", "source": "db.other", "fields": [{"name": "id", "expression": {"sql": "other_id"}}]})
-    path.write_text(yaml.safe_dump(data))
+@pytest.mark.parametrize("referent", [False, True])
+@pytest.mark.parametrize("constructed", [False, True])
+@pytest.mark.parametrize("source", ["T.id", '"T"."ID"'])
+def test_export_checks_current_dataset_names(tmp_path: Path, referent: bool, constructed: bool, source: str):
+    key = {"expression": source}
+    if referent:
+        key = {"referent_mappings": [{"relationship": "nr", **key}]}
+    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store", key)])
     model = OssieParser().parse(path)
-    for name, expected in [("id", "T.id"), ("line.no", '"line.no"')]:
-        _field(model).name = name
+    mapping = model.ontology_mappings[0]
+    field = _field(model)
+    field.name = "line.no"
+    objects = mapping.concept_mappings[0].object_mappings
+    if constructed:
+        if referent:
+            ref = objects[0].referent_mappings[0]
+            objects[0].referent_mappings[0] = ReferentMapping(relationship=ref.relationship, expression=field)
+        else:
+            objects[0] = ObjectMapping(expression=field)
+
+    for other, expected in [("other", 'T."line.no"' if constructed or source == "T.id" else '"T"."line.no"'), ("t", '"line.no"')]:
+        mapping.semantic_model.add_dataset(Dataset(other, "db.other", [DatasetField("code", field.expression)]))
         exported = OssieToSpecConverter.convert(model)
-        assert exported.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression == expected
+        obj = exported.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+        assert (obj.referent_mappings[0] if referent else obj).expression == expected
         path.write_text(exported.to_ossie_yaml())
         reloaded = OssieParser().parse(path)
-        assert reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(reloaded, name)
+        obj = reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+        assert (obj.referent_mappings[0] if referent else obj).expression is _field(reloaded, "line.no")
+
+    mapping.semantic_model.add_dataset(Dataset("third", "db.third", [DatasetField("line.no", field.expression)]))
+    path.write_text(OssieToSpecConverter.convert(model).to_ossie_yaml())
+    with pytest.raises(ValueError, match="ambiguous"):
+        OssieParser().parse(path)
 
 
 def test_quoting_belongs_to_each_mapping_and_follows_field_edits(tmp_path: Path):
