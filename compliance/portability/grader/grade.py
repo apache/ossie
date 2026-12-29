@@ -170,12 +170,18 @@ def _metric_owners(document):
 
 
 # Fold only plain SQL text. Keep delimited identifiers and string literals
-# verbatim, including doubled delimiters. A comment, dollar string, escape
-# or unfinished quote makes the source dialect-dependent, so compare it as-is.
+# verbatim, including doubled delimiters. Compare the source as-is when it
+# depends on the dialect: a comment, dollar string, escape, unfinished quote,
+# prefixed string (q'<...>', r'...', N'...'), triple-quoted string, quote in
+# brackets (an array or map subscript, not a T-SQL name) or single-colon path.
 _SOURCE_TOKEN = re.compile(
     r"""(?P<plain>[A-Za-z0-9_.,*()=<>+!|:;/\s-]+)"""
-    r"""|'(?:[^'\\]|'')*'|"(?:[^"\\]|"")*"|`(?:[^`\\]|``)*`|\[(?:[^\]]|\]\])*\]"""
+    r"""|(?P<quoted>'(?:[^'\\]|'')*'|"(?:[^"\\]|"")*"|`(?:[^`\\]|``)*`)"""
+    r"""|\[(?:[^\]'"`]|\]\])*\]"""
 )
+# Comments, including Snowflake's //, and single-colon paths such as
+# Snowflake's case-sensitive src:Customer.Name. A :: cast still folds.
+_DIALECT_PLAIN = re.compile(r"--|/\*|//|(?<!:):(?!:)")
 
 
 def _query_source_key(text):
@@ -187,9 +193,12 @@ def _query_source_key(text):
             return text
         token = match.group()
         if match.lastgroup == "plain":
-            if "--" in token or "/*" in token:
+            if _DIALECT_PLAIN.search(token):
                 return text
             token = token.lower()
+        elif match.lastgroup == "quoted":
+            if token.startswith(token[0] * 3) or re.match(r"\w", text[pos - 1 : pos]):
+                return text
         parts.append(token)
         pos = match.end()
     return "".join(parts)

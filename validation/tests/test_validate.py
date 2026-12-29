@@ -816,6 +816,76 @@ datasets:
     assert _VALIDATE.validate_ai_context_data(document) == []
 
 
+def _anchor_chain(levels: int, embedded: bool) -> object:
+    # Each level lists the level below it twice, so a walk that follows every
+    # alias reads the bottom level 2^levels times. The file stays a few hundred
+    # bytes, and the schema rejects it, but both walks run before the schema gate.
+    lines = ["version: 0.3.0.dev0", "name: m", "level0: &level0 {name: f, fields: []}"]
+    for level in range(1, levels + 1):
+        lines.append(f"level{level}: &level{level} {{name: f, fields: [*level{level - 1}, *level{level - 1}]}}")
+    if embedded:
+        lines.append(f"ontology_mappings: [{{semantic_model: {{datasets: [*level{levels}]}}}}]")
+    else:
+        lines.append(f"datasets: [*level{levels}]")
+    return _VALIDATE.load_yaml_named("\n".join(lines), "model.yaml")
+
+
+@pytest.mark.parametrize("embedded", [False, True], ids=["model", "embedded_model"])
+@pytest.mark.parametrize(
+    ("entry", "walker"),
+    [
+        ("validate_extension_data", "_collect_extension_data"),
+        ("validate_ai_context_data", "_collect_ai_context_data"),
+    ],
+)
+def test_walk_reads_an_aliased_object_once(monkeypatch, entry: str, walker: str, embedded: bool) -> None:
+    # Counting calls instead of timing them: following every alias here takes
+    # about 2^13 calls, while reading each object once takes about 2 per level.
+    document = _anchor_chain(12, embedded)
+    walk = getattr(_VALIDATE, walker)
+    calls = 0
+
+    def counted(*args: object) -> None:
+        nonlocal calls
+        calls += 1
+        walk(*args)
+
+    monkeypatch.setattr(_VALIDATE, walker, counted)
+
+    assert getattr(_VALIDATE, entry)(document) == []
+    assert calls < 100
+
+
+def test_a_field_shared_through_an_alias_is_reported_once(core_schema: dict) -> None:
+    document = _VALIDATE.load_yaml_named(
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: db.s.orders
+    fields:
+      - &id
+        name: id
+        expression: {sql: id}
+        ai_context: {score: .inf}
+        nonportable_extensions:
+          - vendor_name: DB_VENDOR
+            data: {released: 2024-01-01}
+  - name: customers
+    source: db.s.customers
+    fields: [*id]
+""",
+        "model.yaml",
+    )
+
+    assert document["datasets"][1]["fields"][0] is document["datasets"][0]["fields"][0]
+    assert _blocking(_VALIDATE.validate_document(document, core_schema)) == [
+        "[Schema] datasets -> 0 -> fields -> 0 -> nonportable_extensions -> 0 -> data -> released: date is not a JSON value",
+        "[Schema] datasets -> 0 -> fields -> 0 -> ai_context -> score: non-finite float is not a JSON value",
+    ]
+
+
 def test_yaml_date_under_data_fails_before_it_can_be_dumped(core_schema: dict) -> None:
     # The case from the dev@ discussion: an unquoted date loads, the schema
     # object check does not see it, and json.dumps cannot write it back.
@@ -1274,6 +1344,33 @@ def test_a_pyiceberg_expression_is_carried_without_a_warning() -> None:
     assert _VALIDATE.validate_sql(_document([dataset], [])) == []
 
 
+def _qlik_document(sql: str) -> dict:
+    # A field with both forms: the portable `sql`, and a Qlik chart expression
+    # using set analysis, which sqlglot cannot read.
+    expression = {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": "QLIK_EXPRESSION", "expression": "Sum({<Year={2025}>} Sales)"}],
+    }
+    dataset = {**_ORDERS, "fields": [{"name": "amount", "expression": expression}]}
+    return _document([dataset], [])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_qlik_expression_is_carried_next_to_the_portable_sql() -> None:
+    # The Qlik form is carried silently: an unregistered dialect would get the
+    # unchecked-dialect warning, and parsing set analysis as SQL would fail.
+    assert _VALIDATE.validate_sql(_qlik_document("amount")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_the_portable_sql_is_still_checked_next_to_a_qlik_expression() -> None:
+    # Carrying the Qlik form must not skip the whole field: the `sql` next to
+    # it is still parsed, so a broken one is an error.
+    assert _VALIDATE.validate_sql(_qlik_document("COALESCE(amount,,0)")) == [
+        "[SQL] Field 'orders.amount' in model 'm' (OSSIE_SQL_2026): missing expression before a comma"
+    ]
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_validates_a_valid_ossie_sql_2026_expression() -> None:
     error = _VALIDATE.validate_sql_expression("SUM(amount)", "OSSIE_SQL_2026", "ctx")
@@ -1486,6 +1583,14 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
         (
+            "SUM(x) OVER (ORDER BY a = rows BETWEEN t.preceding AND t.following)",
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
+            'SUM(x) OVER (PARTITION BY a = range BETWEEN t."preceding" AND t."following")',
+            "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
+        ),
+        (
             "SUM(x) OVER (ORDER BY a = t.range BETWEEN 1 AND 2 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
             "comparisons do not chain; parenthesize each comparison, as in (a = b) = c",
         ),
@@ -1590,6 +1695,8 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         "chained-comparison-before-frame",
         "rows-operand-in-order-by",
         "range-operand-in-partition-by",
+        "qualified-frame-keywords-in-order-by",
+        "quoted-frame-keywords-in-partition-by",
         "range-operand-before-frame",
         "rows-as-identifier-in-chain",
         "chained-eq-in-argument",
@@ -1638,9 +1745,45 @@ def test_portable_function_requires_its_closing_parenthesis(expression: str) -> 
     assert error == "[SQL] ctx: parentheses are unbalanced, close each '(' with ')'"
 
 
+_NONPORTABLE_SQL_DIALECTS = sorted(set(_VALIDATE.SQLGLOT_DIALECTS) - {_VALIDATE.PORTABLE_DIALECT})
+
+
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-def test_parenthesis_check_is_portable_only() -> None:
-    assert _VALIDATE.validate_sql_expression("CAST(x AS INT", "DUCKDB", "ctx") is None
+@pytest.mark.parametrize("dialect", _NONPORTABLE_SQL_DIALECTS)
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(x AS INT)",
+        "TRY_CAST(x AS VARCHAR(20))",
+        "EXTRACT(YEAR FROM order_date)",
+        "SUBSTRING(name, 1, 2)",
+    ],
+)
+def test_every_sql_dialect_requires_the_closing_parenthesis(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+    error = _VALIDATE.validate_sql_expression(expression[:-1], dialect, "ctx")
+    assert error == "[SQL] ctx: parentheses are unbalanced, close each '(' with ')'"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialect", "expression"),
+    [
+        ("BIGQUERY", "CONCAT(`weird(col`, name)"),
+        ("DATABRICKS", "CONCAT(`weird(col`, name)"),
+        ("CLICKHOUSE", "concat('a', name) # trailing ( comment"),
+        ("SNOWFLAKE", "CONCAT($$a (b$$, name)"),
+        ("POSTGRES", "CONCAT($$a (b$$, name)"),
+    ],
+)
+def test_parenthesis_check_reads_the_dialect_quoting(dialect: str, expression: str) -> None:
+    # sqlglot's default tokenizer would count the '(' in each of these.
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_parenthesis_check_skips_non_sql_dialects() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(x AS INT", "TABLEAU", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1912,6 +2055,49 @@ def test_portable_window_frame_bound_needs_a_direction(frame: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS CURRENT ROW PRECEDING",
+        "RANGE CURRENT ROW FOLLOWING",
+        "ROWS BETWEEN CURRENT ROW PRECEDING AND CURRENT ROW",
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW FOLLOWING",
+        "rows between current row and current row following",
+    ],
+)
+def test_portable_current_row_bound_takes_no_direction(frame: str) -> None:
+    expression = f"1 + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: CURRENT ROW in a window frame does not take PRECEDING or FOLLOWING"
+    assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "||", "+ ~", "&", "|", "^"])
+def test_frame_direction_after_an_operator_is_an_operand(operator: str) -> None:
+    for unit in ("rows", "range"):
+        expression = f"SUM(x) OVER (ORDER BY a = {unit} BETWEEN b {operator} preceding AND c {operator} following)"
+        error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+        assert error and "comparisons do not chain" in error, expression
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "ordering",
+    [
+        "a = b ROWS BETWEEN x + preceding PRECEDING AND y - following FOLLOWING",
+        'a = b RANGE BETWEEN "+" PRECEDING AND "*" FOLLOWING',
+        "rows BETWEEN b + preceding AND c + following",
+        "a = b ROWS BETWEEN -1 PRECEDING AND CURRENT ROW",
+    ],
+)
+def test_frame_with_complete_offsets_or_a_single_predicate(ordering: str) -> None:
+    expression = f"SUM(x) OVER (ORDER BY {ordering})"
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_frame_bound_check_is_portable_only() -> None:
     expression = "SUM(x) OVER (ORDER BY x ROWS 2)"
     assert _VALIDATE.validate_sql_expression(expression, "POSTGRES", "ctx") is None
@@ -2010,6 +2196,70 @@ def test_groups_frame_without_a_bound_is_reported_as_groups() -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_metric_call_over_a_frame_without_a_bound_is_reported_as_metric() -> None:
+    error = _VALIDATE.validate_sql_expression("METRIC(SUM(x)) OVER (ROWS)", "OSSIE_SQL_2026", "ctx")
+
+    assert error == f"[SQL] ctx: {_METRIC_CALL_ERROR}"
+
+
+_FRAME_BETWEEN_ERROR = "[SQL] ctx: two window frame bounds need BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ROWS 1 PRECEDING AND CURRENT ROW",
+        "RANGE UNBOUNDED PRECEDING AND CURRENT ROW",
+        "ROWS CURRENT ROW AND UNBOUNDED FOLLOWING",
+        "rows 2 preceding and 1 following",
+        "ROWS (1) PRECEDING AND (2) FOLLOWING",
+        "ROWS CASE WHEN a AND b THEN 1 END PRECEDING AND CURRENT ROW",
+        "ROWS 1 PRECEDING AND rows FOLLOWING",
+    ],
+)
+def test_portable_window_frame_with_two_bounds_needs_between(frame: str) -> None:
+    expression = f"1 + SUM(x) OVER (ORDER BY x {frame})"
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == _FRAME_BETWEEN_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x) OVER (PARTITION BY y RANGE 1 PRECEDING AND 1 FOLLOWING)",
+        "SUM(x) OVER (ORDER BY a BETWEEN 1 AND 2 ROWS 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY a AND b ROWS 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER () + SUM(y) OVER (ORDER BY y ROWS 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY (SUM(y) OVER (ORDER BY y ROWS 1 PRECEDING AND CURRENT ROW)) ROWS 1 PRECEDING)",
+    ],
+)
+def test_portable_window_frame_with_two_bounds_needs_between_in_any_window(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == _FRAME_BETWEEN_ERROR
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x) OVER (ORDER BY a AND b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (PARTITION BY a BETWEEN 1 AND 2 ORDER BY x ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)",
+        "SUM(x) OVER (ORDER BY x ROWS BETWEEN CASE WHEN a AND b THEN 1 END PRECEDING AND CURRENT ROW)",
+        "SUM(x) OVER (ORDER BY a AND b ROWS 1 PRECEDING) + SUM(y) OVER (ORDER BY y ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        # Columns named like frame words: this AND is in ORDER BY, and the
+        # window has no frame, whatever the other window has.
+        "SUM(x) OVER (ORDER BY rows, preceding AND following) + SUM(y) OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+    ],
+)
+def test_and_outside_a_window_frame_is_not_a_missing_between(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
     [
@@ -2017,6 +2267,7 @@ def test_groups_frame_without_a_bound_is_reported_as_groups() -> None:
         "SUM(x) OVER (RANGE)",
         "SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING)",
         "SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND)",
+        "SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND CURRENT ROW)",
     ],
 )
 @pytest.mark.parametrize("dialect", ["POSTGRES", "DUCKDB", "DATABRICKS", "SNOWFLAKE", "BIGQUERY", "TSQL"])
@@ -2339,11 +2590,13 @@ def test_rejects_an_alias_root_in_every_dialect(expression: str, dialect: str) -
         "SUM(CAST(v AS VARCHAR(10, 2, 3)))",
         "CAST(CAST(v AS DECIMAL(10, 2 /* scale */, 3, 4)) AS INTEGER)",
         "CAST(v AS DECIMAL(10, 2)) + CAST(w AS DECIMAL(10, 2, 3))",
+        "CONVERT(v, DECIMAL(10, 2, 3))",
+        "SAFE_CAST(v AS DECIMAL(10, 2, 3))",
     ],
 )
 def test_portable_cast_limits_type_parameters(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
-        "[SQL] ctx: a CAST or TRY_CAST type takes at most two parameters"
+        "[SQL] ctx: a cast target type takes at most two parameters"
     )
 
 
@@ -2384,6 +2637,13 @@ def test_cast_and_is_null_are_not_an_alias_root(expression: str, dialect: str) -
         "CAST(v AS VARCHAR(1 2))",
         "SUM(CAST(v AS DECIMAL(10, 2 /* gap */ 3)))",
         "CAST(CAST(v AS DECIMAL(10 2)) AS INTEGER)",
+        "CAST(v AS DECIMAL(10 .2))",
+        "CAST(v AS DECIMAL(10 .2, 1))",
+        "CAST(v AS DECIMAL(10, 2 .5))",
+        "TRY_CAST(v AS DECIMAL(10 /* , */ .2))",
+        "CAST(v AS DECIMAL(1.2.3))",
+        "CAST(v AS DECIMAL(.5 2))",
+        "CAST(v AS DECIMAL(.5.3))",
     ],
 )
 def test_portable_invalid_cast_parameters(expression: str) -> None:
@@ -2400,6 +2660,8 @@ def test_portable_invalid_cast_parameters(expression: str) -> None:
         "TRY_CAST(v AS DECIMAL(10 /* 2 */, 2))",
         "CAST(v AS VARCHAR(10))",
         "CAST(CAST(v AS DECIMAL(10, 2)) AS INTEGER)",
+        "CAST(v AS DECIMAL(10, .5))",
+        "CAST(v AS DECIMAL(.5e3))",
         "CAST('10 2' AS VARCHAR)",
         'CAST("10 2" AS INTEGER)',
         "'AS DECIMAL(10 2)'",

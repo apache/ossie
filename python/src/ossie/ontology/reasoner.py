@@ -20,6 +20,7 @@ from __future__ import annotations
 from ossie.ontology.model import (
     Concept,
     Formula,
+    Identifier,
     OntologyObserver,
     Relationship,
     RelationshipMultiplicity,
@@ -87,38 +88,43 @@ class OntologyReasoner(OntologyObserver):
     # --- queries ----------------------------------------------------------
 
     @staticmethod
-    def ref_scheme(concept: Concept, shallow: bool = False) -> tuple[Relationship, ...] | None:
-        """The relationships that identify `concept`, nearest inherited scheme
-        first, or None when neither it nor its supertypes declare one.
+    def identifiers(concept: Concept, shallow: bool = False) -> tuple[Identifier, ...]:
+        """The identifiers of `concept` and of every concept it extends,
+        supertypes first, each identifier once.
+
+        With `shallow`, only the concept's own.
         """
-        return OntologyReasoner._ref_scheme(concept, shallow, set())
+        if shallow:
+            own = concept.identifier
+            return (own,) if own else ()
+        # Iterative, so a long `extends` chain can't hit the recursion limit.
+        found: list[Identifier] = []
+        keys: set[frozenset[Relationship]] = set()  # a key in any order is the same key
+        seen = {concept}
+        stack = [(concept, iter(concept.extends))]
+        while stack:
+            node, parents = stack[-1]
+            parent = next(parents, None)
+            if parent is None:
+                stack.pop()
+                own = node.identifier
+                if own and (key := frozenset(own.relationships)) not in keys:
+                    keys.add(key)
+                    found.append(own)
+            elif parent not in seen:
+                seen.add(parent)
+                stack.append((parent, iter(parent.extends)))
+        return tuple(found)
 
     @staticmethod
-    def _ref_scheme(concept: Concept, shallow: bool, path: set[Concept]) -> tuple[Relationship, ...] | None:
-        # `path` holds the concepts on the branch being walked right now, so a
-        # branch that re-enters a concept it is already inside stops instead of
-        # looping forever, and the concept is dropped again on the way out.
-        # A global visited set would answer the same on every acyclic shape --
-        # a branch reaching a scheme-bearing ancestor always returns one, so
-        # nothing it marked could have mattered to a later branch -- but that
-        # is an argument about the `break` below, and a path set does not need
-        # it to be true.
-        if concept in path:
-            return None
-        path.add(concept)
-        try:
-            ref_schema: list[Relationship] = []
-            if not shallow:
-                for parent in concept.extends:
-                    parent_schema = OntologyReasoner._ref_scheme(parent, False, path)
-                    if parent_schema:
-                        ref_schema.extend(parent_schema)
-                        break
-            if concept.identify_by:
-                ref_schema.extend(concept.identify_by.values())
-            return tuple(ref_schema) if ref_schema else None
-        finally:
-            path.discard(concept)
+    def ref_scheme(concept: Concept, shallow: bool = False) -> tuple[Relationship, ...] | None:
+        """`identifiers()` flattened into one tuple of relationships, each once,
+        or None when nothing identifies `concept`.
+        """
+        scheme: dict[Relationship, None] = {}
+        for identifier in OntologyReasoner.identifiers(concept, shallow):
+            scheme.update(dict.fromkeys(identifier.relationships))
+        return tuple(scheme) or None
 
     def is_constructing_role(self, role: Role) -> bool:
         return role in self._constructor_roles
@@ -138,9 +144,8 @@ class OntologyReasoner(OntologyObserver):
         transitive edges. `extends` chains are short and this is asked a handful
         of times per conversion, so the walk costs nothing worth indexing for.
         """
-        # Iterative, with a visited set rather than the path set `_ref_scheme`
-        # uses: this answers reachability, and reaching a concept a second time
-        # cannot change whether `sup` lies beyond it. That also means no
+        # Iterative: this answers reachability, and reaching a concept a second
+        # time cannot change whether `sup` lies beyond it. That also means no
         # recursion depth to run out of on a long `extends` chain.
         seen: set[Concept] = set()
         stack = list(sub.extends)
