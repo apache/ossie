@@ -161,4 +161,39 @@ WHERE
 |     10 |           -3.5 |
 +--------+----------------+
 
+# ----------------------------------------------------------------------------
+# Two integer measures in HAVING.
+# Question: In which departments do more than three quarters of non-managers
+# have a recorded commission?
+# In department 30, four of five non-managers have a commission, including
+# TURNER's zero. The ratio is 0.8. Truncating it to zero drops department 30.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno, AGG(comm_count) AS comm_count, AGG(emp_count) AS emp_count
+  FROM scott_model.emp
+  WHERE job <> 'MANAGER'
+  GROUP BY deptno
+  HAVING AGG(comm_count) / AGG(emp_count) > 0.75
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  COUNT(comm) AS comm_count,
+  COUNT(*) AS emp_count
+FROM scott.emp
+WHERE
+  job <> 'MANAGER'
+GROUP BY
+  deptno
+HAVING
+  COUNT(comm) / COUNT(*) > 0.75
+ORDER BY
+  deptno
+|_} : string
++--------+------------+-----------+
+| deptno | comm_count | emp_count |
++--------+------------+-----------+
+|     30 |          4 |         5 |
++--------+------------+-----------+
+
 # End integer_true_division.ost
