@@ -2124,6 +2124,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if isinstance(target, exp.DataType) and len(target.expressions) > 2:
             return f"[SQL] {context}: a cast target type takes at most two parameters"
 
+    # castExpr in the grammar is CAST or TRY_CAST, and functionCall takes no AS, so
+    # SAFE_CAST(x AS type) is no OSSIE_SQL_2026 syntax. sqlglot reads SAFE_CAST as the
+    # same TryCast as TRY_CAST, so the spelling is found in the tokens.
+    for i, token in enumerate(tokens[:-1]):
+        if (
+            token.token_type == TokenType.VAR
+            and token.text.upper() == "SAFE_CAST"
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+        ):
+            return f"[SQL] {context}: 'SAFE_CAST' is not part of OSSIE_SQL_2026; write TRY_CAST(x AS type)"
+
     star_cls = getattr(exp, "Star", None)
     if star_cls is not None:
         for star in tree.find_all(star_cls):

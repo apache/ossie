@@ -1426,12 +1426,40 @@ def test_invalid_compliance_expressions_are_rejected(expression: str) -> None:
         ("x LIKE 'a!%' ESCAPE '!'", "POSTGRES"),
         ("*", "POSTGRES"),
         ("t.*", "POSTGRES"),
+        # The BIGQUERY form in core-spec/spec.md, a nonportable_dialects entry
+        ("SAFE_CAST(LOWER(email) AS STRING)", "BIGQUERY"),
     ],
 )
 def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str, dialect: str) -> None:
     # Only OSSIE_SQL_2026 is held to the grammar; a dialect entry is free to use
     # its engine's syntax.
     assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SAFE_CAST(v AS DECIMAL(10, 2))",
+        "safe_cast(v AS INT)",
+        "SUM(SAFE_CAST(v AS DECIMAL(10, 2)))",
+        "CAST(SAFE_CAST(v AS INT) AS VARCHAR)",
+    ],
+)
+def test_safe_cast_is_rejected_in_ossie_sql(expression: str) -> None:
+    # castExpr in OssieExpression.g4 takes CAST and TRY_CAST only, and
+    # functionCall takes no AS, so SAFE_CAST is not part of OSSIE_SQL_2026.
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: 'SAFE_CAST' is not part of OSSIE_SQL_2026; write TRY_CAST(x AS type)"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("expression", ["'SAFE_CAST(v AS INT)'", '"SAFE_CAST"', "SAFE_CAST"])
+def test_safe_cast_name_in_a_string_or_identifier_stays_portable(expression: str) -> None:
+    # Only the call is rejected: the name inside a string literal, a quoted
+    # identifier or a bare column name is not SAFE_CAST syntax.
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
