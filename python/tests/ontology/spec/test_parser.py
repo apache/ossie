@@ -22,6 +22,7 @@ the vendored `tests/fixtures/specs/flights.yaml` ontology.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -701,9 +702,39 @@ def test_export_checks_current_dataset_names(tmp_path: Path, referent: bool, con
         assert (obj.referent_mappings[0] if referent else obj).expression is _field(reloaded, "line.no")
 
     mapping.semantic_model.add_dataset(Dataset("third", "db.third", [DatasetField("line.no", field.expression)]))
-    path.write_text(OssieToSpecConverter.convert(model).to_ossie_yaml())
-    with pytest.raises(ValueError, match="ambiguous"):
-        OssieParser().parse(path)
+    with pytest.raises(ValueError, match=r"field 'T\.line\.no': no reference resolves to it alone"):
+        OssieToSpecConverter.convert(model)
+
+
+@pytest.mark.parametrize("referent", [False, True])
+@pytest.mark.parametrize("sibling, name", [("X$1", "x$1"), ("NEWID", "newId"), ("LINE", "line")])
+def test_export_rejects_a_renamed_field_that_matches_a_sibling(tmp_path: Path, referent: bool, sibling: str, name: str):
+    """A regular name is upper-cased before comparison, so `x$1` and `X$1` are
+    one name. No reference tells them apart, and the reader rejects each one.
+    """
+    key = {"expression": "T.id"}
+    if referent:
+        key = {"referent_mappings": [{"relationship": "nr", **key}]}
+    path = _write_mapped_spec(
+        tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store", key)], untyped_columns=(sibling,)
+    )
+    model = OssieParser().parse(path)
+    OssieToSpecConverter.convert(model)
+    _field(model).name = name
+    with pytest.raises(ValueError, match=rf"field 'T\.{re.escape(name)}': no reference resolves to it alone"):
+        OssieToSpecConverter.convert(model)
+
+
+def test_export_falls_back_to_the_bare_field_only_when_it_is_unique(tmp_path: Path):
+    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr")])
+    model = OssieParser().parse(path)
+    semantic_model = model.ontology_mappings[0].semantic_model
+    semantic_model.add_dataset(Dataset("t", "db.other", [DatasetField("code", _field(model).expression)]))
+    assert OssieToSpecConverter.convert(model).ontology_mappings[0].concept_mappings[0].object_mappings[0].expression == '"ID"'
+
+    semantic_model.add_dataset(Dataset("X", "db.x", [DatasetField("ID", _field(model).expression)]))
+    with pytest.raises(ValueError, match=r"Dataset reference 'T' is ambiguous\. Field reference '\"ID\"' is ambiguous\."):
+        OssieToSpecConverter.convert(model)
 
 
 def test_quoting_belongs_to_each_mapping_and_follows_field_edits(tmp_path: Path):

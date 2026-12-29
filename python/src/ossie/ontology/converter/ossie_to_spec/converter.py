@@ -23,7 +23,6 @@ yaml -> spec -> model -> spec -> yaml is structurally stable.
 
 from __future__ import annotations
 
-from collections import Counter
 from typing import Any
 
 from ossie.models import (
@@ -49,7 +48,7 @@ from ossie.models import (
     OssieRole,
     OssieSemanticModel,
 )
-from ossie.ontology.converter._field_reference import quote_identifier, render_identifier
+from ossie.ontology.converter._field_reference import quote_identifier, render_identifier, resolve_field
 from ossie.ontology.model import (
     Concept,
     ConceptMapping,
@@ -279,17 +278,15 @@ def _convert_ontology_mapping(
     ontology_mapping: OntologyMapping,
     ontology: OntologyComponent,
 ) -> OssieOntologyMapping:
-    # Dataset membership may have changed since parsing. Programmatic mappings
-    # also need the current set of qualifiers that fold to the same SQL name.
-    counts = Counter(quote_identifier(ds.name) for ds in ontology_mapping.semantic_model.datasets)
-    ambiguous = {name for name, count in counts.items() if count > 1}
+    # Dataset membership and field names may have changed since parsing, so
+    # each reference is checked against the current semantic model.
+    model = ontology_mapping.semantic_model
     return OssieOntologyMapping(
         name=ontology_mapping.name,
         description=ontology_mapping.description,
         semantic_model=_convert_semantic_model(ontology_mapping.semantic_model),
         concept_mappings=[
-            _convert_concept_mapping(concept_mapping, ontology, ambiguous)
-            for concept_mapping in ontology_mapping.concept_mappings
+            _convert_concept_mapping(concept_mapping, ontology, model) for concept_mapping in ontology_mapping.concept_mappings
         ],
     )
 
@@ -297,16 +294,16 @@ def _convert_ontology_mapping(
 def _convert_concept_mapping(
     concept_mapping: ConceptMapping,
     ontology: OntologyComponent,
-    ambiguous: set[str],
+    model: SemanticModel,
 ) -> OssieConceptMapping:
     return OssieConceptMapping(
         concept=concept_mapping.concept.name,
         object_mappings=[
-            _convert_object_mapping(om, ontology, concept_mapping.concept, ambiguous) for om in concept_mapping.object_mappings
+            _convert_object_mapping(om, ontology, concept_mapping.concept, model) for om in concept_mapping.object_mappings
         ]
         or None,
         link_mappings=[
-            _convert_link_mapping(lm, ontology, concept_mapping.concept, ambiguous) for lm in concept_mapping.link_mappings
+            _convert_link_mapping(lm, ontology, concept_mapping.concept, model) for lm in concept_mapping.link_mappings
         ]
         or None,
     )
@@ -316,17 +313,17 @@ def _convert_object_mapping(
     object_mapping: ObjectMapping,
     ontology: OntologyComponent,
     container: Concept,
-    ambiguous: set[str],
+    model: SemanticModel,
 ) -> OssieObjectMapping:
     referent_mappings = None
     if object_mapping.referent_mappings is not None:
         rm_container = object_mapping.concept if object_mapping.concept is not None else container
         referent_mappings = [
-            _convert_referent_mapping(rm, ontology, rm_container, ambiguous) for rm in object_mapping.referent_mappings
+            _convert_referent_mapping(rm, ontology, rm_container, model) for rm in object_mapping.referent_mappings
         ]
     return OssieObjectMapping(
         concept=object_mapping.concept.name if object_mapping.concept is not None else None,
-        expression=_render_mapping_expression(object_mapping, ambiguous),
+        expression=_render_mapping_expression(object_mapping, model),
         referent_mappings=referent_mappings,
     )
 
@@ -335,7 +332,7 @@ def _convert_referent_mapping(
     referent_mapping: ReferentMapping,
     ontology: OntologyComponent,
     container: Concept,
-    ambiguous: set[str],
+    model: SemanticModel,
 ) -> OssieReferentMapping:
     nested = None
     if referent_mapping.referent_mappings is not None:
@@ -344,48 +341,69 @@ def _convert_referent_mapping(
                 child,
                 ontology,
                 referent_mapping.relationship.last_role.player,
-                ambiguous,
+                model,
             )
             for child in referent_mapping.referent_mappings
         ]
     return OssieReferentMapping(
         relationship=_relationship_reference(ontology, container, referent_mapping.relationship),
-        expression=_render_mapping_expression(referent_mapping, ambiguous),
+        expression=_render_mapping_expression(referent_mapping, model),
         referent_mappings=nested,
     )
 
 
-def _render_mapping_expression(mapping: ObjectMapping | ReferentMapping, ambiguous: set[str]) -> str | None:
+def _render_mapping_expression(mapping: ObjectMapping | ReferentMapping, model: SemanticModel) -> str | None:
     """Render a field using its current names. Richer formulas keep their source text."""
     expr = mapping.expression
     if expr is None:
         return None
     if isinstance(expr, DatasetField):
-        ds = expr.dataset
-        if ds is not None and ambiguous and quote_identifier(ds.name) in ambiguous:
-            return quote_identifier(expr.name)
-        render = quote_identifier if mapping.quoted_reference is not None else render_identifier
-        column = render(expr.name)
-        if ds is None or mapping.quoted_reference == "bare":
-            return column
-        return f"{render(ds.name)}.{column}"
+        return _render_field_reference(mapping, expr, model)
     return expr.raw_expr if isinstance(expr, Formula) else str(expr)
+
+
+def _render_field_reference(mapping: ObjectMapping | ReferentMapping, field: DatasetField, model: SemanticModel) -> str:
+    """Write a reference that the reader resolves back to *field*, or fail here.
+
+    The qualified reference comes first. When its qualifier folds onto another
+    dataset's name, the bare quoted field is the only other reference the
+    reader accepts. A field whose name matches another field after
+    upper-casing has neither, and a document written anyway fails on reload.
+    """
+    ds = field.dataset
+    render = quote_identifier if mapping.quoted_reference is not None else render_identifier
+    if ds is None:
+        return render(field.name)
+    candidates = [quote_identifier(field.name)]
+    if mapping.quoted_reference != "bare":
+        candidates.insert(0, f"{render(ds.name)}.{render(field.name)}")
+    problems = []
+    for text in candidates:
+        try:
+            if resolve_field(text, model) is field:
+                return text
+            problems.append(f"'{text}' does not resolve to it.")
+        except ValueError as err:
+            problems.append(str(err))
+    raise ValueError(
+        f"Cannot export the mapping to field '{ds.name}.{field.name}': no reference resolves to it alone. " + " ".join(problems)
+    )
 
 
 def _convert_link_mapping(
     link_mapping: LinkMapping,
     ontology: OntologyComponent,
     container: Concept,
-    ambiguous: set[str],
+    model: SemanticModel,
 ) -> OssieLinkMapping:
     relationship = link_mapping.relationship
     target = relationship.last_role.player if relationship is not None else container
 
     children = None
     if link_mapping.children is not None:
-        children = [_convert_link_mapping(child, ontology, target, ambiguous) for child in link_mapping.children]
+        children = [_convert_link_mapping(child, ontology, target, model) for child in link_mapping.children]
     return OssieLinkMapping(
-        object_mapping=_convert_object_mapping(link_mapping.object_mapping, ontology, target, ambiguous),
+        object_mapping=_convert_object_mapping(link_mapping.object_mapping, ontology, target, model),
         relationship=(_relationship_reference(ontology, container, relationship) if relationship is not None else None),
         children=children,
     )
