@@ -2277,6 +2277,22 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             elif bound is not None and not side:
                 return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
 
+    # In the default reader DATEDIFF('day', opened, missing) can hide
+    # 'missing' in the unit slot. Check the spelling before normalization.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.VAR or token.text.upper() != "DATEDIFF":
+            continue
+        if i and tokens[i - 1].token_type == TokenType.DOT:
+            continue
+        part = i + 1
+        if part >= len(tokens) or tokens[part].token_type != TokenType.L_PAREN:
+            continue
+        # Parentheses around the first argument do not unquote it.
+        while part < len(tokens) and tokens[part].token_type == TokenType.L_PAREN:
+            part += 1
+        if part < len(tokens) and tokens[part].token_type in (TokenType.STRING, TokenType.IDENTIFIER):
+            return f"[SQL] {context}: DATEDIFF requires an unquoted date part"
+
     # sqlglot supplies the separator in "x BETWEEN 1 5". Each predicate,
     # boolean AND and two-bound frame needs its own AND in the source.
     # Counting all three keeps a later conjunction from masking the omission.
