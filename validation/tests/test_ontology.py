@@ -1849,6 +1849,38 @@ def test_mapping_link_child_extends_the_parent_tuple(offline, mapping_schema, tm
     ]
 
 
+def test_unnamed_link_constrains_each_child_role(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(c for c in ontology["concepts"] if c["name"] == "Order")
+    for name, player in [("sold_to_for", "Party"), ("returned_in_for", "Integer")]:
+        order["relationships"].append(
+            {
+                "name": name,
+                "roles": [{"concept": player}, {"concept": "Decimal"}],
+                "verbalizes": [f"{{Order}} sold to {{{player}}} for {{Decimal}}"],
+            }
+        )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    intermediate = {
+        "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+        "children": [
+            {"relationship": name, "object_mapping": {"expression": "orders.order_id"}}
+            for name in ("sold_to_for", "returned_in_for")
+        ],
+    }
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {"object_mapping": {"expression": "orders.order_id"}, "children": [intermediate]}
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0 -> children -> 1: "
+        "concept 'Customer' from the unnamed link does not play role 'Integer' "
+        "at position 2 of relationship 'returned_in_for'"
+    ]
+    del intermediate["object_mapping"]["concept"]
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
 def test_mapping_link_object_accepts_a_subtype_of_the_role(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
     order = next(component for component in ontology["concepts"] if component["name"] == "Order")
