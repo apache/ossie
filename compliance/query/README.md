@@ -132,8 +132,9 @@ query, rather than a rule of the Relational Query Interface:
 [`position_one_based.ost`](position_one_based.ost),
 [`ranking.ost`](ranking.ost),
 [`trim_spaces.ost`](trim_spaces.ost),
-[`sample_population.ost`](sample_population.ost), and
-[`starts_with_ends_with.ost`](starts_with_ends_with.ost). Their cases have no IDs.
+[`sample_population.ost`](sample_population.ost),
+[`starts_with_ends_with.ost`](starts_with_ends_with.ost), and
+[`substring_positions.ost`](substring_positions.ost). Their cases have no IDs.
 Each script is named after the rule it tests, and its header cites the
 section of `expression_language.md`, so the comment of a case has a title
 but no ID and no `Spec:` line. Such a script needs

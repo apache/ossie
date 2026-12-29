@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import re
 from pathlib import Path
 
 import duckdb
@@ -786,6 +787,153 @@ def test_greatest_and_least_are_wrapped_once_on_a_second_expansion() -> None:
     for sql in (once, twice):
         assert sql.count("CASE") == 2
         assert "ELSE CASE" not in " ".join(sql.split())
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("SUBSTRING(ename, 1, 2)", "SUBSTRING(ename, 1, 2)"),
+        ("SUBSTRING(ename, -2, 2)", "SUBSTRING(ename, 1, 0)"),
+        ("SUBSTRING(ename, -1, 3)", "SUBSTRING(ename, 1, 1)"),
+        ("SUBSTRING(ename, 0, 2)", "SUBSTRING(ename, 1, 1)"),
+        ("SUBSTRING(ename, -1)", "SUBSTRING(ename, 1)"),
+        (
+            "SUBSTRING(ename, deptno - 25, 3)",
+            "SUBSTRING(ename, CASE WHEN deptno - 25 < 1 THEN 1 ELSE deptno - 25 END, "
+            "CASE WHEN deptno - 25 < 1 THEN CASE WHEN deptno - 25 + 3 > 1 THEN deptno - 25 + 3 - 1 "
+            "WHEN deptno - 25 + 3 <= 1 THEN 0 END ELSE 3 END)",
+        ),
+    ],
+)
+def test_substring_start_below_one_follows_sql_2003(expression: str, expected: str) -> None:
+    # SQL:2003 6.29 GR 3: the result ends before start + length, and a
+    # start below 1 counts as 1. DuckDB counts a negative start from the end.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    # A long CASE is laid out on several lines.
+    flat = re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", " ".join(result.split())))
+    assert f" {expected} AS x " in flat
+
+
+@pytest.mark.parametrize(
+    "start, length, expected",
+    [
+        ("-2", "2", ""),
+        ("-1", "3", "S"),
+        ("0", "2", "S"),
+        ("1", "2", "SM"),
+        ("-1", None, "SMITH"),
+        ("s", "2", ""),
+        ("s + 1", "3", "S"),
+        ("CAST(NULL AS INTEGER)", "2", None),
+        ("-1", "CAST(NULL AS INTEGER)", None),
+        ("s", "CAST(NULL AS INTEGER)", None),
+    ],
+)
+def test_substring_results_in_duckdb(start: str, length: str | None, expected: str | None) -> None:
+    args = start if length is None else f"{start}, {length}"
+    sql = f"SELECT SUBSTRING('SMITH', {args}) FROM (SELECT -2 AS s)"
+    once = expand(sql, Catalog())
+    twice = expand(once, Catalog())
+    with duckdb.connect() as db:
+        assert db.execute(once).fetchone() == (expected,)
+        assert db.execute(twice).fetchone() == (expected,)
+    assert once == twice
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        # SUBSTR and the FROM ... FOR form are the same function.
+        ("SUBSTR('SMITH', -1, 3)", "S"),
+        ("SUBSTRING('SMITH' FROM -1 FOR 3)", "S"),
+        ("SUBSTRING('SMITH' FROM -2)", "SMITH"),
+        # A start or length with | is written in parentheses.
+        ("SUBSTRING('SMITH', s | 1, 3)", "S"),
+        ("SUBSTRING('SMITH', -1, s + 5 | 0)", "S"),
+        # A computed start with a computed length.
+        ("SUBSTRING('SMITH', s + 1, s + 4)", ""),
+        ("SUBSTRING('SMITH', s, LENGTH('SMITH'))", "SM"),
+        # A user-written CASE that only looks like the rewritten start is
+        # still rewritten: here the start is s, which is -2.
+        ("SUBSTRING('SMITH', CASE FALSE WHEN s < 1 THEN 1 ELSE s END, 2)", ""),
+        ("SUBSTRING('SMITH', CASE WHEN NOT (s < 1) THEN 1 ELSE s END, 2)", ""),
+    ],
+)
+def test_substring_other_forms_in_duckdb(expression: str, expected: str) -> None:
+    once = expand(f"SELECT {expression} FROM (SELECT -2 AS s)", Catalog())
+    twice = expand(once, Catalog())
+    with duckdb.connect() as db:
+        assert db.execute(once).fetchone() == (expected,)
+        assert db.execute(twice).fetchone() == (expected,)
+    assert once == twice
+
+
+def substring_catalog():
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    fields:
+      - name: ename
+        expression:
+          sql: ename
+      - name: deptno
+        expression:
+          sql: deptno
+      - name: initial
+        expression:
+          sql: SUBSTRING(ename, -1, 3)
+      - name: shifted
+        expression:
+          sql: SUBSTRING(ename, deptno - 21, 3)
+    metrics:
+      - name: initials
+        expression:
+          sql: COUNT(DISTINCT SUBSTRING(ename, 0, 3))
+""",
+    )
+    return catalog
+
+
+@pytest.fixture
+def names_connection():
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute(
+            "CREATE TABLE scott.emp AS SELECT * FROM "
+            "(VALUES ('SMITH', 20), ('SCOTT', 20), ('ALLEN', 30), ('ADAMS', 20)) t(ename, deptno)"
+        )
+        yield db
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        # Fields and a metric of the model.
+        ("SELECT ename, initial, shifted FROM m.staff WHERE ename = 'SMITH'", [("SMITH", "S", "S")]),
+        ("SELECT deptno, AGG(initials) FROM m.staff GROUP BY deptno ORDER BY deptno", [(20, 3), (30, 1)]),
+        # In WHERE, GROUP BY and ORDER BY of the query.
+        ("SELECT ename FROM m.staff WHERE SUBSTRING(ename, -1, 3) = 'S' ORDER BY ename", [("SCOTT",), ("SMITH",)]),
+        (
+            "SELECT SUBSTRING(ename, -1, 3) AS i, COUNT(*) FROM m.staff GROUP BY SUBSTRING(ename, -1, 3) ORDER BY i",
+            [("A", 2), ("S", 2)],
+        ),
+        (
+            "SELECT SUBSTRING(ename, -1, 3) AS i, AGG(initials) FROM m.staff GROUP BY 1 ORDER BY 1",
+            [("A", 2), ("S", 2)],
+        ),
+        ("SELECT ename FROM m.staff ORDER BY SUBSTRING(ename, 0, 3), ename", [("ADAMS",), ("ALLEN",), ("SCOTT",), ("SMITH",)]),
+    ],
+)
+def test_substring_in_model_and_clauses(query, expected, names_connection) -> None:
+    once = expand(query, substring_catalog())
+    assert names_connection.execute(once).fetchall() == expected
+    assert names_connection.execute(expand(once, substring_catalog())).fetchall() == expected
 
 
 def metric_catalog():

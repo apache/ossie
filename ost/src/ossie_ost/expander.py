@@ -115,6 +115,97 @@ def _null_if_any_argument_is_null(generator: DuckDB.Generator, expression: exp.G
     return f"CASE WHEN {tests} THEN NULL ELSE {call} END"
 
 
+def _is_plain(expression: exp.Expression) -> bool:
+    """Whether an argument can go into ``x + 3 > 1`` without parentheses.
+
+    Arithmetic binds tighter than a comparison, and ``s + (a - b)`` is
+    ``s + a - b``, so only other operators, such as ``||``, need them.
+    """
+    if not isinstance(expression, exp.Binary):
+        return True
+    return isinstance(expression, (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod))
+
+
+def _integer(expression: exp.Expression) -> int | None:
+    """Return the value of an integer literal such as ``3`` or ``-2``, else None."""
+    sign = 1
+    if isinstance(expression, exp.Neg):
+        sign, expression = -1, expression.this
+    if isinstance(expression, exp.Literal) and expression.is_int:
+        return sign * int(expression.name)
+    return None
+
+
+def _starts_at_one(generator: DuckDB.Generator, start: exp.Expression) -> bool:
+    """Whether a ``SUBSTRING`` start position is never below 1.
+
+    True for an integer literal of 1 or more, and for the ``CASE`` that
+    ``_substring_sql`` writes, so that a second expansion leaves it as it is.
+    """
+    value = _integer(start)
+    if value is not None:
+        return value >= 1
+    # A simple CASE (``CASE x WHEN ...``) compares x with each WHEN value, so it
+    # is never the searched CASE written below.
+    if not isinstance(start, exp.Case) or start.this is not None or len(start.args.get("ifs") or []) != 1:
+        return False
+    test = start.args["ifs"][0].this
+    true = start.args["ifs"][0].args.get("true")
+    default = start.args.get("default")
+    return (
+        isinstance(test, exp.LT)
+        and isinstance(test.expression, exp.Literal)
+        and test.expression.name == "1"
+        and isinstance(true, exp.Literal)
+        and true.name == "1"
+        and default is not None
+        and generator.sql(test.this) == generator.sql(default)
+    )
+
+
+def _substring_sql(generator: DuckDB.Generator, expression: exp.Substring) -> str:
+    """Write ``SUBSTRING`` so that a start below 1 follows SQL:2003.
+
+    In SQL:2003 (6.29, General Rule 3) the result ends before position
+    start + length, and a start below 1 then counts as 1, so
+    ``SUBSTRING('SMITH', -1, 3)`` is ``'S'`` and ``SUBSTRING('SMITH', -2, 2)``
+    is empty. DuckDB counts a negative start from the end of the string
+    instead. This writes the start as at least 1 and shortens the length
+    to match. A NULL start or length still makes the result NULL.
+    """
+    string = expression.this
+    start = expression.args.get("start")
+    length = expression.args.get("length")
+    if start is None or _starts_at_one(generator, start):
+        return generator.func("SUBSTRING", string, start, length)
+    first = _integer(start)
+    if first is not None:
+        # An integer start below 1: work out the new length here.
+        if length is None:
+            return generator.func("SUBSTRING", string, "1")
+        count = _integer(length)
+        if count is not None and count >= 0:
+            return generator.func("SUBSTRING", string, "1", str(max(first + count - 1, 0)))
+    # Build the CASE as expressions, so that a second expansion lays it out
+    # the same way.
+    one = exp.Literal.number(1)
+    s = start.copy() if _is_plain(start) else exp.Paren(this=start.copy())
+    below_one = exp.LT(this=s.copy(), expression=one.copy())
+    new_start = exp.case().when(below_one, one.copy()).else_(s.copy())
+    if length is None:
+        return generator.func("SUBSTRING", string, new_start)
+    n = length.copy() if _is_plain(length) else exp.Paren(this=length.copy())
+    end = exp.Add(this=s.copy(), expression=n.copy())
+    # A NULL end matches neither WHEN, so the length stays NULL.
+    shortened = (
+        exp.case()
+        .when(exp.GT(this=end.copy(), expression=one.copy()), exp.Sub(this=end.copy(), expression=one.copy()))
+        .when(exp.LTE(this=end.copy(), expression=one.copy()), exp.Literal.number(0))
+    )
+    new_length = exp.case().when(below_one.copy(), shortened).else_(n)
+    return generator.func("SUBSTRING", string, new_start, new_length)
+
+
 class Sql(DuckDB):
     """DuckDB SQL, as the expander reads and writes it.
 
@@ -134,6 +225,12 @@ class Sql(DuckDB):
     T054 in OSSIE_SQL_2026: they are NULL if any argument is NULL.
     DuckDB's skip NULL arguments, so this dialect writes each call
     inside a ``CASE`` that returns NULL if any argument is NULL.
+
+    ``SUBSTRING`` follows SQL:2003 when the start is below 1: the
+    result still ends before position start + length, so it is shorter
+    or empty. DuckDB counts a negative start from the end of the string
+    instead, so this dialect writes the start and length as ``CASE``
+    expressions.
     """
 
     class Parser(DuckDB.Parser):
@@ -174,7 +271,10 @@ class Sql(DuckDB):
             return ordered
 
     class Generator(DuckDB.Generator):
-        """Writes explicit NULL ordering, ``x IS NOT NULL``, ``DAYOFWEEK`` as ``ISODOW``, and T054 ``GREATEST`` and ``LEAST``."""
+        """Writes explicit NULL ordering, ``x IS NOT NULL``, ``DAYOFWEEK`` as ``ISODOW``, and T054 ``GREATEST`` and ``LEAST``.
+
+        Also writes ``SUBSTRING`` as SQL:2003 defines it for a start below 1.
+        """
 
         TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
             **DuckDB.Generator.TRANSFORMS,
@@ -184,6 +284,7 @@ class Sql(DuckDB):
             _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
             exp.Greatest: _null_if_any_argument_is_null,
             exp.Least: _null_if_any_argument_is_null,
+            exp.Substring: _substring_sql,
         }
 
         def ordered_sql(self, expression: exp.Ordered) -> str:
