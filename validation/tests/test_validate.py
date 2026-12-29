@@ -1386,6 +1386,52 @@ def test_flags_an_invalid_ossie_sql_2026_expression() -> None:
     assert error.startswith("[SQL] ctx:")
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF('day', opened, missing)",
+        'DATEDIFF("month", opened, closed_at)',
+        "COALESCE(DATEDIFF(day, a, b), DaTeDiFf(/* part */ (('week')), a, b))",
+        "DATEDIFF('year', opened, CAST(closed_at AS DATE))",
+    ],
+)
+def test_portable_datediff_rejects_a_quoted_part(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: DATEDIFF requires an unquoted date part"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        ('DATEDIFF(day, "opened", "closed")', "OSSIE_SQL_2026"),
+        ("DATEDIFF(month, DATE_TRUNC('month', opened), DATE '2026-02-01')", "OSSIE_SQL_2026"),
+        ("'DATEDIFF(''day'', a, b)'", "OSSIE_SQL_2026"),
+        ("x /* DATEDIFF('day', a, b) */ + 1", "OSSIE_SQL_2026"),
+        ("\"DATEDIFF\"('day', a, b)", "OSSIE_SQL_2026"),
+        ("DATEDIFF", "OSSIE_SQL_2026"),
+        ("custom.DATEDIFF('day', a, b)", "OSSIE_SQL_2026"),
+        ("DATEDIFF('day', opened, closed_at)", "ANSI_SQL"),
+        ("DATEDIFF('day', opened, closed_at)", "SNOWFLAKE"),
+    ],
+)
+def test_datediff_quoted_part_check_is_limited_to_the_portable_call(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_a_quoted_datediff_part_cannot_hide_an_undeclared_end_field() -> None:
+    document = _orders_with(
+        fields=[_field("opened")],
+        metrics=[{"name": "duration", "expression": {"sql": "MAX(DATEDIFF('day', opened, missing))"}}],
+    )
+    assert _VALIDATE.validate_sql(document) == [
+        "[SQL] Metric 'orders.duration' in model 'm' (OSSIE_SQL_2026): DATEDIFF requires an unquoted date part"
+    ]
+
+
 _COMPLIANCE_EXPRESSIONS = Path(__file__).parents[2] / "compliance" / "expressions"
 
 
