@@ -85,15 +85,20 @@ ORDER BY
 # ----------------------------------------------------------------------------
 # Operators of one level group from the left.
 # Question: For each department number, what are deptno - 5 - 3,
-#   deptno / 5 / 2 and deptno * 3 % 7?
-# For department 10 they are 2, 1 and 2. Grouping from the right gives
-# 10 - (5 - 3) = 8, 10 / (5 / 2) = 4 and 10 * (3 % 7) = 30.
+#   deptno / 5 / 2, deptno * 3 % 7, deptno % 7 * 3 and deptno % (7 * 3)?
+# For department 10 they are 2, 1, 2, 9 and 10. Grouping from the right gives
+# 10 - (5 - 3) = 8, 10 / (5 / 2) = 4, 10 * (3 % 7) = 30 and 10 % (7 * 3) = 10.
+# deptno % (7 * 3) is the grouping of deptno % 7 * 3 that gives the other
+# value, so the two columns differ for departments 10, 20 and 40 and the
+# case fails if * binds tighter than %.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT deptno,
          deptno - 5 - 3 AS minus_twice,
          deptno / 5 / 2 AS divide_twice,
-         deptno * 3 % 7 AS times_modulo
+         deptno * 3 % 7 AS times_modulo,
+         deptno % 7 * 3 AS mod_then_times,
+         deptno % (7 * 3) AS mod_of_product
   FROM scott_model.dept
   ORDER BY deptno);
 > {_|
@@ -101,19 +106,23 @@ SELECT
   deptno,
   deptno - 5 - 3 AS minus_twice,
   deptno / 5 / 2 AS divide_twice,
-  deptno * 3 % 7 AS times_modulo
+  deptno * 3 % 7 AS times_modulo,
+  deptno % 7 * 3 AS mod_then_times,
+  deptno % (
+    7 * 3
+  ) AS mod_of_product
 FROM scott.dept
 ORDER BY
   deptno
 |_} : string
-+--------+-------------+--------------+--------------+
-| deptno | minus_twice | divide_twice | times_modulo |
-+--------+-------------+--------------+--------------+
-|     10 |           2 |          1.0 |            2 |
-|     20 |          12 |          2.0 |            4 |
-|     30 |          22 |          3.0 |            6 |
-|     40 |          32 |          4.0 |            1 |
-+--------+-------------+--------------+--------------+
++--------+-------------+--------------+--------------+----------------+----------------+
+| deptno | minus_twice | divide_twice | times_modulo | mod_then_times | mod_of_product |
++--------+-------------+--------------+--------------+----------------+----------------+
+|     10 |           2 |          1.0 |            2 |              9 |             10 |
+|     20 |          12 |          2.0 |            4 |             18 |             20 |
+|     30 |          22 |          3.0 |            6 |              6 |              9 |
+|     40 |          32 |          4.0 |            1 |             15 |             19 |
++--------+-------------+--------------+--------------+----------------+----------------+
 
 # ----------------------------------------------------------------------------
 # A comparison binds tighter than NOT, and NOT tighter than AND.
