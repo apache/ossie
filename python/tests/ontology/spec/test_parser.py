@@ -725,7 +725,7 @@ def test_an_unknown_datatype_is_rejected(tmp_path: Path):
         OssieParser().parse(path)
 
 
-@pytest.mark.parametrize("expression", ["T.ID", " T . Id ", "T.ıD"])
+@pytest.mark.parametrize("expression", ["T.ID", " T . Id ", "T.ıD", "t.ID", "t.id", "ID", "Id"])
 @pytest.mark.parametrize("referent", [False, True])
 def test_unquoted_mapping_column_uses_the_declared_field(tmp_path: Path, expression: str, referent: bool):
     key = {"expression": expression}
@@ -771,14 +771,51 @@ def test_mapping_column_compares_uppercase_names(tmp_path: Path, name: str, refe
     assert model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(model, name)
 
 
-@pytest.mark.parametrize("expression", ["T.missing", "T.ID + 1", "Missing.ID", 'T."id"', "TRUE"])
+@pytest.mark.parametrize("expression", ["T.missing", "T.ID + 1", "Missing.ID", 'T."id"', "TRUE", "false", " NULL "])
 def test_unresolved_mapping_column_keeps_the_factory_input(tmp_path: Path, expression: str):
     # A bare literal must not start matching a field named "true".
-    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr", {"expression": expression})], untyped_columns=("true",))
+    path = _write_mapped_spec(
+        tmp_path, _KEY_TYPES, [_key("StoreNr", {"expression": expression})], untyped_columns=("true", "false", "NULL")
+    )
     model = OssieParser(mapping_formula_factory=MappingFormulaFactory()).parse(path)
     formula = model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression
     assert isinstance(formula, Formula)
     assert formula.raw_expr == expression
+
+
+@pytest.mark.parametrize("expression", ["ÉCOLE.été", "été", "école.X$1", "X$1", "école.true", '"TRUE"'])
+def test_mapping_names_share_one_lookup(tmp_path: Path, expression: str):
+    path = _write_mapped_spec(
+        tmp_path, _KEY_TYPES, [_key("StoreNr", {"expression": expression})], untyped_columns=("été", "x$1", "true")
+    )
+    data = yaml.safe_load(path.read_text())
+    data["ontology_mappings"][0]["semantic_model"]["datasets"][0]["name"] = "École"
+    path.write_text(yaml.safe_dump(data))
+    model = OssieParser().parse(path)
+    name = expression.split(".")[-1].strip('"').lower()
+    assert model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(model, name)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unquoted_lookup_checks_the_qualifier_before_the_field(tmp_path: Path, reverse: bool):
+    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr")])
+    data = yaml.safe_load(path.read_text())
+    mapping = data["ontology_mappings"][0]
+    datasets = mapping["semantic_model"]["datasets"]
+    datasets.append({"name": "t", "source": "db.other", "fields": [{"name": "code", "expression": {"sql": "code"}}]})
+    if reverse:
+        datasets.reverse()
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match="Dataset reference 'T' is ambiguous"):
+        OssieParser().parse(path)
+
+    mapping["concept_mappings"][0]["object_mappings"][0]["expression"] = "ID"
+    path.write_text(yaml.safe_dump(data))
+    for _ in range(2):
+        model = OssieParser().parse(path)
+        current = model.ontology_mappings[0]
+        assert current.concept_mappings[0].object_mappings[0].expression is current.semantic_model.lookup_dataset("T").field("id")
+        path.write_text(OssieToSpecConverter.convert(model).to_ossie_yaml())
 
 
 def test_mapping_column_search_stays_in_the_selected_dataset(tmp_path: Path):

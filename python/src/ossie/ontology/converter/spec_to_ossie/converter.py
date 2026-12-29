@@ -19,8 +19,6 @@
 
 from __future__ import annotations
 
-import re
-
 from ossie.models import (
     OssieConceptComponent,
     OssieConceptMapping,
@@ -41,7 +39,7 @@ from ossie.models import (
     OssieSemanticModel,
 )
 from ossie.ontology.common.graph import topological_sort
-from ossie.ontology.converter._field_reference import quoted_field, quoted_reference
+from ossie.ontology.converter._field_reference import quoted_reference, resolve_field
 from ossie.ontology.expr.factory import FormulaParserFactory, MappingFormulaParserFactory
 from ossie.ontology.expr.formula.validator import MappingFormulaValidator
 from ossie.ontology.model import (
@@ -74,11 +72,6 @@ from ossie.ontology.model import (
 from ossie.ontology.reasoner import OntologyReasoner
 
 Container = Concept | Relationship
-
-# A mapping expression is treated as a single field reference when it matches
-# `DATASET.field` or a bare `field` identifier — no parsing, just a pattern check.
-_QUALIFIED_FIELD_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([^\W\d][\w$]*)\s*$")
-_BARE_FIELD_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*$")
 
 
 class SpecToOssieConverter:
@@ -435,43 +428,12 @@ class SpecToOssieConverter:
         *expected_type* is what the mapping reads the expression as; a column
         or value-type wrapper is checked against it (None skips the check).
         """
-        if '"' in expression:
-            field = quoted_field(expression, semantic_model)
+        # Bare literals belong to the formula factory, even with a field of the same name.
+        if expression.strip().upper() not in {"TRUE", "FALSE", "NULL"}:
+            field = resolve_field(expression, semantic_model)
             if field is not None:
                 _check_field_datatype(field, expected_type)
                 return field
-
-        qualified = _QUALIFIED_FIELD_RE.match(expression)
-        if qualified:
-            ds_name, field_name = qualified.group(1), qualified.group(2)
-            dataset = semantic_model.lookup_dataset(ds_name)
-            if dataset is not None:
-                field = _mapping_column(dataset, field_name)
-                if field is not None:
-                    _check_field_datatype(field, expected_type)
-                    return field
-            # Deferred to the factory by design (see docstring), not an error here.
-            return self._mapping_formula_factory(raw_expr=expression, ontology=ontology, semantic_model=semantic_model)
-
-        bare = _BARE_FIELD_RE.match(expression)
-        if bare:
-            field_name = bare.group(1)
-            matches = [
-                (dataset, field)
-                for dataset in semantic_model.datasets
-                if (field := _mapping_column(dataset, field_name, bare=True)) is not None
-            ]
-            if len(matches) > 1:
-                owners = ", ".join(dataset.name for dataset, _ in matches)
-                raise ValueError(
-                    f"Bare field reference '{field_name}' is ambiguous: it exists in multiple "
-                    f"datasets ({owners}). Qualify it as 'DATASET.{field_name}'."
-                )
-            if matches:
-                _, field = matches[0]
-                _check_field_datatype(field, expected_type)
-                return field
-            return self._mapping_formula_factory(raw_expr=expression, ontology=ontology, semantic_model=semantic_model)
 
         formula = self._mapping_formula_factory(raw_expr=expression, ontology=ontology, semantic_model=semantic_model)
         _check_value_type_wrapper(formula, expression, expected_type)
@@ -491,19 +453,6 @@ class SpecToOssieConverter:
                     if ext not in BUILTIN_CONCEPTS:
                         edges.append((ext, name))
         return topological_sort(nodes, edges)
-
-
-def _mapping_column(dataset: Dataset, name: str, *, bare: bool = False) -> DatasetField | None:
-    """Compare regular SQL identifiers within the selected dataset only."""
-    # Bare references still select their owner by exact name. Export qualifies
-    # them, so the resulting dataset.field must also be unambiguous.
-    if bare and dataset.field(name) is None:
-        return None
-    normalized = name.upper()
-    matches = [field for field in dataset.fields if field.name.upper() == normalized]
-    if len(matches) > 1:
-        raise ValueError(f"Field reference '{dataset.name}.{name}' is ambiguous.")
-    return matches[0] if matches else None
 
 
 def _check_identifying_relationship(relationship: Relationship, reference: str, ontology_name: str) -> None:
