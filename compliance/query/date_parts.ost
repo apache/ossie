@@ -1,0 +1,251 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: YEAR, QUARTER, MONTH, DAY and DAYOFYEAR of a date
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# In OSSIE_SQL_2026, YEAR(date_expr) is the year, QUARTER(date_expr) the
+# quarter (1-4), MONTH(date_expr) the month (1-12), DAY(date_expr) the day
+# of the month (1-31), and DAYOFYEAR(date_expr) the day of the year
+# (1-366). Each part counts from 1, so January is month 1, January 1 is
+# day 1 of the year, and the first quarter is quarter 1. An implementation
+# that counts a part from 0, or that computes the quarter as the month
+# divided by 3 in integer division, fails the cases below.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/date_parts.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Date/Time Extraction"
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# YEAR, MONTH and DAY are the fields of the date, and count from 1.
+# Question: In which year, month and day of the month was each employee of
+#   department 20 hired, and each employee hired in January?
+# BLAKE and MILLER were hired in January (month 1) and SMITH and FORD in
+# December (month 12), the two ends of the range. A month counted from 0
+# gives 0 and 11 for them, and a day counted from 0 is one less on every
+# row.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         YEAR(hiredate) AS y,
+         MONTH(hiredate) AS m,
+         DAY(hiredate) AS d
+  FROM scott_model.emp
+  WHERE deptno = 20 OR MONTH(hiredate) = 1
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  YEAR(hiredate) AS y,
+  MONTH(hiredate) AS m,
+  DAY(hiredate) AS d
+FROM scott.emp
+WHERE
+  deptno = 20 OR MONTH(hiredate) = 1
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+------+----+----+
+| ename  | hiredate   | y    | m  | d  |
++--------+------------+------+----+----+
+| SMITH  | 1980-12-17 | 1980 | 12 | 17 |
+| BLAKE  | 1981-01-05 | 1981 |  1 |  5 |
+| JONES  | 1981-02-04 | 1981 |  2 |  4 |
+| FORD   | 1981-12-03 | 1981 | 12 |  3 |
+| MILLER | 1982-01-23 | 1982 |  1 | 23 |
+| SCOTT  | 1987-04-19 | 1987 |  4 | 19 |
+| ADAMS  | 1987-05-23 | 1987 |  5 | 23 |
++--------+------------+------+----+----+
+
+# ----------------------------------------------------------------------------
+# QUARTER is 1 to 4, and months 1 to 3 are quarter 1.
+# Question: In which quarter was each employee hired?
+# January and February are quarter 1, April to June quarter 2, September
+# quarter 3, and November and December quarter 4. A quarter counted from 0
+# is one less on every row. The month divided by 3 in integer division
+# gives 0 for January and February, 1 for April and May, and 3 for
+# November, and agrees only for June, September and December.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         MONTH(hiredate) AS m,
+         QUARTER(hiredate) AS q
+  FROM scott_model.emp
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  MONTH(hiredate) AS m,
+  QUARTER(hiredate) AS q
+FROM scott.emp
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+----+---+
+| ename  | hiredate   | m  | q |
++--------+------------+----+---+
+| SMITH  | 1980-12-17 | 12 | 4 |
+| BLAKE  | 1981-01-05 |  1 | 1 |
+| JONES  | 1981-02-04 |  2 | 1 |
+| ALLEN  | 1981-02-20 |  2 | 1 |
+| WARD   | 1981-02-22 |  2 | 1 |
+| CLARK  | 1981-06-09 |  6 | 2 |
+| TURNER | 1981-09-08 |  9 | 3 |
+| MARTIN | 1981-09-28 |  9 | 3 |
+| KING   | 1981-11-17 | 11 | 4 |
+| FORD   | 1981-12-03 | 12 | 4 |
+| JAMES  | 1981-12-03 | 12 | 4 |
+| MILLER | 1982-01-23 |  1 | 1 |
+| SCOTT  | 1987-04-19 |  4 | 2 |
+| ADAMS  | 1987-05-23 |  5 | 2 |
++--------+------------+----+---+
+
+# ----------------------------------------------------------------------------
+# A quarter starts on the first day of its first month.
+# Question: How many employees were hired in each quarter of the year?
+# Grouped by quarter, the 14 employees fall 5, 3, 2 and 4 into quarters 1
+# to 4. The month divided by 3 in integer division puts them in five
+# groups, 0 to 4 (5, 2, 1, 3 and 3), and a quarter counted from 0 in
+# groups 0 to 3.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT QUARTER(hiredate) AS q,
+         COUNT(*) AS hired
+  FROM scott_model.emp
+  GROUP BY QUARTER(hiredate)
+  ORDER BY q);
+> {_|
+SELECT
+  QUARTER(hiredate) AS q,
+  COUNT(*) AS hired
+FROM scott.emp
+GROUP BY
+  QUARTER(hiredate)
+ORDER BY
+  q
+|_} : string
++---+-------+
+| q | hired |
++---+-------+
+| 1 |     5 |
+| 2 |     3 |
+| 3 |     2 |
+| 4 |     4 |
++---+-------+
+
+# ----------------------------------------------------------------------------
+# The last day of a quarter and the first day of the next.
+# Question: In which quarter are March 31, April 1 and December 31 of
+#   1981, and on which day of the year are March 31 and December 31 of
+#   1981 and of 1984?
+# March 31 is quarter 1 and April 1 quarter 2. The month divided by 3 in
+# integer division gives 1 for both, and 4 for December 31. 1984 is a leap
+# year: March 31 is day 91 and December 31 day 366, one more than in 1981
+# (90 and 365). DEPT has one row for department 10.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT QUARTER(DATE '1981-03-31') AS q_mar31,
+         QUARTER(DATE '1981-04-01') AS q_apr1,
+         QUARTER(DATE '1981-12-31') AS q_dec31,
+         DAYOFYEAR(DATE '1981-03-31') AS doy_mar31_1981,
+         DAYOFYEAR(DATE '1984-03-31') AS doy_mar31_1984,
+         DAYOFYEAR(DATE '1981-12-31') AS doy_dec31_1981,
+         DAYOFYEAR(DATE '1984-12-31') AS doy_dec31_1984
+  FROM scott_model.dept
+  WHERE deptno = 10);
+> {_|
+SELECT
+  QUARTER(CAST('1981-03-31' AS DATE)) AS q_mar31,
+  QUARTER(CAST('1981-04-01' AS DATE)) AS q_apr1,
+  QUARTER(CAST('1981-12-31' AS DATE)) AS q_dec31,
+  DAYOFYEAR(CAST('1981-03-31' AS DATE)) AS doy_mar31_1981,
+  DAYOFYEAR(CAST('1984-03-31' AS DATE)) AS doy_mar31_1984,
+  DAYOFYEAR(CAST('1981-12-31' AS DATE)) AS doy_dec31_1981,
+  DAYOFYEAR(CAST('1984-12-31' AS DATE)) AS doy_dec31_1984
+FROM scott.dept
+WHERE
+  deptno = 10
+|_} : string
++---------+--------+---------+----------------+----------------+----------------+----------------+
+| q_mar31 | q_apr1 | q_dec31 | doy_mar31_1981 | doy_mar31_1984 | doy_dec31_1981 | doy_dec31_1984 |
++---------+--------+---------+----------------+----------------+----------------+----------------+
+|       1 |      2 |       4 |             90 |             91 |            365 |            366 |
++---------+--------+---------+----------------+----------------+----------------+----------------+
+
+# ----------------------------------------------------------------------------
+# DAYOFYEAR is 1 to 366, and January 1 is day 1.
+# Question: On which day of the year was each employee hired in December or
+#   January hired?
+# BLAKE (January 5) is day 5 and MILLER (January 23) day 23. SMITH was hired
+# on December 17 of 1980, a leap year: day 352, where JAMES and FORD, hired
+# on December 3 of 1981, are day 337. A day counted from 0 is one less on
+# every row, and a day of the year that ignores February 29 gives 351 for
+# SMITH.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT ename,
+         hiredate,
+         DAYOFYEAR(hiredate) AS doy
+  FROM scott_model.emp
+  WHERE MONTH(hiredate) IN (1, 12)
+  ORDER BY hiredate, ename);
+> {_|
+SELECT
+  ename,
+  hiredate,
+  DAYOFYEAR(hiredate) AS doy
+FROM scott.emp
+WHERE
+  MONTH(hiredate) IN (1, 12)
+ORDER BY
+  hiredate,
+  ename
+|_} : string
++--------+------------+-----+
+| ename  | hiredate   | doy |
++--------+------------+-----+
+| SMITH  | 1980-12-17 | 352 |
+| BLAKE  | 1981-01-05 |   5 |
+| FORD   | 1981-12-03 | 337 |
+| JAMES  | 1981-12-03 | 337 |
+| MILLER | 1982-01-23 |  23 |
++--------+------------+-----+
+
+# End date_parts.ost

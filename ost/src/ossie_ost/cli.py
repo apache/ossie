@@ -28,7 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ossie_ost.parser import Problem, ScriptError, split_lines
-from ossie_ost.runner import run
+from ossie_ost.runner import check_timeout, run
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -81,11 +81,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         metavar="seconds",
-        type=float,
+        type=_timeout_seconds,
         default=60,
         help="interrupt any command that runs longer than this (default: %(default)g)",
     )
     return parser
+
+
+def _timeout_seconds(value: str) -> float:
+    """Parse a command timeout that :func:`check_timeout` accepts."""
+    try:
+        seconds = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be a number of seconds") from error
+    try:
+        return check_timeout(seconds)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be finite, non-negative, and within the supported timer range") from error
 
 
 def main() -> None:

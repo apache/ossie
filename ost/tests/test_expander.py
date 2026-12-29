@@ -208,6 +208,139 @@ def test_star_retains_fields_and_renamed_measures(items, outer, expected, staff_
     assert staff_connection.execute(expand(query, staff_catalog())).fetchall() == expected
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT dept, COUNT(*) FROM (SELECT sum_sal, deptno FROM m.staff) AS t(total, dept) GROUP BY dept",
+        "WITH t(total, dept) AS (SELECT sum_sal, deptno FROM m.staff) SELECT dept, COUNT(*) FROM t GROUP BY dept",
+    ],
+)
+def test_column_list_on_a_query_that_carries_measures_is_rejected(sql):
+    with pytest.raises(ValueError, match="column list"):
+        expand(sql, staff_catalog())
+
+
+def test_select_list_aliases_keep_grouping_off_a_measure_input(staff_connection):
+    sql = "SELECT dept, COUNT(*) FROM (SELECT sum_sal AS total, deptno AS dept FROM m.staff) t GROUP BY dept ORDER BY dept"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(10, 2), (20, 1)]
+
+
+def test_column_list_without_measures_still_renames(staff_connection):
+    sql = "SELECT dept, COUNT(*) FROM (SELECT deptno FROM m.staff) AS t(dept) GROUP BY dept ORDER BY dept"
+    assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(10, 2), (20, 1)]
+
+
+@pytest.mark.parametrize("composite", [False, True])
+@pytest.mark.parametrize(
+    "declared, reference, expression",
+    [
+        ("käufer", "KÄUFER", "käufer"),
+        ("käufer", "KÄUFER", "id"),
+        ("straße", "STRASSE", "id + 1"),
+    ],
+)
+def test_join_counts_each_declared_primary_key_once(composite, declared, reference, expression):
+    # The physical column spelled like the reference is constant. Using it
+    # for row identity would collapse two orders into one.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: orders
+    primary_key: [{reference}{", zone" if composite else ""}]
+    fields:
+      - name: {declared}
+        expression: {{sql: {expression}}}
+      - name: zone
+        expression: {{sql: zone}}
+    metrics:
+      - name: n
+        expression: {{sql: COUNT(*)}}
+  - name: regions
+    source: regions
+""",
+    )
+    sql = expand("SELECT r.region, AGG(o.n) FROM m.orders o JOIN m.regions r ON o.zone = r.zone GROUP BY r.region", catalog)
+    with duckdb.connect() as db:
+        db.execute(
+            'CREATE TABLE orders AS SELECT id, id AS "käufer", 42 AS "KÄUFER", 42 AS STRASSE, 1 AS zone FROM range(2) t(id)'
+        )
+        db.execute("CREATE TABLE regions AS SELECT 1 AS zone, 'WEST' AS region FROM range(2)")
+        assert db.execute(sql).fetchall() == [("WEST", 2)]
+
+
+@pytest.mark.parametrize("fields, reason", [("id", "unknown"), ("straße, STRASSE", "ambiguous")])
+def test_join_rejects_unresolved_primary_key(fields, reason):
+    catalog = Catalog()
+    declarations = "".join(f"      - name: {name}\n        expression: {{sql: id}}\n" for name in fields.split(", "))
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: orders
+    primary_key: [STRASSE]
+    fields:
+{declarations}    metrics:
+      - name: n
+        expression: {{sql: COUNT(*)}}
+  - name: regions
+    source: regions
+""",
+    )
+    with pytest.raises(ValueError, match=rf"{reason} primary key orders\.STRASSE"):
+        expand("SELECT AGG(o.n) FROM m.orders o CROSS JOIN m.regions r", catalog)
+
+
+@pytest.mark.parametrize(
+    "declared, expression, columns",
+    [
+        ("käufer", "KÄUFER", 'id AS "KÄUFER"'),
+        ("käufer", "KÄUFER", 'id AS "KÄUFER", 42 AS "käufer"'),
+        ("KÄUFER", "käufer", 'id AS "käufer"'),
+    ],
+)
+def test_field_reads_column_that_differs_in_non_ascii_case(declared, expression, columns):
+    # DuckDB ignores case only for ASCII letters, so "käufer" and "KÄUFER"
+    # are different columns. The field, and the primary key that names it,
+    # must read the column of the expression, not one spelled like the field.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: orders
+    primary_key: [{expression}]
+    fields:
+      - name: {declared}
+        expression: {{sql: {expression}}}
+      - name: zone
+        expression: {{sql: zone}}
+    metrics:
+      - name: n
+        expression: {{sql: COUNT(*)}}
+  - name: regions
+    source: regions
+""",
+    )
+    field = expand(f"SELECT o.{declared} FROM m.orders o ORDER BY 1", catalog)
+    join = expand("SELECT r.region, AGG(o.n) FROM m.orders o JOIN m.regions r ON o.zone = r.zone GROUP BY r.region", catalog)
+    with duckdb.connect() as db:
+        db.execute(f"CREATE TABLE orders AS SELECT {columns}, 1 AS zone FROM range(2) t(id)")
+        db.execute("CREATE TABLE regions AS SELECT 1 AS zone, 'WEST' AS region")
+        assert db.execute(field).fetchall() == [(0,), (1,)]
+        assert db.execute(join).fetchall() == [("WEST", 2)]
+
+
 def _positions_catalog():
     catalog = Catalog()
     catalog.add_model(
@@ -976,25 +1109,38 @@ def test_time_travel_on_table_source(clause):
     assert f"FROM scott.emp AS s {clause}" in result
 
 
-def test_time_travel_in_source_is_not_overridden():
+@pytest.mark.parametrize(
+    "clause", ["FOR VERSION AS OF 2", "FOR SYSTEM_TIME AS OF TIMESTAMP '2026-01-01'", "FOR VERSION AS OF 2 AS s"]
+)
+def test_for_as_of_on_table_source_is_kept(clause, staff_connection):
+    # DuckDB rejects FOR ... AS OF. Dropping it would read the current rows.
+    sql = expand(f"SELECT AGG(sum_sal) FROM m.staff {clause}", staff_catalog())
+    with pytest.raises(duckdb.ParserException, match='syntax error at or near "FOR"'):
+        staff_connection.execute(sql)
+
+
+@pytest.mark.parametrize("clause", ["AT (VERSION => 3)", "FOR VERSION AS OF 3"])
+def test_time_travel_in_source_is_not_overridden(clause):
     catalog = source_catalog("scott.emp AT (VERSION => 2)")
     assert "FROM scott.emp AS staff AT (VERSION => 2)" in expand("SELECT COUNT(*) FROM m.staff", catalog)
     with pytest.raises(ValueError, match="already specifies a time travel clause"):
-        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 3)", catalog)
+        expand(f"SELECT COUNT(*) FROM m.staff {clause}", catalog)
 
 
+@pytest.mark.parametrize("clause", ["AT (VERSION => 2)", "FOR VERSION AS OF 2"])
 @pytest.mark.parametrize("relation", ["m.staff", "v"])
-def test_time_travel_on_derived_table_is_rejected(relation):
+def test_time_travel_on_derived_table_is_rejected(relation, clause):
     catalog = source_catalog("SELECT deptno, sal FROM scott.emp")
     catalog.add_view("v", "SELECT sal FROM m.staff")
     with pytest.raises(ValueError, match="time travel on a derived table"):
-        expand(f"SELECT COUNT(*) FROM {relation} AT (VERSION => 2)", catalog)
+        expand(f"SELECT COUNT(*) FROM {relation} {clause}", catalog)
 
 
+@pytest.mark.parametrize("clause", ["AT (VERSION => 2)", "FOR VERSION AS OF 2"])
 @pytest.mark.parametrize("source", ["range(10)", "read_parquet('staff.parquet')"])
-def test_time_travel_on_table_function_is_rejected(source):
+def test_time_travel_on_table_function_is_rejected(source, clause):
     with pytest.raises(ValueError, match="time travel on a table function"):
-        expand("SELECT COUNT(*) FROM m.staff AT (VERSION => 2)", source_catalog(source))
+        expand(f"SELECT COUNT(*) FROM m.staff {clause}", source_catalog(source))
 
 
 @pytest.mark.parametrize(
@@ -1385,3 +1531,64 @@ def test_a_missing_source_column_fails_only_the_metric_that_reads_it(scott_conne
         ("select deptno from (select * from g.dept) where deptno = 10", [(10,)]),
     ]:
         assert scott_connection.execute(expand(query, catalog)).fetchall() == expected, query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "select agg(a.max_loc) from g.a a join g.b b on a.deptno = b.deptno",
+        "select agg(max_loc) from g.a where exists (select 1 from g.b)",
+        "select (select agg(max_loc) from g.a d) where exists (select 1 from g.b d)",
+        "with b as (select * from g.b) select agg(max_loc) from g.a where deptno in (select deptno from b)",
+        "select agg(max_loc) from (select max_loc from g.a) where exists (select 1 from g.b)",
+    ],
+)
+def test_source_column_read_is_local_to_the_dataset_reference(query, scott_connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "g",
+        """
+version: 0.3.0.dev0
+name: g
+datasets:
+  - name: a
+    source: scott.dept
+    primary_key: [deptno]
+    fields:
+      - {name: deptno, expression: {sql: deptno}}
+    metrics:
+      - {name: max_loc, expression: {sql: MAX(source.loc)}}
+  - name: b
+    source: SELECT deptno FROM scott.dept
+    primary_key: [deptno]
+    fields:
+      - {name: deptno, expression: {sql: deptno}}
+    metrics:
+      - {name: other_loc, expression: {sql: MAX(source.loc)}}
+""",
+    )
+    expected = scott_connection.execute("select max(loc) from scott.dept").fetchone()
+    assert scott_connection.execute(expand(query, catalog)).fetchall() == [expected]
+    with pytest.raises(duckdb.BinderException, match="loc"):
+        scott_connection.execute(expand("select agg(other_loc) from g.b", catalog))
+
+
+def test_a_source_column_read_in_one_alias_stays_out_of_another_row(scott_connection):
+    # The two visible rows are identical. Only their private source values differ.
+    catalog = Catalog()
+    catalog.add_model(
+        "g",
+        """
+version: 0.3.0.dev0
+name: g
+datasets:
+  - name: t
+    source: SELECT 1 AS id, 10 AS amount UNION ALL SELECT 1, 15
+    fields:
+      - {name: id, expression: {sql: id}}
+    metrics:
+      - {name: total, expression: {sql: SUM(source.amount)}}
+""",
+    )
+    sql = expand("select count(distinct r), (select agg(total) from g.t r) from g.t r", catalog)
+    assert scott_connection.execute(sql).fetchall() == [(1, 25)]
