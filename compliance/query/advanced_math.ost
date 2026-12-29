@@ -56,34 +56,37 @@ modelFile("scott_model", "scott/scott_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
 # POWER(x, y) raises x to the power y.
-# Question: What are 2 to the power 10, 2 to the power -1, and 16 to the
-#   power 0.5?
+# Question: What are 2 to the power 10, 2 to the power -1, 16 to the
+#   power 0.5, and -2 to the power 3?
 # The spec: POWER(x, y) is "x raised to power y". POWER(2, 10) is 1024,
-# POWER(2, -1) is 0.5 and POWER(16, 0.5) is 4. With the arguments swapped,
-# the columns are 100, 1 and about 0.00002. A result truncated to an integer
-# gives 0 for the second column, and an exponent truncated to an integer
-# gives 1 for the third.
+# POWER(2, -1) is 0.5, POWER(16, 0.5) is 4 and POWER(-2, 3) is -8. With the
+# arguments swapped, the columns are 100, 1 and about 0.00002. A result
+# truncated to an integer gives 0 for the second column, and an exponent
+# truncated to an integer gives 1 for the third. A POWER(ABS(x), y) that
+# drops the sign of the base gives 8 for the fourth.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT POWER(2, 10) AS power_2_10,
          POWER(2, -1) AS power_2_minus_1,
-         POWER(16, 0.5) AS power_16_half
+         POWER(16, 0.5) AS power_16_half,
+         POWER(-2, 3) AS power_minus_2_3
   FROM scott_model.dept
   WHERE deptno = 10);
 > {_|
 SELECT
   POWER(2, 10) AS power_2_10,
   POWER(2, -1) AS power_2_minus_1,
-  POWER(16, 0.5) AS power_16_half
+  POWER(16, 0.5) AS power_16_half,
+  POWER(-2, 3) AS power_minus_2_3
 FROM scott.dept
 WHERE
   deptno = 10
 |_} : string
-+------------+-----------------+---------------+
-| power_2_10 | power_2_minus_1 | power_16_half |
-+------------+-----------------+---------------+
-|    1024.00 |            0.50 |          4.00 |
-+------------+-----------------+---------------+
++------------+-----------------+---------------+-----------------+
+| power_2_10 | power_2_minus_1 | power_16_half | power_minus_2_3 |
++------------+-----------------+---------------+-----------------+
+|    1024.00 |            0.50 |          4.00 |           -8.00 |
++------------+-----------------+---------------+-----------------+
 
 # ----------------------------------------------------------------------------
 # SQRT(x) is the square root.
