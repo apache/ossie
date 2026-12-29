@@ -1,0 +1,202 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# ============================================================================
+# Compliance query: FILTER (WHERE ...) keeps every output group
+#
+# A test case for core-spec/expression_language.md over the classic SCOTT
+# schema, as an ost script. The argument to executeExpand is the query
+# under test. executeExpand expands it with the view expander into an
+# equivalent DuckDB query over the datasets' source tables, and executes
+# the expansion. The table that follows is the expected result. README.md
+# gives the rules for cases.
+#
+# The expression language makes the FILTER (WHERE ...) clause of an
+# aggregate a modifier of that aggregate, not a query WHERE. The spec says
+# "FILTER is applied to the aggregate's input, not as a query WHERE, so it
+# never removes output groups." So a department with no row that passes the
+# predicate is still a row of the result: SUM, AVG, MIN and MAX give NULL
+# there, and COUNT gives 0. The first case has such a department. The second
+# case checks that the FILTER form and its CASE form, which the spec gives as
+# the equivalent for an aggregate that ignores NULL inputs, agree for SUM,
+# AVG, MIN, MAX and COUNT. The third case does the same for
+# COUNT(DISTINCT ...).
+#
+# AVG takes an approximate argument, as the README requires, so the script
+# rounds its approximate column to 2 decimal places.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/aggregate_filter.ost
+#
+# References:
+#   * Spec: core-spec/expression_language.md, "Conditional Aggregations"
+#     (FILTER (WHERE ...) and its CASE form)
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+
+# The model is scott/scott_model.ossie.yaml; its comments describe it. Each
+# dataset is a relation in schema scott_model, such as scott_model.emp.
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# The AVG column is approximate, so its values are rounded to 2 decimal places.
+set("doubleDigits", 2);
+
+# ----------------------------------------------------------------------------
+# A group with no row that passes the predicate is kept.
+# Question: For each department, how many salesmen are there, what do they
+#   earn in total, and what are the lowest, highest and average salaries?
+# Only department 30 has a SALESMAN. Departments 10 and 20 have none, so for
+# them COUNT is 0 and SUM, MIN, MAX and AVG are NULL. A query WHERE that
+# moved the predicate out of the aggregates would drop those two groups.
+# The four salesmen of department 30 earn 1600, 1250, 1250 and 1500, so the
+# total is 5600, the lowest is 1250, the highest is 1600 and the average is
+# 1400.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         COUNT(*) FILTER (WHERE job = 'SALESMAN') AS salesmen,
+         SUM(sal) FILTER (WHERE job = 'SALESMAN') AS salesman_pay,
+         MIN(sal) FILTER (WHERE job = 'SALESMAN') AS lowest,
+         MAX(sal) FILTER (WHERE job = 'SALESMAN') AS highest,
+         AVG(CAST(sal AS DOUBLE)) FILTER (WHERE job = 'SALESMAN') AS avg_pay
+  FROM scott_model.emp
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  COUNT(*) FILTER(WHERE
+    job = 'SALESMAN') AS salesmen,
+  SUM(sal) FILTER(WHERE
+    job = 'SALESMAN') AS salesman_pay,
+  MIN(sal) FILTER(WHERE
+    job = 'SALESMAN') AS lowest,
+  MAX(sal) FILTER(WHERE
+    job = 'SALESMAN') AS highest,
+  AVG(CAST(sal AS DOUBLE)) FILTER(WHERE
+    job = 'SALESMAN') AS avg_pay
+FROM scott.emp
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+----------+--------------+---------+---------+---------+
+| deptno | salesmen | salesman_pay | lowest  | highest | avg_pay |
++--------+----------+--------------+---------+---------+---------+
+|     10 |        0 |              |         |         |         |
+|     20 |        0 |              |         |         |         |
+|     30 |        4 |      5600.00 | 1250.00 | 1600.00 | 1400.00 |
++--------+----------+--------------+---------+---------+---------+
+
+# ----------------------------------------------------------------------------
+# The FILTER form and its CASE form agree.
+# Question: For each department, do the FILTER form and the CASE form of
+#   SUM, AVG, MIN, MAX and COUNT give the same value for the salesmen?
+# Each aggregate has a pair of columns: f_ is the FILTER form, c_ is the CASE
+# form with no ELSE. The CASE form of COUNT is
+# COUNT(CASE WHEN ... THEN 1 END), which counts only the non-NULL values. Department 10 and 20 have no salesman, so
+# each pair is NULL or 0 there. In department 30 the pairs give 5600, 1400.00,
+# 1250, 1600 and 4. The other two employees of department 30, who are not
+# salesmen, do not add to any of them.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         SUM(sal) FILTER (WHERE job = 'SALESMAN') AS f_sum,
+         SUM(CASE WHEN job = 'SALESMAN' THEN sal END) AS c_sum,
+         AVG(CAST(sal AS DOUBLE)) FILTER (WHERE job = 'SALESMAN') AS f_avg,
+         AVG(CASE WHEN job = 'SALESMAN' THEN CAST(sal AS DOUBLE) END) AS c_avg,
+         MIN(sal) FILTER (WHERE job = 'SALESMAN') AS f_min,
+         MIN(CASE WHEN job = 'SALESMAN' THEN sal END) AS c_min,
+         MAX(sal) FILTER (WHERE job = 'SALESMAN') AS f_max,
+         MAX(CASE WHEN job = 'SALESMAN' THEN sal END) AS c_max,
+         COUNT(*) FILTER (WHERE job = 'SALESMAN') AS f_count,
+         COUNT(CASE WHEN job = 'SALESMAN' THEN 1 END) AS c_count
+  FROM scott_model.emp
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(sal) FILTER(WHERE
+    job = 'SALESMAN') AS f_sum,
+  SUM(CASE WHEN job = 'SALESMAN' THEN sal END) AS c_sum,
+  AVG(CAST(sal AS DOUBLE)) FILTER(WHERE
+    job = 'SALESMAN') AS f_avg,
+  AVG(CASE WHEN job = 'SALESMAN' THEN CAST(sal AS DOUBLE) END) AS c_avg,
+  MIN(sal) FILTER(WHERE
+    job = 'SALESMAN') AS f_min,
+  MIN(CASE WHEN job = 'SALESMAN' THEN sal END) AS c_min,
+  MAX(sal) FILTER(WHERE
+    job = 'SALESMAN') AS f_max,
+  MAX(CASE WHEN job = 'SALESMAN' THEN sal END) AS c_max,
+  COUNT(*) FILTER(WHERE
+    job = 'SALESMAN') AS f_count,
+  COUNT(CASE WHEN job = 'SALESMAN' THEN 1 END) AS c_count
+FROM scott.emp
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+---------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+| deptno | f_sum   | c_sum   | f_avg   | c_avg   | f_min   | c_min   | f_max   | c_max   | f_count | c_count |
++--------+---------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+|     10 |         |         |         |         |         |         |         |         |       0 |       0 |
+|     20 |         |         |         |         |         |         |         |         |       0 |       0 |
+|     30 | 5600.00 | 5600.00 | 1400.00 | 1400.00 | 1250.00 | 1250.00 | 1600.00 | 1600.00 |       4 |       4 |
++--------+---------+---------+---------+---------+---------+---------+---------+---------+---------+---------+
+
+# ----------------------------------------------------------------------------
+# COUNT(DISTINCT ...) keeps DISTINCT in both forms.
+# Question: For each department, how many different salaries do the salesmen
+#   earn, counted with the FILTER form and with the CASE form?
+# The spec gives COUNT(DISTINCT expr) FILTER (WHERE ...) as an example of the
+# CASE rewrite. WARD and MARTIN both earn 1250, so department 30 has 3
+# different salesman salaries among 4 salesmen. A rewrite that dropped
+# DISTINCT would give 4. Departments 10 and 20 have no salesman and give 0.
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+         COUNT(DISTINCT sal) FILTER (WHERE job = 'SALESMAN') AS f_salaries,
+         COUNT(DISTINCT CASE WHEN job = 'SALESMAN' THEN sal END) AS c_salaries
+  FROM scott_model.emp
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  COUNT(DISTINCT sal) FILTER(WHERE
+    job = 'SALESMAN') AS f_salaries,
+  COUNT(DISTINCT CASE WHEN job = 'SALESMAN' THEN sal END) AS c_salaries
+FROM scott.emp
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+------------+------------+
+| deptno | f_salaries | c_salaries |
++--------+------------+------------+
+|     10 |          0 |          0 |
+|     20 |          0 |          0 |
+|     30 |          3 |          3 |
++--------+------------+------------+
+
+# End aggregate_filter.ost

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import ply.yacc as yacc
 
-from ossie.ontology.expr.common import AggMethod
+from ossie.ontology.expr.common import AggMethod, ScalarFunction
 from ossie.ontology.expr.formula.lexer import FormulaLexer
 from ossie.ontology.expr.formula.model import (
     AggExpr,
@@ -35,7 +35,7 @@ from ossie.ontology.expr.formula.model import (
     DotJoinHandle,
     Exists,
     FactRef,
-    Length,
+    FunctionCall,
     LiteralHandle,
     Negation,
     RelationshipRefHandle,
@@ -147,6 +147,14 @@ class FormulaParser:
         op = BinOp.from_value(p[2])
         p[0] = Expression(op, p[1], p[3])
 
+    def p_expr_function(self, p):
+        "expr : FUNCTION LPAREN expr_seq RPAREN"
+        function = ScalarFunction.from_name(p[1])
+        if len(p[3]) != function.arity:
+            plural = "" if function.arity == 1 else "s"
+            raise ValueError(f"{p[1]} takes {function.arity} argument{plural}, got {len(p[3])}")
+        p[0] = FunctionCall(function, *p[3])
+
     def p_expr_where(self, p):
         "expr : expr WHERE LPAREN formula RPAREN"
         p[0] = WhereExpr(p[1], p[4])
@@ -184,11 +192,9 @@ class FormulaParser:
             p[0] = self._to_identifier_ref(p[1])
 
     def p_node_expr_dot(self, p):
-        "node_expr : node_expr DOT ID"
+        "node_expr : node_expr DOT step_name"
         left_handle = p[1]
         step_name = p[3]
-        if isinstance(left_handle, Length):
-            raise ValueError("The result of LENGTH has no relationships")
 
         # `Dataset.field` always means the dataset's field, even when the
         # identifier on the right also matches a concept or relationship name
@@ -228,24 +234,17 @@ class FormulaParser:
         right_handle = self._to_identifier_ref(step_name, container)
         p[0] = DotJoinHandle(left_handle, right_handle)
 
+    def p_step_name(self, p):
+        """
+        step_name : ID
+                  | FUNCTION
+        """
+        # After a dot, a function name is an ordinary name: `Lot.FLOOR(x)`.
+        p[0] = p[1]
+
     def p_node_expr_apply(self, p):
         "node_expr : node_expr LPAREN expr_seq RPAREN %prec LPAREN"
-        handle = p[1]
-        # Only an otherwise unresolved name in a rule can be a built-in.
-        # Keep declared concepts, role names, dotted calls and mappings intact.
-        head_vars = p.parser.params.get(self._HEAD_VARS_PARAM) or {}
-        if (
-            self._semantic_model is None
-            and isinstance(handle, VarHandle)
-            and handle.name() == "LENGTH"
-            and handle not in head_vars
-        ):
-            if len(p[3]) != 1:
-                raise ValueError("LENGTH expects exactly one argument")
-            p[0] = Length(p[3][0])
-            return
-        if isinstance(handle, Length):
-            raise ValueError("The result of LENGTH is not callable")
+        handle = self._to_identifier_ref(p[1])
         p[0] = FactRef(handle, *p[3])
 
     def p_expr_seq(self, p):

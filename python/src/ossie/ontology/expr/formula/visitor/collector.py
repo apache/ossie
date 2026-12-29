@@ -25,7 +25,7 @@ from ossie.ontology.expr.formula.model import (
     DotJoinHandle,
     FactRef,
     FormulaExpressionInfo,
-    Length,
+    FunctionCall,
     LiteralHandle,
     RelationshipRefHandle,
     Var,
@@ -54,7 +54,6 @@ class FormulaCollector(Visitor):
         self._fact_refs: list[FactRef] = []
         self._dot_join_handles: list[DotJoinHandle] = []
         self._operators: list[BinOp] = []
-        self._lengths: list[Length] = []
 
     def expression_info(self) -> FormulaExpressionInfo:
         return FormulaExpressionInfo(
@@ -67,12 +66,7 @@ class FormulaCollector(Visitor):
             fact_refs=self._fact_refs,
             dot_join_handles=self._dot_join_handles,
             operators=self._operators,
-            lengths=self._lengths,
         )
-
-    def visit_length(self, node: Length, parent: Node | None):
-        super().visit_length(node, parent)
-        self._lengths.append(node)
 
     def visit_binop(self, node: BinOp, parent: Node | None):
         self._operators.append(node)
@@ -92,7 +86,7 @@ class FormulaCollector(Visitor):
         self._concept_ref_handles.append((node, node._concept))
 
     def visit_relationshiprefhandle(self, node: RelationshipRefHandle, parent: Node | None):
-        if isinstance(parent, Expression):
+        if isinstance(parent, (Expression, FunctionCall)):
             self._collect_relationship_crh(node)
         self._relationship_ref_handles.append(node)
 
@@ -107,7 +101,7 @@ class FormulaCollector(Visitor):
         self._fact_refs.append(node)
 
     def visit_dotjoinhandle(self, node: DotJoinHandle, parent: Node | None):
-        if isinstance(parent, Expression) and isinstance(node._handle2, RelationshipRefHandle):
+        if isinstance(parent, (Expression, FunctionCall)) and isinstance(node._handle2, RelationshipRefHandle):
             self._collect_relationship_crh(node._handle2)
         super().visit_dotjoinhandle(node, parent)
         self._dot_join_handles.append(node)

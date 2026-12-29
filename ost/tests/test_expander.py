@@ -298,6 +298,49 @@ datasets:
         expand("SELECT AGG(o.n) FROM m.orders o CROSS JOIN m.regions r", catalog)
 
 
+@pytest.mark.parametrize(
+    "declared, expression, columns",
+    [
+        ("käufer", "KÄUFER", 'id AS "KÄUFER"'),
+        ("käufer", "KÄUFER", 'id AS "KÄUFER", 42 AS "käufer"'),
+        ("KÄUFER", "käufer", 'id AS "käufer"'),
+    ],
+)
+def test_field_reads_column_that_differs_in_non_ascii_case(declared, expression, columns):
+    # DuckDB ignores case only for ASCII letters, so "käufer" and "KÄUFER"
+    # are different columns. The field, and the primary key that names it,
+    # must read the column of the expression, not one spelled like the field.
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        f"""
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: orders
+    primary_key: [{expression}]
+    fields:
+      - name: {declared}
+        expression: {{sql: {expression}}}
+      - name: zone
+        expression: {{sql: zone}}
+    metrics:
+      - name: n
+        expression: {{sql: COUNT(*)}}
+  - name: regions
+    source: regions
+""",
+    )
+    field = expand(f"SELECT o.{declared} FROM m.orders o ORDER BY 1", catalog)
+    join = expand("SELECT r.region, AGG(o.n) FROM m.orders o JOIN m.regions r ON o.zone = r.zone GROUP BY r.region", catalog)
+    with duckdb.connect() as db:
+        db.execute(f"CREATE TABLE orders AS SELECT {columns}, 1 AS zone FROM range(2) t(id)")
+        db.execute("CREATE TABLE regions AS SELECT 1 AS zone, 'WEST' AS region")
+        assert db.execute(field).fetchall() == [(0,), (1,)]
+        assert db.execute(join).fetchall() == [("WEST", 2)]
+
+
 def _positions_catalog():
     catalog = Catalog()
     catalog.add_model(
@@ -1488,3 +1531,64 @@ def test_a_missing_source_column_fails_only_the_metric_that_reads_it(scott_conne
         ("select deptno from (select * from g.dept) where deptno = 10", [(10,)]),
     ]:
         assert scott_connection.execute(expand(query, catalog)).fetchall() == expected, query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "select agg(a.max_loc) from g.a a join g.b b on a.deptno = b.deptno",
+        "select agg(max_loc) from g.a where exists (select 1 from g.b)",
+        "select (select agg(max_loc) from g.a d) where exists (select 1 from g.b d)",
+        "with b as (select * from g.b) select agg(max_loc) from g.a where deptno in (select deptno from b)",
+        "select agg(max_loc) from (select max_loc from g.a) where exists (select 1 from g.b)",
+    ],
+)
+def test_source_column_read_is_local_to_the_dataset_reference(query, scott_connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "g",
+        """
+version: 0.3.0.dev0
+name: g
+datasets:
+  - name: a
+    source: scott.dept
+    primary_key: [deptno]
+    fields:
+      - {name: deptno, expression: {sql: deptno}}
+    metrics:
+      - {name: max_loc, expression: {sql: MAX(source.loc)}}
+  - name: b
+    source: SELECT deptno FROM scott.dept
+    primary_key: [deptno]
+    fields:
+      - {name: deptno, expression: {sql: deptno}}
+    metrics:
+      - {name: other_loc, expression: {sql: MAX(source.loc)}}
+""",
+    )
+    expected = scott_connection.execute("select max(loc) from scott.dept").fetchone()
+    assert scott_connection.execute(expand(query, catalog)).fetchall() == [expected]
+    with pytest.raises(duckdb.BinderException, match="loc"):
+        scott_connection.execute(expand("select agg(other_loc) from g.b", catalog))
+
+
+def test_a_source_column_read_in_one_alias_stays_out_of_another_row(scott_connection):
+    # The two visible rows are identical. Only their private source values differ.
+    catalog = Catalog()
+    catalog.add_model(
+        "g",
+        """
+version: 0.3.0.dev0
+name: g
+datasets:
+  - name: t
+    source: SELECT 1 AS id, 10 AS amount UNION ALL SELECT 1, 15
+    fields:
+      - {name: id, expression: {sql: id}}
+    metrics:
+      - {name: total, expression: {sql: SUM(source.amount)}}
+""",
+    )
+    sql = expand("select count(distinct r), (select agg(total) from g.t r) from g.t r", catalog)
+    assert scott_connection.execute(sql).fetchall() == [(1, 25)]

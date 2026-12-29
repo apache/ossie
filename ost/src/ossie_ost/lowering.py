@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -44,6 +45,7 @@ from sqlglot.helper import find_new_name
 from ossie.models import (
     OssieCardinality,
     OssieDataset,
+    OssieDataType,
     OssieDialectExpression,
     OssieExpression,
     OssieMetric,
@@ -51,9 +53,36 @@ from ossie.models import (
 )
 from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call, source_table_names
 
-# An identifier: regular, or in double quotes, in which "" is a quote.
-IDENTIFIER = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
-REFERENCE = re.compile(rf"{IDENTIFIER}(?:\.{IDENTIFIER})*")
+# An identifier in double quotes, in which "" is a quote.
+QUOTED = re.compile(r'"(?:[^"]|"")+"')
+# A reference is identifiers separated by dots. PART also matches an
+# unquoted name that is not regular, which _split rejects.
+PART = rf'(?:{QUOTED.pattern}|[^".]+)'
+REFERENCE = re.compile(rf"{PART}(?:\.{PART})*")
+# The general categories of OssieExpression.g4 IDENTIFIER: letters can
+# start a regular identifier, and combining marks and decimal digits
+# can follow.
+LETTERS = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo"})
+FOLLOWING = LETTERS | {"Mn", "Mc", "Nd"}
+
+
+def is_regular(name: str) -> bool:
+    """Return whether a name is a regular identifier, valid without quotes.
+
+    It is a letter or _, then letters, combining marks, decimal digits,
+    _ or $, as in OssieExpression.g4: ``région`` and ``total_payé`` are
+    regular, ``٣a`` and ``a b`` are not.
+    """
+    return (
+        name != ""
+        and (name[0] == "_" or unicodedata.category(name[0]) in LETTERS)
+        and all(c in "_$" or unicodedata.category(c) in FOLLOWING for c in name[1:])
+    )
+
+
+def _is_identifier(text: str) -> bool:
+    """Return whether text is one identifier: regular, or in double quotes."""
+    return QUOTED.fullmatch(text) is not None or is_regular(text)
 
 
 class LoweringError(ValueError):
@@ -94,8 +123,12 @@ def _spelling(identifier: str) -> str:
     return identifier
 
 
-def _split(reference: str) -> list[str]:
-    return re.findall(IDENTIFIER, reference)
+def _split(reference: str) -> tuple[str, ...] | None:
+    """Return the identifiers of a reference as written, or None if it is not a reference."""
+    if not REFERENCE.fullmatch(reference):
+        return None
+    parts = tuple(re.findall(PART, reference))
+    return parts if all(_is_identifier(p) for p in parts) else None
 
 
 # The query, as parsed from JSON.
@@ -198,16 +231,103 @@ def _filter(text) -> exp.Expression:
     return _portable_aggregates(statements[0])
 
 
+_BOOLEAN_FUNCTIONS = frozenset({"ISNULL", "ISNOTNULL"})
+
+
 def _is_condition(node: exp.Expression) -> bool:
-    """Whether an expression can be a boolean condition, by its form."""
+    """Whether an expression can be a boolean condition, by its form.
+
+    A window is a condition so that row 8 reports it. ``CASE``, ``COALESCE``,
+    ``IF`` and ``NVL2`` are conditions only when each result is. ``NULLIF``
+    is a condition when its first argument is; the compared value is not a
+    result. A bare column is a condition by form; ``_check_filter`` rejects
+    it when the field's datatype is not Boolean.
+    """
     while isinstance(node, exp.Paren):
         node = node.this
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that row 8 reports it.
-    return isinstance(node, (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case, exp.Window)) or (
-        isinstance(node, exp.Func)
-    )
+    if isinstance(node, exp.Window):
+        return True
+    if isinstance(node, (exp.Predicate, exp.Boolean, exp.Null, exp.Column, exp.StartsWith, exp.Contains, exp.EndsWith)):
+        return True
+    if isinstance(node, exp.Anonymous) and node.name.upper() in _BOOLEAN_FUNCTIONS:
+        return True
+    if isinstance(node, exp.Not):
+        return node.this is not None and _is_condition(node.this)
+    if isinstance(node, exp.Connector):
+        return (
+            node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
+        )
+    if isinstance(node, exp.Case):
+        searched = node.this is None
+        for branch in node.args.get("ifs") or []:
+            if searched and (branch.this is None or not _is_condition(branch.this)):
+                return False
+            true = branch.args.get("true")
+            if true is None or not _is_condition(true):
+                return False
+        default = node.args.get("default")
+        return default is None or _is_condition(default)
+    if isinstance(node, exp.If):
+        parts = [node.this, node.args.get("true"), node.args.get("false")]
+        return all(part is not None and _is_condition(part) for part in parts)
+    if isinstance(node, exp.Nvl2):
+        true = node.args.get("true")
+        false = node.args.get("false")
+        return true is not None and false is not None and _is_condition(true) and _is_condition(false)
+    if isinstance(node, exp.Coalesce):
+        args = [node.this, *node.expressions]
+        return all(part is not None and _is_condition(part) for part in args)
+    if isinstance(node, exp.Nullif):
+        return node.this is not None and _is_condition(node.this)
+    return False
+
+
+def _condition_columns(node: exp.Expression) -> list[exp.Column]:
+    """Columns used as a condition, not as an argument of a comparison."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.Column):
+        return [node]
+    if isinstance(node, exp.Not) and node.this is not None:
+        return _condition_columns(node.this)
+    if isinstance(node, exp.Connector) and node.this is not None and node.expression is not None:
+        return _condition_columns(node.this) + _condition_columns(node.expression)
+    if isinstance(node, exp.Case):
+        columns: list[exp.Column] = []
+        searched = node.this is None
+        for branch in node.args.get("ifs") or []:
+            if searched and branch.this is not None:
+                columns.extend(_condition_columns(branch.this))
+            true = branch.args.get("true")
+            if true is not None:
+                columns.extend(_condition_columns(true))
+        default = node.args.get("default")
+        if default is not None:
+            columns.extend(_condition_columns(default))
+        return columns
+    if isinstance(node, exp.If):
+        columns = []
+        for part in (node.this, node.args.get("true"), node.args.get("false")):
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Nvl2):
+        columns = []
+        for part in (node.args.get("true"), node.args.get("false")):
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Coalesce):
+        columns = []
+        for part in [node.this, *node.expressions]:
+            if part is not None:
+                columns.extend(_condition_columns(part))
+        return columns
+    if isinstance(node, exp.Nullif) and node.this is not None:
+        return _condition_columns(node.this)
+    return []
 
 
 def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
@@ -226,12 +346,12 @@ def _entries(query: dict, part: str, key: str) -> tuple[Entry, ...]:
             if key not in item:
                 raise _invalid(f"an object in {part} must have {json.dumps(key)}")
             alias = item.get("alias")
-            if "alias" in item and not (isinstance(alias, str) and re.fullmatch(IDENTIFIER, alias)):
+            if "alias" in item and not (isinstance(alias, str) and _is_identifier(alias)):
                 raise _invalid(f"alias must be an identifier: {json.dumps(alias)}")
             item = item[key]
-        if not isinstance(item, str) or not REFERENCE.fullmatch(item):
+        parts = _split(item) if isinstance(item, str) else None
+        if parts is None:
             raise _invalid(f"not a reference in {part}: {json.dumps(item)}")
-        parts = tuple(_split(item))
         name = alias if alias is not None else parts[-1]
         entries.append(Entry(item, parts, _spelling(name), normalize(name), alias))
     return tuple(entries)
@@ -347,13 +467,25 @@ class Model:
         return normalize_name(target.name) in self.paths(source)
 
 
+def _relationship_column(dataset: OssieDataset, key: str) -> exp.Column:
+    """Use the declared spelling of a relationship key in the join."""
+    # Match the validator's dataset_field_names for key lists. The spelling
+    # in the list may name a different physical column in the source.
+    folded = key.casefold()
+    matches = [field.name for field in dataset.fields or [] if field.name.casefold() == folded]
+    if len(matches) != 1:
+        reason = "ambiguous" if matches else "unknown"
+        raise ValueError(f"{reason} relationship key {dataset.name}.{key}")
+    return exp.column(exp.to_identifier(matches[0]), exp.to_identifier(dataset.name))
+
+
 def normalize_name(name: str) -> str:
     """Return the normalized form of a name in the model.
 
     A name in the model is an identifier without quotes; it is regular
     if it would be valid unquoted.
     """
-    return name.upper() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", name) else name
+    return name.upper() if is_regular(name) else name
 
 
 # Components (Section 5.2).
@@ -443,6 +575,16 @@ def _within_aggregate(node: exp.Expression) -> bool:
     return any(_is_aggregate(a) for a in _ancestors(node))
 
 
+def _reads_rows(value: exp.Expression) -> bool:
+    """Whether an empty-input value still reads rows, outside its subqueries.
+
+    ``_empty`` replaces each aggregate that it knows, so a column or star
+    left over is the argument of one that it does not know, such as a
+    function of a vendor dialect.
+    """
+    return any(isinstance(n, (exp.Column, exp.Star)) for n in value.walk(prune=lambda n: isinstance(n, exp.Query)))
+
+
 def _is_windowed(call: exp.Expression) -> bool:
     """Whether ``call`` is the function of a window.
 
@@ -460,6 +602,9 @@ def _is_windowed(call: exp.Expression) -> bool:
 def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
     """Check the metric's query level, leaving subqueries to the database."""
     for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
+        # An aggregate or a window cannot contain a window, even in its FILTER or window definition.
+        if isinstance(node, exp.Window) and any(_is_aggregate(a) or isinstance(a, exp.Window) for a in _ancestors(node)):
+            raise ValueError(f"metric {metric} has a nested window function: {node.sql(dialect=Sql)}")
         if not _is_aggregate(node) or _is_windowed(node):
             continue
         # A window may consume grouped results, but its FILTER still takes a row predicate.
@@ -571,6 +716,14 @@ class _Lowerer:
         for _, r in columns:
             if r.kind != "field":
                 raise LoweringError("E_AGGREGATE_IN_WHERE", f"filter references metric {r}: {text}")
+        resolved = {id(c): r for c, r in columns}
+        for column in _condition_columns(f):
+            r = resolved.get(id(column))
+            if r is None or r.kind != "field" or r.dataset is None:
+                continue
+            field = next((item for item in r.dataset.fields or [] if normalize_name(item.name) == normalize_name(r.name)), None)
+            if field is None or field.datatype != OssieDataType.BOOLEAN:
+                raise _invalid(f"filter is not a boolean expression: {text}")
         if f.find(exp.Window):
             raise LoweringError("E_WINDOW_IN_WHERE", f"filter has a window function: {text}")
         datasets: dict[str, OssieDataset] = {}
@@ -842,10 +995,7 @@ class _Lowerer:
             source, target = m.datasets[step.source], m.datasets[step.target]
             condition = None
             for a, b in zip(step.source_columns, step.target_columns, strict=True):
-                eq = exp.EQ(
-                    this=exp.column(exp.to_identifier(a), exp.to_identifier(source.name)),
-                    expression=exp.column(exp.to_identifier(b), exp.to_identifier(target.name)),
-                )
+                eq = exp.EQ(this=_relationship_column(source, a), expression=_relationship_column(target, b))
                 condition = eq if condition is None else exp.and_(condition, eq)
             select = select.join(self._relation(target), on=condition, join_type="LEFT")
         if self.query.filter is not None:
@@ -906,6 +1056,11 @@ class _Lowerer:
             result = exp.column(columns[id(c)].copy(), branch.copy())
             if not dimensions or c.empty is None:
                 return result
+            if _reads_rows(c.empty):
+                raise ValueError(
+                    f"lowering does not support {c.home.name}.{c.measure} in a query with dimensions and "
+                    f"several branches yet: it cannot tell the empty-input value of {c.empty.sql(dialect=Sql)}"
+                )
             missing = exp.column(present.copy(), branch.copy()).is_(exp.null())
             return exp.Case(ifs=[exp.If(this=missing, true=c.empty.copy())], default=result)
 

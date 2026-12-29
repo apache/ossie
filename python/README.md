@@ -85,7 +85,8 @@ from ossie.ontology.converter.spec_to_ossie.converter import SpecToOssieConverte
 from ossie.ontology.parser import OssieParser
 ```
 
-`OssieParser().parse(path)` reads a YAML or JSON ontology file and builds the model.
+`OssieParser().parse(path)` reads a YAML or JSON ontology file, given as a `str` or a
+`pathlib.Path`, and builds the model.
 `SpecToOssieConverter` builds it from an `OssieOntologyModel`, and
 `OssieToSpecConverter` writes it back. `OntologyReasoner` (`ossie.ontology.reasoner`)
 answers which relationships identify a concept and how concepts sit in the type
@@ -96,12 +97,10 @@ an AST by default. To keep formulas as raw text instead, pass the plain
 `FormulaFactory` and `MappingFormulaFactory` from `ossie.ontology.model`.
 `SpecToOssieConverter` takes the same argument and defaults the same way.
 
-In ontology rules the parser recognizes uppercase `LENGTH` with one string
-literal or a reference of type `String` or a subtype. For example, the
-[SAP ontology](../examples/sap_business_partner.ontology.yaml) uses
-`LENGTH(CountryCode) <= 3`. Declared concepts and named roles take precedence.
-The parser keeps the call in the rule tree. Evaluating it is up to the consumer.
-Mapping expressions keep their existing syntax.
+Formulas and mapping expressions may call `ABS`, `CEIL` (or `CEILING`), `FLOOR`,
+`LENGTH`, `MOD`, `ROUND`, `SIGN` and `TRUNC` (or `TRUNCATE`), as in
+`ROUND(Trade.price * Trade.quantity, 2)`. Function names are upper case, like the
+keywords.
 
 When reading a field expression, the SQL parser skips `OSSIE_SQL_2026` entries
 in `nonportable_dialects`. If only opaque entries are present, it reports the
