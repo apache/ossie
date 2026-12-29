@@ -531,11 +531,66 @@ class Metric:
         return list(homes.values())
 
 
+# DuckDB built-in aggregate functions that sqlglot parses as exp.Anonymous.
+# Used only for nesting and WHERE checks: _empty() must not assume their
+# empty-input value is NULL (for example, COUNT_STAR() is 0 and ENTROPY() is
+# 0.0; see #1103), and model-metric splitting stays limited to Layer 1 portable
+# aggregates (#1102).
+_DUCKDB_ANONYMOUS_AGGREGATES = frozenset(
+    {
+        "ARBITRARY",
+        "ARG_MAX_NULL",
+        "ARG_MAX_NULLS_LAST",
+        "ARG_MIN_NULL",
+        "ARG_MIN_NULLS_LAST",
+        "BITSTRING_AGG",
+        "COMBINE_AGGR",
+        "COUNT_STAR",
+        "DECIMAL_AVERAGE",
+        "ENTROPY",
+        "FAVG",
+        "FSUM",
+        "HISTOGRAM",
+        "HISTOGRAM_EXACT",
+        "KAHAN_SUM",
+        "KURTOSIS_POP",
+        "LTTB",
+        "MAD",
+        "MEAN",
+        "PRODUCT",
+        "RESERVOIR_QUANTILE",
+        "SEM",
+        "SUMKAHAN",
+        "SUM_NO_OVERFLOW",
+        "VARIANT_GROUP_OBJECT",
+    }
+)
+
+
+def _is_qualified_call(node: exp.Expression) -> bool:
+    """Whether ``node`` (or its FILTER/WITHIN GROUP wrapper) is schema- or catalog-qualified."""
+    while isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
+        node = node.parent
+    parent = node.parent
+    if isinstance(parent, exp.Dot) and node.arg_key == "expression":
+        return True
+    return isinstance(parent, exp.Column) and node.arg_key == "this" and bool(parent.table or parent.db or parent.catalog)
+
+
+def _unwrap_aggregate(node: exp.Expression) -> exp.Expression:
+    """Strip outer FILTER and WITHIN GROUP wrappers from a call node."""
+    if isinstance(node, exp.Filter):
+        node = node.this
+    if isinstance(node, exp.WithinGroup):
+        node = node.this
+    return node
+
+
 def _portable_aggregates(tree: exp.Expression) -> exp.Expression:
     """Recognize the Layer 1 aggregate that the DuckDB reader leaves anonymous."""
     for call in tree.find_all(exp.Anonymous):
         # A qualified or quoted name can refer to a database function.
-        if isinstance(call.parent, exp.Dot) or not isinstance(call.this, str):
+        if _is_qualified_call(call) or not isinstance(call.this, str):
             continue
         if call.name.upper() == "APPROX_PERCENTILE":
             aggregate = exp.AnonymousAggFunc(**call.args)
@@ -547,14 +602,25 @@ def _portable_aggregates(tree: exp.Expression) -> exp.Expression:
 
 
 def _is_aggregate(node: exp.Expression) -> bool:
-    """Whether a node is a complete aggregate, including WITHIN GROUP and FILTER."""
+    """Whether a node is a complete Layer 1 / sqlglot aggregate, including WITHIN GROUP and FILTER."""
     if isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
         return False
-    if isinstance(node, exp.Filter):
-        node = node.this
-    if isinstance(node, exp.WithinGroup):
-        node = node.this
-    return isinstance(node, exp.AggFunc)
+    return isinstance(_unwrap_aggregate(node), exp.AggFunc)
+
+
+def _is_duckdb_aggregate(node: exp.Expression) -> bool:
+    """Whether a node is a complete aggregate recognized by DuckDB, including anonymous calls."""
+    if _is_aggregate(node):
+        return True
+    if isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
+        return False
+    call = _unwrap_aggregate(node)
+    return (
+        isinstance(call, exp.Anonymous)
+        and isinstance(call.this, str)
+        and not _is_qualified_call(node)
+        and call.name.upper() in _DUCKDB_ANONYMOUS_AGGREGATES
+    )
 
 
 def _aggregates(tree: exp.Expression) -> Iterator[exp.Expression]:
@@ -603,13 +669,13 @@ def _check_aggregate_nesting(tree: exp.Expression, metric: str) -> None:
     """Check the metric's query level, leaving subqueries to the database."""
     for node in tree.walk(prune=lambda n: isinstance(n, exp.Query)):
         # An aggregate or a window cannot contain a window, even in its FILTER or window definition.
-        if isinstance(node, exp.Window) and any(_is_aggregate(a) or isinstance(a, exp.Window) for a in _ancestors(node)):
+        if isinstance(node, exp.Window) and any(_is_duckdb_aggregate(a) or isinstance(a, exp.Window) for a in _ancestors(node)):
             raise ValueError(f"metric {metric} has a nested window function: {node.sql(dialect=Sql)}")
-        if not _is_aggregate(node) or _is_windowed(node):
+        if not _is_duckdb_aggregate(node) or _is_windowed(node):
             continue
         # A window may consume grouped results, but its FILTER still takes a row predicate.
         if any(
-            (isinstance(a, exp.Where) and isinstance(a.parent, exp.Filter)) or (_is_aggregate(a) and not _is_windowed(a))
+            (isinstance(a, exp.Where) and isinstance(a.parent, exp.Filter)) or (_is_duckdb_aggregate(a) and not _is_windowed(a))
             for a in _ancestors(node)
         ):
             raise ValueError(f"metric {metric} has a nested aggregate: {node.sql(dialect=Sql)}")
@@ -711,7 +777,7 @@ class _Lowerer:
             return None
         text = self.query.filter_text
         for node in f.walk():
-            if isinstance(node, exp.AggFunc) and not _is_windowed(node):
+            if _is_duckdb_aggregate(node) and not _is_windowed(node):
                 raise LoweringError("E_AGGREGATE_IN_WHERE", f"filter has an aggregate: {text}")
         for _, r in columns:
             if r.kind != "field":
