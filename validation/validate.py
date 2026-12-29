@@ -4904,7 +4904,8 @@ def mapping_relationship_errors(
     as well, which must be that last role or related to it through extends (a
     subtype or a supertype, and Any for every entity type). A child
     relationship's tuple must extend its parent's, comparing each position the
-    same way. A relationship named at the wrong level gets the arity error
+    same way. An explicit concept on an unnamed link constrains its position
+    in each descendant tuple. A relationship named at the wrong level gets the arity error
     alone, without the role check below the root (ontology.md, Object mappings
     and Link mappings). A relationship written as Concept.name names the concept
     being mapped or one it extends, as in the spec examples. An expression
@@ -4999,7 +5000,14 @@ def mapping_relationship_errors(
             concept = named
         check_identifier(node, concept, path)
 
-    def check_link_mapping(node: object, concept: str, path: str, level: int, prefix: tuple[str, ...] = ()) -> None:
+    def check_link_mapping(
+        node: object,
+        concept: str,
+        path: str,
+        level: int,
+        prefix: tuple[str, ...] = (),
+        unnamed: tuple[tuple[int, str], ...] = (),
+    ) -> None:
         if not isinstance(node, dict):
             return
         relationship = resolve(concept, node.get("relationship"), path)
@@ -5024,6 +5032,13 @@ def mapping_relationship_errors(
                             f"[Reference] {path}: relationship '{node['relationship']}' "
                             f"does not extend the parent tuple ({', '.join(prefix)})"
                         )
+                    for position, player in unnamed:
+                        role = this_tuple[position - 1]
+                        if not related_through_extends(player, role):
+                            errors.append(
+                                f"[Reference] {path}: concept '{player}' from the unnamed link does not play role '{role}' "
+                                f"at position {position} of relationship '{node['relationship']}'"
+                            )
                     next_prefix = this_tuple
         expected_last = concept if level == 1 else role_concept(relationship)
         # The root maps the concept mapping's concept whatever relationship it names. Below
@@ -5041,8 +5056,11 @@ def mapping_relationship_errors(
         ):
             errors.append(f"[Reference] {path} -> object_mapping: concept '{named}' does not play role '{expected_last}'")
         check_object_mapping(object_mapping, expected_last, f"{path} -> object_mapping")
+        # An unnamed link still supplies an object at its level. Leave inferred positions unconstrained.
+        if level > 1 and "relationship" not in node and isinstance(named, str) and named in concepts:
+            unnamed = (*unnamed, (level, named))
         for index, child in enumerate(as_list(node.get("children"))):
-            check_link_mapping(child, concept, f"{path} -> children -> {index}", level + 1, next_prefix)
+            check_link_mapping(child, concept, f"{path} -> children -> {index}", level + 1, next_prefix, unnamed)
 
     for index, concept_mapping in enumerate(as_list(concept_mappings)):
         if not isinstance(concept_mapping, dict):
