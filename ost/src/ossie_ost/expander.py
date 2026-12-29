@@ -42,7 +42,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import map_date_part
 from sqlglot.dialects.duckdb import DuckDB
-from sqlglot.helper import find_new_name
+from sqlglot.helper import find_new_name, seq_get
 from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieField, OssieSemanticModel
@@ -84,41 +84,41 @@ def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> st
     return generator.anonymous_sql(expression)
 
 
-_DUCKDB_DATE_DIFF_SQL = DuckDB.Generator.TRANSFORMS[exp.DateDiff]
+def _build_datediff(args: list) -> exp.Expr:
+    """Read ``DATEDIFF(week, start, end)`` as counting Monday week boundaries.
 
+    Date Difference in OSSIE_SQL_2026 counts the boundaries of the part
+    crossed, and a week starts on Monday, as in ``DATE_TRUNC('week', ...)``.
+    DuckDB's ``DATE_DIFF('WEEK', ...)`` counts whole 7-day spans. With
+    ``date_part_boundary`` set, sqlglot's DuckDB generator truncates both
+    arguments to ``DATE_TRUNC('WEEK', ...)`` first.
 
-def _is_week_unit(unit: exp.Expression | None) -> bool:
-    """Whether *unit* is ``WEEK`` or ``ISOWEEK``, the Monday week of DATE_TRUNC."""
-    if not isinstance(unit, (exp.Var, exp.Literal)):
-        return False
-    return bool(unit.name) and unit.name.upper() in ("WEEK", "ISOWEEK")
+    Only the spelling of the specification is read this way: the part
+    unquoted and unqualified, as ``week``. ``isoweek`` is read the same
+    way and written as ``WEEK``, because DuckDB has no ``ISOWEEK`` part
+    and its ``WEEK`` is the ISO week. DuckDB's own spellings,
+    ``DATE_DIFF``, a part in quotes and ``w``, keep DuckDB's count, as
+    its spellings of ``DAYOFWEEK`` keep DuckDB's numbering. The
+    expansion is one of those spellings, so a second expansion leaves
+    it as written.
 
-
-def _is_week_trunc(node: exp.Expression | None) -> bool:
-    """Whether *node* is already ``DATE_TRUNC('WEEK', ...)`` or ``TIMESTAMP_TRUNC(..., WEEK)``."""
-    if not isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
-        return False
-    return _is_week_unit(node.args.get("unit"))
-
-
-def _datediff_sql(generator: DuckDB.Generator, expression: exp.DateDiff) -> str:
-    """Count Monday week boundaries, as Date Difference in OSSIE_SQL_2026 requires.
-
-    DuckDB's ``DATE_DIFF('WEEK', ...)`` counts whole 7-day spans. Spec weeks
-    start on Monday, the same as ``DATE_TRUNC('week', ...)``. sqlglot's DuckDB
-    generator already emits ``DATE_TRUNC`` around both arguments when
-    ``date_part_boundary`` is set, which Snowflake and BigQuery ``WEEK`` do;
-    OSSIE ``DATEDIFF(week, ...)`` does not set it. A second expansion of that
-    SQL already has the truncations, so they are left as written.
+    A NULL argument is left as written: the result is NULL either way,
+    and DuckDB cannot choose a ``DATE_TRUNC`` for an untyped NULL.
     """
+    node = DuckDB.Parser.FUNCTIONS["DATEDIFF"](args)
+    part = seq_get(args, 0)
     if (
-        _is_week_unit(expression.unit)
-        and not expression.args.get("date_part_boundary")
-        and not (_is_week_trunc(expression.this) and _is_week_trunc(expression.expression))
+        isinstance(node, exp.DateDiff)
+        and isinstance(part, exp.Column)
+        and not part.table
+        and isinstance(part.this, exp.Identifier)
+        and not part.this.quoted
+        and part.name.upper() in ("WEEK", "ISOWEEK")
     ):
-        expression = expression.copy()
-        expression.set("date_part_boundary", True)
-    return _DUCKDB_DATE_DIFF_SQL(generator, expression)
+        node.set("unit", exp.var("WEEK"))
+        if not any(isinstance(arg.unnest(), exp.Null) for arg in args[1:]):
+            node.set("date_part_boundary", True)
+    return node
 
 
 class _UnaryPlus(exp.Unary):
@@ -165,9 +165,12 @@ class Sql(DuckDB):
     this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
     ``DAYOFWEEK`` numbers Sunday as 0. DuckDB's other spellings, such
     as the ``DOW`` and ``DW`` parts, ``DATEPART`` and the ``DAYOFWEEK``
-    function, keep DuckDB's numbering. ``DATEDIFF(week, ...)`` counts
-    Monday week boundaries, so this dialect truncates both arguments
-    to ``DATE_TRUNC('WEEK', ...)`` before DuckDB's ``DATE_DIFF``.
+    function, keep DuckDB's numbering. ``DATEDIFF(week, ...)``, with
+    the part unquoted as OSSIE_SQL_2026 writes it, counts Monday week
+    boundaries, so this dialect truncates both arguments to
+    ``DATE_TRUNC('WEEK', ...)`` before DuckDB's ``DATE_DIFF``. DuckDB's
+    own spellings, such as ``DATE_DIFF('week', ...)``, a part in quotes
+    and the ``w`` part, keep DuckDB's count of whole 7-day spans.
 
     ``GREATEST`` and ``LEAST`` are the functions of SQL:2023 feature
     T054 in OSSIE_SQL_2026: they are NULL if any argument is NULL.
@@ -176,12 +179,17 @@ class Sql(DuckDB):
     """
 
     class Parser(DuckDB.Parser):
-        """Preserve unary plus on integers, explicit NULL ordering, and ``EXTRACT(DAYOFWEEK ...)``."""
+        """Preserve unary plus on integers, explicit NULL ordering, ``EXTRACT(DAYOFWEEK ...)``, and ``DATEDIFF(week, ...)``."""
 
         # Keep EXTRACT(DAYOFWEEK ...) as an Extract for the ISO rewrite below.
         # SQLGlot 30.36 added a DuckDB-specific parser for this date part.
         EXTRACT_FUNCTIONS = {
             part: build for part, build in getattr(DuckDB.Parser, "EXTRACT_FUNCTIONS", {}).items() if part != "DAYOFWEEK"
+        }
+
+        FUNCTIONS = {
+            **DuckDB.Parser.FUNCTIONS,
+            "DATEDIFF": _build_datediff,
         }
 
         UNARY_PARSERS = {
@@ -220,7 +228,6 @@ class Sql(DuckDB):
             exp.Extract: _extract_sql,
             exp.Pivot: _pivot_sql,
             exp.Anonymous: _anonymous_sql,
-            exp.DateDiff: _datediff_sql,
             _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
             exp.Greatest: _null_if_any_argument_is_null,
             exp.Least: _null_if_any_argument_is_null,
