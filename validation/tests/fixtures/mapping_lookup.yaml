@@ -38,6 +38,8 @@ shared: &shared
 
 # The qualifier must select a dataset before the field is considered.
 cases:
+  - {datasets: *distinct, expression: orders.id, target: null}
+  - {datasets: *distinct, expression: Orders.code, target: null}
   - {datasets: *distinct, expression: '"ORDERS"."ID"', target: null}
   - {datasets: *distinct, expression: '"ORDERS"."CODE"', target: null}
   - {datasets: *distinct, expression: '"ID"', target: [orders, id]}
