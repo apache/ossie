@@ -4724,7 +4724,7 @@ class OntologyRelationships:
         """Return the concept followed by every concept it extends, each once.
 
         Supertypes are walked depth first in the order extends lists them, as the
-        converters' OntologyReasoner.ref_scheme and lookup_concept_relationship do.
+        converters' lookup_concept_relationship does.
         """
         found, pending, seen = [], [concept], set()
         while pending:

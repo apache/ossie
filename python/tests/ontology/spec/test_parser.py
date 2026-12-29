@@ -850,6 +850,36 @@ def test_restating_an_inherited_key_keeps_the_datatype_check(tmp_path: Path, ide
     assert model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(model)
 
 
+def _outlet_relationship(name: str) -> dict:
+    return {
+        "name": name,
+        "roles": [{"concept": "StoreNr"}],
+        "verbalizes": [f"{{Outlet}} has {name} {{StoreNr}}"],
+        "multiplicity": "ManyToOne",
+    }
+
+
+@pytest.mark.parametrize(
+    "outlet",
+    [
+        {"identify_by": ["code", "region"], "relationships": [_outlet_relationship("code"), _outlet_relationship("region")]},
+        {"extends": ["Store"], "identify_by": ["code"], "relationships": [_outlet_relationship("code")]},
+    ],
+    ids=["compound", "own-and-inherited"],
+)
+def test_a_bare_key_is_not_checked_when_one_column_cannot_identify_the_entity(tmp_path: Path, outlet: dict):
+    """No single key type to read the column as, so its datatype is not checked."""
+    path = _write_mapped_spec(
+        tmp_path,
+        [*_KEY_TYPES, _keyed_entity("Store", "StoreNr"), {"name": "Outlet", "type": "EntityType", **outlet}],
+        [_key("Outlet")],
+        datatype="String",
+    )
+
+    model = OssieParser().parse(path)
+    assert model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(model)
+
+
 @pytest.mark.parametrize("datatype", ["DateTime", "DateTimeTz"])
 def test_a_timestamp_column_can_key_a_datetime_value_type(tmp_path: Path, datatype: str):
     """`DateTimeTz` is read as `DateTime`, as pyrel declares the column."""
