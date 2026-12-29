@@ -52,8 +52,7 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "sale date"
-            - "transaction date"
+            - "sale date key"
 
       - name: ss_item_sk
         expression:
@@ -64,8 +63,8 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "product"
-            - "item"
+            - "item key"
+            - "product key"
 
       - name: ss_ticket_number
         expression:
@@ -84,8 +83,7 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "customer"
-            - "buyer"
+            - "customer key"
 
       - name: ss_store_sk
         expression:
@@ -96,7 +94,6 @@ datasets:
           is_time: false
         ai_context:
           synonyms:
-            - "store"
             - "store key"
 
       - name: ss_quantity
@@ -181,6 +178,8 @@ datasets:
           synonyms:
             - "date"
             - "calendar date"
+            - "sale date"
+            - "transaction date"
 
       - name: d_year
         expression:

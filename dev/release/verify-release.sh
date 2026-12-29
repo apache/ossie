@@ -189,6 +189,18 @@ echo "Legal files"
 for f in LICENSE NOTICE DISCLAIMER; do
   if [ -f "$SRC/$f" ]; then pass "$f"; else fail "$f is missing from $NAME/"; fi
 done
+# The Python packages ship copies, as their builds cannot reach the root files.
+for dir in python ost; do
+  for f in LICENSE NOTICE DISCLAIMER; do
+    if [ ! -f "$SRC/$dir/$f" ]; then
+      fail "$dir/$f is missing"
+    elif [ ! -f "$SRC/$f" ] || ! cmp -s "$SRC/$f" "$SRC/$dir/$f"; then
+      fail "$dir/$f differs from $f"
+    else
+      pass "$dir/$f matches $f"
+    fi
+  done
+done
 if [ -f "$SRC/NOTICE" ]; then
   notice="$(tr -s '[:space:]' ' ' < "$SRC/NOTICE")"
   for line in \
@@ -269,7 +281,7 @@ if [ "$RUN_TESTS" = true ]; then
     # on the declared sqlglot minimum. Keep the two lists in sync.
     run uv run validation/test_validate.py
     run uv run --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/
-    run uv run --with pytest --with jsonschema --with ./python -m pytest python/tests/
+    run uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/
     run uv run --with pytest -m pytest scripts/tests/
     run uv run scripts/generate-spec-types.py --check
     run uv run validation/validate.py examples/tpcds_semantic_model.yaml
@@ -278,6 +290,7 @@ if [ "$RUN_TESTS" = true ]; then
     run uv run validation/validate.py examples/flights.semantic_model.yaml
     run uv run validation/validate.py examples/flights.mapping.yaml --schema ontology/mapping.json
     run uv run validation/validate.py examples/renamed_fields.yaml
+    run uv run validation/validate.py examples/dataset_sources.yaml
     run uv run validation/validate.py examples/minimal.yaml
     run uv run validation/validate.py examples/minimal.json
     run uv run validation/validate.py examples/foaf_owl_import.yaml --schema ontology/ontology.json

@@ -91,14 +91,21 @@ scripts and generate the same output.
 : Print each script's path, and whether it `passed`, `failed`, or
   was `malformed`, after any failure output for it; and at the end,
   a summary such as `ost: 3 scripts, 2 passed, 1 failed`. The
-  summary mentions malformed scripts only if there are any. For
+  summary mentions malformed scripts only if there are any. If a
+  script skips commands, its status includes the count, for example
+  `passed (1 skipped)`, and the summary includes the total, such as
+  `2 commands skipped`. This includes commands skipped inside `ost`
+  calls. Skipping a command does not change the exit status. For
   `-`, whose standard output is the regenerated script, these lines
   go to standard error. If `-` is one of several inputs, verbose lines
   for every script and the summary go to standard error.
 
 `--timeout` *seconds*
 : Interrupt any command that runs for longer than *seconds* (default
-  60). A timeout is a fatal error (see *Errors*).
+  60). *seconds* must be finite, non-negative, and at most Python's
+  [`threading.TIMEOUT_MAX`](https://docs.python.org/3/library/threading.html#threading.TIMEOUT_MAX),
+  which is 9223372036 (about 292 years) on Linux and macOS. A timeout
+  is a fatal error (see *Errors*).
 
 If any script fails, `ost` prints `ost: there were failures`, then,
 for each script that fails, its fatal errors (see *Errors*), and a
@@ -245,6 +252,11 @@ or `>`, and the lines of any raw string they contain. It is one of:
 * A table, if the command returns rows.
 * A value, if a function returns a value.
 * An error, if the command fails.
+
+An `INSERT`, `UPDATE`, `DELETE` or `MERGE` without `RETURNING` produces
+no output. With `RETURNING`, the returned rows are a table, even when
+the column is named `Count`; the implicit affected-row count is not a
+table.
 
 Expected output that contains more than one table, value or error
 does not match. An output line that does not follow a command or
@@ -557,6 +569,23 @@ that are deterministic:
   `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
   carries an unevaluated measure is likewise an error.
 
+  If a field's expression is other than its name, or a metric reads a
+  source column as `source.column`, the expander replaces the relation
+  with a derived table over the dataset's source. The derived table
+  projects each field as its expression, under the field's name,
+  with each column of the expression qualified by the source, since
+  a field reads columns of the source and not other fields; and
+  each source column that a metric reads as `source.column` under a
+  name that no field can have, `"$source.column"`. A `*` in a CTE,
+  or in a derived table in `FROM` or `JOIN`, keeps these columns, so that a measure over a
+  source column can pass through it; any other `*` excludes them
+  (`* EXCLUDE ("$source.column")`), so that a query returns only the
+  relation's fields. A `"$source.column"` column that the expanded
+  query does not read is removed, so that a metric the query does not
+  evaluate cannot fail it when the source lacks the column. A query,
+  or a view it reads, that uses a name beginning `$source.` is an
+  error, since the relation's columns are its fields and metrics.
+
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
   Query Interface specification, so that a join that repeats a row of
@@ -568,8 +597,7 @@ that are deterministic:
   `primary_key`), then applies *m*'s aggregate.
 
   The expander does not support, yet: `METRIC()`, the construct that
-  defines a measure in a query; fields whose expression is
-  other than their name; in a join, measures of a subquery, plain
+  defines a measure in a query; in a join, measures of a subquery, plain
   aggregates, `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`;
   and a query that passes measures through a join without
   evaluating them. A query that reads a view whose query calls
@@ -709,7 +737,11 @@ that are deterministic:
   YAML, typically written as a raw string. The model's `name` must
   be *name*. Each dataset of the model is a relation in schema
   *name*, so a query can read dataset `emp` of model `scott_model`
-  as `scott_model.emp`.
+  as `scott_model.emp`. A query may also qualify the model schema with
+  the current DuckDB catalog, such as `memory.scott_model.emp`. This
+  qualification applies to the table reference only. Column references
+  qualified by their schema and table, such as `scott_model.emp.empno`
+  or `memory.scott_model.emp.empno`, are not supported.
 
 `query(sql)`
 : Executes *sql*, as a SQL command does. The rows are ordered
@@ -737,6 +769,24 @@ that are deterministic:
   * `"matchStrict"` (boolean, default `false`): if `true`, the actual
     output matches the expected output only if they are identical,
     character for character. Use it to test the layout of output.
+  * `"showTypes"` (boolean, default `false`): if `true`, write and check
+    a second header row with the lowercase type family of each column
+    (see *Types*). This distinguishes a date from the same text in a
+    string, even when the result has no rows or all values are NULL.
+    Types in the same family, such as INTEGER and BIGINT, match.
+
+    ```text
+    set("showTypes", true);
+    select date '2024-02-29' as d, null::timestamp as t;
+    +------------+-----------+
+    | d          | t         |
+    | date       | timestamp |
+    +------------+-----------+
+    | 2024-02-29 |           |
+    +------------+-----------+
+    set("showTypes", false);
+    ```
+
   * `"doubleDigits"` (integer, default `-1`): if 0 or more, the
     number of digits after the point of each double in a table (see
     *Types*); if negative, a double is written in full.
@@ -821,8 +871,8 @@ result.output   # the regenerated script
 `run(text, path="<string>", *, timeout=60, functions=None,
 root=None, script_dir=None)` runs *text* as a script, as the command
 line would, and returns a `Result` with fields `path`, `input`,
-`output`, `fatal_errors` (a line and message for each fatal error)
-and `passed`. It writes no files. *path* is used only in messages,
+`output`, `fatal_errors` (a line and message for each fatal error),
+`skipped` (number of commands skipped) and `passed`. It writes no files. *path* is used only in messages,
 and need not exist. *functions* adds functions to the built-in ones
 (see `README.md`). *root* is the directory under which the script
 may access files (default: the current directory), and *script_dir*
@@ -831,6 +881,8 @@ the script's directory, if any (see *FILE ACCESS*).
 If *text* is malformed, `run` raises `ossie_ost.ScriptError`, whose
 `problems` field is a list of `Problem(line, column, message)`, and
 whose string form is the lines that the command line would print.
+If *timeout* is not a number of seconds that `--timeout` accepts,
+`run` raises `ValueError` before it parses *text*.
 
 ## FILES
 
