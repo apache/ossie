@@ -163,7 +163,7 @@ else:
 
 try:
     import sqlglot
-    from sqlglot import exp
+    from sqlglot import exp, jsonpath
     from sqlglot.dialects.dialect import Dialect
     from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
     from sqlglot.tokens import TokenType
@@ -3465,6 +3465,75 @@ def _axis_detail(values: list[tuple[str, tuple | frozenset]]) -> str:
     return ", ".join(parts)
 
 
+def _static_json_keys(path) -> list[str] | None:
+    """Read one key-only path from a SQLGlot JSONPath or a literal JSON function argument."""
+    if isinstance(path, exp.Literal) and path.is_string and path.this.startswith("$"):
+        try:
+            path = jsonpath.parse(path.this)
+        except (ParseError, TokenError, IndexError, RecursionError):
+            # An unfinished subscript such as "$[(" can raise IndexError.
+            return None
+    if not isinstance(path, exp.JSONPath):
+        return None
+    keys = []
+    for step in path.expressions:
+        if isinstance(step, exp.JSONPathRoot):
+            continue
+        if not isinstance(step, exp.JSONPathKey) or not isinstance(step.this, str):
+            return None
+        keys.append(step.this)
+    return keys
+
+
+def _field_path(column) -> str:
+    """Compare static keys on a field's source column, without changing metric qualifiers.
+
+    Fold the column name but keep JSON key case. A dot inside a key is distinct
+    from a path separator, as long as the reader preserves that distinction
+    (the BigQuery reader can split even a backtick-quoted name).
+    """
+    parts = [part.name for part in column.parts]
+    parts[0] = parts[0].casefold()
+    # Stop at the first operation that is not part of this access. An index,
+    # wildcard or dynamic key falls back to the original column comparison.
+    node = column
+    while (parent := node.parent) is not None:
+        if isinstance(parent, exp.Paren):
+            node = parent
+            continue
+        if isinstance(parent, exp.Dot) and parent.this is node and isinstance(parent.expression, exp.Identifier):
+            parts.append(parent.expression.name)
+            node = parent
+            continue
+        if isinstance(parent, exp.Bracket) and parent.this is node:
+            keys = parent.expressions
+            if len(keys) != 1 or not keys[0].is_string:
+                return _column_key(column)
+            parts.append(keys[0].this)
+            node = parent
+            continue
+        if isinstance(parent, (exp.JSONExtract, exp.JSONExtractScalar)) and parent.this is node:
+            if parent.expressions:  # Multiple paths.
+                return _column_key(column)
+            path = parent.expression
+        elif isinstance(parent, exp.JSONValue) and parent.this is node:
+            path = parent.args.get("path")
+        elif isinstance(parent, exp.Anonymous) and parent.name.upper() in ("JSON_VALUE", "JSON_QUERY"):
+            # The default reader keeps the path as a string argument.
+            args = parent.expressions
+            if isinstance(parent.parent, exp.Dot) or len(args) != 2 or args[0] is not node:
+                break
+            path = args[1]
+        else:
+            break
+        keys = _static_json_keys(path)
+        if keys is None:
+            return _column_key(column)
+        parts.extend(keys)
+        node = parent
+    return ".".join('"' + p.replace('"', '""') + '"' if "." in p or '"' in p else p for p in parts)
+
+
 def validate_field_agreement(data: dict) -> list[str]:
     """Warn when parseable variants of one field read different source columns."""
     if not isinstance(data, dict) or not SQLGLOT_AVAILABLE:
@@ -3486,7 +3555,8 @@ def validate_field_agreement(data: dict) -> list[str]:
             for expr in expressions:
                 tree = parse_tree(expr.text, expr.dialect, expr.context(model_name))
                 if tree is not None:
-                    columns.append((expr.dialect, _referenced_columns(tree, expr.dialect)))
+                    names = frozenset(_field_path(column) for column in iter_columns(tree, expr.dialect))
+                    columns.append((expr.dialect, names))
             if len({names for _, names in columns}) > 1:
                 label = f"{dataset_name}.{field.get('name', '<unnamed>')}"
                 warnings.append(
