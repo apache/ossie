@@ -453,7 +453,7 @@ CAST(created_at AT TIME ZONE 'America/New_York' AS DATE)
 opened_at_local AT TIME ZONE 'Asia/Kolkata'
 ```
 
-An implementation that supports `AT TIME ZONE` MUST follow the rules of this section. An implementation that does not support it MUST report an error for an expression that uses it. It MUST NOT evaluate the expression without the conversion. An implementation MAY support only the conversion of an instant to a wall-clock time. It then reports the same error for the other direction.
+An implementation MUST report an error for any conversion it does not support.
 
 #### Operand and Result
 
@@ -462,28 +462,24 @@ The resolved type of the operand decides the direction of the conversion:
 | Operand | Result |
 | :---- | :---- |
 | An instant (`DateTimeTz`) | The wall-clock date and time (`DateTime`) that clocks in `zone` show at that instant |
-| A wall-clock time (`DateTime`) | The instant (`DateTimeTz`) at which clocks in `zone` show that time |
+| A wall-clock time (`DateTime`) | The instant (`DateTimeTz`) obtained by interpreting the wall-clock time in `zone`, subject to the rules below |
 
-`DateTime` and `DateTimeTz` are the [data types](spec.md#data-types) of the core specification. An implementation MUST report an error for an operand whose resolved type is a date or a time of day: it has no instant to convert. This section does not define how the type of an operand is resolved.
-
-An implementation that does not know the type of the operand, such as a converter that emits SQL without the types of the source columns, MAY leave the conversion to the engine that evaluates the expression, provided that the result follows this section. Otherwise it MUST report an error.
+`DateTime` and `DateTimeTz` are the [data types](spec.md#data-types) of the core specification. The resolved type of the operand MUST be one of the two. This section does not define how the type of an operand is resolved.
 
 #### Time Zone Names
 
 `zone` MUST be a string literal. It holds the name of a time zone in the [IANA Time Zone Database](https://www.iana.org/time-zones), spelled as the database spells it, such as `'America/New_York'` or `'UTC'`.
 
-An implementation MUST report an error for a `zone` that it does not recognize as a time zone name. The result of a conversion follows the time zone database of the engine, and two versions of the database can differ for the same zone.
+An implementation MUST report an error for a `zone` that it does not recognize as a time zone name. The result of a conversion follows the time zone database used by the implementation, and two versions of the database can differ for the same zone.
 
 #### Skipped and Repeated Times
 
 Converting an instant to a wall-clock time always has one result. The other direction does not. When the clocks of a zone move forward, a range of wall-clock times is skipped and names no instant. When they move back, a range of wall-clock times is repeated and names two instants.
 
-For both ranges, the result is the instant that the wall-clock time names under the UTC offset in effect before the change:
+For both ranges, the result MUST be the instant that the wall-clock time names under the UTC offset in effect before the change:
 
 - A repeated time resolves to the earlier of its two instants.
 - A skipped time resolves as if the clocks had not moved yet. Clocks in the zone show that instant as a time after the skipped range, later than the given time by the length of the range.
-
-Engines do not agree on these two ranges, so an implementation MUST produce this result even where its engine natively gives another one. An implementation that cannot produce it MUST report an error for the conversion of a wall-clock time to an instant.
 
 ### Date/Time Construction from Format Strings (EXPERIMENTAL)
 
