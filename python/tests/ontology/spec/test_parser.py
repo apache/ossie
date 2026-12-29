@@ -29,6 +29,7 @@ import yaml
 from pydantic import ValidationError
 
 from ossie.models import OssieDialectExpression, OssieExpression, OssieOntologyModel
+from ossie.ontology import model as ontology_model
 from ossie.ontology.converter.ossie_to_spec.converter import (
     OssieToSpecConverter,
     _convert_ontology_concepts,
@@ -46,10 +47,8 @@ from ossie.ontology.model import (
     DataType,
     Formula,
     MappingFormulaFactory,
-    ObjectMapping,
     OntologyComponent,
     OssieOntology,
-    ReferentMapping,
     Relationship,
     RelationshipMultiplicity,
 )
@@ -687,9 +686,9 @@ def test_export_checks_current_dataset_names(tmp_path: Path, referent: bool, con
     if constructed:
         if referent:
             ref = objects[0].referent_mappings[0]
-            objects[0].referent_mappings[0] = ReferentMapping(relationship=ref.relationship, expression=field)
+            objects[0].referent_mappings[0] = ontology_model.ReferentMapping(relationship=ref.relationship, expression=field)
         else:
-            objects[0] = ObjectMapping(expression=field)
+            objects[0] = ontology_model.ObjectMapping(expression=field)
 
     for other, expected in [("other", 'T."line.no"' if constructed or source == "T.id" else '"T"."line.no"'), ("t", '"line.no"')]:
         mapping.semantic_model.add_dataset(Dataset(other, "db.other", [DatasetField("code", field.expression)]))
