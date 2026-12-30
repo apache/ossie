@@ -95,6 +95,15 @@ The quote character for the Ossie dialect will follow ANSI SQL and support the d
 
 #### Reserved words in references
 
+Ossie reserves words that could make a portable expression ambiguous.
+For example, `COUNT(DISTINCT)` is invalid because the `DISTINCT` modifier
+requires an argument. Use `COUNT("DISTINCT")` to count non-null values of
+a field named `DISTINCT` where an unqualified field is in scope.
+
+The list below applies to portable expressions across target engines.
+It includes `ILIKE` and `TRY_CAST` for Ossie's pattern matching and type
+conversion syntax.
+
 In an `OSSIE_SQL_2026` expression, each part of a reference MUST be
 double-quoted if it matches one of the following words, ignoring case.
 
@@ -106,10 +115,11 @@ For example, `"FROM".amount` and `sales."CASE"` are valid references.
 `from.amount` and `sales.Case` are invalid. Quoted identifiers keep their
 exact case, so `sales."CASE"` and `sales."case"` can name different fields.
 
-Other keywords may be used as regular identifiers in references. For
-example, `order.sales` and `sales.order` are valid even though `ORDER` also
-appears in `ORDER BY`. A target dialect may require additional quoting
-when a consumer renders SQL for that dialect.
+Words outside this list may be used unquoted if they otherwise meet the
+rules for regular identifiers. For example, `order.sales` and `sales.order`
+are valid. In `SUM(x) OVER (ORDER BY order)`, the first `ORDER` starts the
+sort clause and the second names a field. A target dialect may require
+additional quoting when a consumer renders SQL for that dialect.
 
 #### Comparison Table
 
@@ -893,5 +903,6 @@ tooling aid; where it and this document differ, this document is authoritative.
 
 ## References
 
-- [SQL:2003 Standard](https://www.iso.org/standard/34132.html) (ISO/IEC 9075-2:2003)  
+- [SQL:2003 Standard](https://www.iso.org/standard/34133.html) (ISO/IEC 9075-2:2003)
+
 - [SQL:2023 Standard](https://www.iso.org/standard/76584.html) (ISO/IEC 9075-2:2023)  
