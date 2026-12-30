@@ -1454,6 +1454,68 @@ def test_nested_referent_mapping_relationship_name(
     assert all(mapping["relationship"] == exported_name for mapping in exported_references)
 
 
+@pytest.mark.parametrize("kind", ["link", "referent"])
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_mapping_survives_reordering_parents(tmp_path: Path, kind: str, fmt: str):
+    """Editing extends after export must not move either field to the other parent."""
+    store = _keyed_entity("Store", "Integer")
+    partner = _keyed_entity("Partner", "Integer")
+    outlet = {"name": "Outlet", "type": "EntityType", "extends": ["Store", "Partner"]}
+    bindings = [("id", "Store.nr"), ("other", "Partner.nr")]
+    if kind == "link":
+        children = [{"relationship": ref, "object_mapping": {"expression": f"T.{name}"}} for name, ref in bindings]
+        mapping = {"concept": "Outlet", "link_mappings": [{"object_mapping": {"expression": "T.key"}, "children": children}]}
+    else:
+        referents = [{"relationship": ref, "expression": f"T.{name}"} for name, ref in bindings]
+        mapping = _key("Outlet", {"referent_mappings": referents})
+    path = _write_mapped_spec(tmp_path, [store, partner, outlet], [mapping], datatype="Integer", untyped_columns=("other", "key"))
+    model = OssieParser().parse(path)
+    path = path.with_suffix(f".{fmt}")
+    for _ in range(2):
+        spec = OssieToSpecConverter.convert(model)
+        document = json.loads(spec.to_ossie_json()) if fmt == "json" else yaml.safe_load(spec.to_ossie_yaml())
+        child = next(c for c in document["concepts"] if c["name"] == "Outlet")
+        child["extends"].reverse()
+        path.write_text(json.dumps(document) if fmt == "json" else yaml.safe_dump(document))
+        model = OssieParser().parse(path)
+        cm = model.ontology_mappings[0].concept_mappings[0]
+        if kind == "link":
+            actual = [(link.object_mapping.expression.name, link.relationship.full_name) for link in cm.link_mappings[0].children]
+        else:
+            actual = [(rm.expression.name, rm.relationship.full_name) for rm in cm.object_mappings[0].referent_mappings]
+        assert actual == bindings
+
+
+@pytest.mark.parametrize(
+    "other, expected",
+    [("Partner", "Store.nr"), ("Store", "nr"), ("Empty", "nr")],
+    ids=["distinct", "diamond", "missing-on-one-branch"],
+)
+def test_single_mapping_reference_through_inherited_branches(tmp_path: Path, other: str, expected: str):
+    """Only distinct declarations require a qualifier, even for a single mapping."""
+    concepts = [
+        _keyed_entity("Store", "Integer"),
+        _keyed_entity("Partner", "Integer"),
+        {"name": "Empty", "type": "EntityType"},
+        {"name": "Left", "type": "EntityType", "extends": ["Store"]},
+        {"name": "Right", "type": "EntityType", "extends": [other]},
+        {"name": "Branch", "type": "EntityType", "extends": ["Left", "Right"]},
+        {"name": "Outlet", "type": "EntityType", "extends": ["Branch"]},
+    ]
+    mapping = _key("Outlet", {"referent_mappings": [{"relationship": "Left.nr", "expression": "T.id"}]})
+    path = _write_mapped_spec(tmp_path, concepts, [mapping], datatype="Integer")
+    document = yaml.safe_load(OssieToSpecConverter.convert(OssieParser().parse(path)).to_ossie_yaml())
+    cm = document["ontology_mappings"][0]["concept_mappings"][0]
+    assert cm["object_mappings"][0]["referent_mappings"][0]["relationship"] == expected
+
+    branch = next(c for c in document["concepts"] if c["name"] == "Branch")
+    branch["extends"].reverse()
+    path.write_text(yaml.safe_dump(document))
+    model = OssieParser().parse(path)
+    obj = model.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+    assert obj.referent_mappings[0].relationship.full_name == "Store.nr"
+
+
 @pytest.mark.parametrize(
     "reference, expected, exported_name",
     [

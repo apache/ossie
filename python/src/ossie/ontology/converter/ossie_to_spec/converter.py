@@ -108,9 +108,14 @@ def _relationship_reference(
     ontology: OntologyComponent,
     container: Concept,
     relationship: Relationship,
+    *,
+    identifier: bool = False,
 ) -> str:
     """Use a bare name only when it preserves relationship identity."""
-    if ontology.lookup_concept_relationship(container, relationship.name) is relationship:
+    # Mapping references must survive parent reordering. Keep the existing
+    # first-match policy for identify_by, whose readers differ on qualifiers.
+    lookup = ontology.lookup_concept_relationship if identifier else ontology.lookup_unique_relationship
+    if lookup(container, relationship.name) is relationship:
         return relationship.name
 
     if ontology.lookup_concept_relationship(container, relationship.full_name) is relationship:
@@ -149,7 +154,8 @@ def _convert_concept(
         type=OssieConceptType(concept.type.value),
         description=concept.description,
         extends=extends,
-        identify_by=[_relationship_reference(ontology, concept, rel) for rel in concept.identify_by.values()] or None,
+        identify_by=[_relationship_reference(ontology, concept, rel, identifier=True) for rel in concept.identify_by.values()]
+        or None,
         derived_by=[f.raw_expr for f in concept.derived_by] or None,
         requires=[f.raw_expr for f in concept.requires] or None,
         relationships=[_convert_relationship(rel) for rel in rels] or None,
