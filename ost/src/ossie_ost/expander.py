@@ -240,6 +240,15 @@ class Sql(DuckDB):
             return super().not_sql(expression)
 
 
+# A lowered reference and the field it reads must use the same spelling.
+# PostgreSQL folds an unquoted alias even when it accepts the keyword.
+LOWERING_KEYWORDS = Sql.Generator.RESERVED_KEYWORDS | {
+    word.lower()
+    for word, token in Sql.Tokenizer.KEYWORDS.items()
+    if word.isidentifier() and token not in Sql.Parser.ID_VAR_TOKENS
+}
+
+
 @dataclass
 class Catalog:
     """The models and views that a script has defined.
@@ -373,6 +382,9 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     # alive in _drop_unread_source_columns. Table aliases can repeat
     # in sibling queries. A copied reference keeps its number.
     datasets = [table for table in tree.find_all(exp.Table) if catalog.dataset(table) is not None]
+    if generated:
+        for table in datasets:
+            table.meta["lowered"] = True
     if len(datasets) > 1:
         for index, table in enumerate(datasets):
             table.meta["source_prefix"] = f"{index}."
@@ -1307,16 +1319,22 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
     if dataset is None:
         return relation
     alias = relation.args.get("alias")
-    if _computes_fields(dataset):
+    if _computes_fields(dataset, relation):
         replacement = _dataset_fields(dataset, relation)
     else:
         replacement = _dataset_source(dataset, alias)
     return _replace_table(relation, replacement)
 
 
-def _computes_fields(dataset: OssieDataset) -> bool:
+def _quoted_field_alias(name: str, relation: exp.Table) -> bool:
+    return bool(relation.meta.get("lowered")) and name.lower() in LOWERING_KEYWORDS
+
+
+def _computes_fields(dataset: OssieDataset, relation: exp.Table) -> bool:
     """Return whether a field of ``dataset`` is not its source column, or a metric reads ``source.column``."""
-    return any(not _is_source_column(f) for f in dataset.fields or []) or bool(_source_columns(dataset))
+    return any(not _is_source_column(f) or _quoted_field_alias(f.name, relation) for f in dataset.fields or []) or bool(
+        _source_columns(dataset)
+    )
 
 
 def _is_source_column(field: OssieField) -> bool:
@@ -1340,10 +1358,18 @@ def _dataset_fields(dataset: OssieDataset, relation: exp.Table) -> exp.Subquery:
     """
     items: list[exp.Expression] = []
     for f in dataset.fields or []:
+        quoted = _quoted_field_alias(f.name, relation)
         if _is_source_column(f):
-            items.append(exp.column(f.name))
+            # Keep the source column unquoted. Only the projected name is
+            # consumed by the quoted reference in the lowered expression.
+            if quoted:
+                column = exp.column(expression_text(f.expression), table=dataset.name)
+                items.append(exp.alias_(column, f.name, quoted=True))
+            else:
+                items.append(exp.column(f.name))
         else:
-            items.append(exp.alias_(_field_expression(expression_text(f.expression), dataset.name), f.name))
+            expression = _field_expression(expression_text(f.expression), dataset.name)
+            items.append(exp.alias_(expression, f.name, quoted=True if quoted else None))
     if not dataset.fields:
         items.append(exp.Star())
     for name in _source_columns(dataset):

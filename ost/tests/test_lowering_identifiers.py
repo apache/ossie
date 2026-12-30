@@ -19,6 +19,8 @@ import json
 
 import duckdb
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from ossie.models import OssieSemanticModel
 from ossie_ost.expander import Catalog, expand
@@ -81,3 +83,36 @@ def test_lowered_dimension_and_measure_keep_their_bindings():
     with duckdb.connect() as db:
         db.execute("CREATE TABLE raw_sales AS SELECT * FROM (VALUES (1, 17), (2, NULL), (1, 5)) t(region, amount)")
         assert sorted(db.execute(sql).fetchall()) == [(1, 22), (2, None)]
+
+
+@pytest.mark.parametrize("field", ["VALUES", "Drop", "Insert", "Revoke", "Rollback"])
+@pytest.mark.parametrize("physical", ["price", None])
+def test_expanded_field_alias_matches_the_quoted_operand(field, physical):
+    model = OssieSemanticModel.model_validate(
+        {
+            "version": "0.3.0.dev0",
+            "name": "store",
+            "datasets": [
+                {
+                    "name": "sales",
+                    "source": "raw_sales",
+                    "fields": [{"name": field, "expression": {"sql": physical or field.lower()}}],
+                }
+            ],
+            "metrics": [{"name": "total", "expression": {"sql": f"SUM(sales.{field})"}}],
+        }
+    )
+    result = lower(model, json.dumps({"metrics": ["total"]}))
+    sql = expand(result.sql, Catalog({"store": result.model}, {}), generated=True)
+    tree = sqlglot.parse_one(sql, read="postgres")
+    operand = tree.find(exp.Sum).this.this
+    projected = tree.find(exp.Subquery).this.expressions[0]
+    assert operand.quoted and operand.name == field
+    assert projected.args["alias"] == operand
+    assert projected.this.name.lower() == (physical or field.lower())
+    assert not projected.this.this.quoted
+
+    with duckdb.connect() as db:
+        db.execute(f'CREATE TABLE raw_sales ("{physical or field.lower()}" INTEGER)')
+        db.execute("INSERT INTO raw_sales VALUES (17), (NULL), (5)")
+        assert db.execute(sql).fetchall() == [(22,)]

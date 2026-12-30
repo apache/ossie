@@ -51,7 +51,7 @@ from ossie.models import (
     OssieMetric,
     OssieSemanticModel,
 )
-from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call, source_table_names
+from ossie_ost.expander import LOWERING_KEYWORDS, Sql, expression_dialect, expression_text, is_metric_call, source_table_names
 
 
 class _LoweringGenerator(Sql.Generator):
@@ -62,11 +62,7 @@ class _LoweringGenerator(Sql.Generator):
     emitting SQL, without changing name resolution or JSON row keys.
     """
 
-    RESERVED_KEYWORDS = Sql.Generator.RESERVED_KEYWORDS | {
-        word.lower()
-        for word, token in Sql.Tokenizer.KEYWORDS.items()
-        if word.isidentifier() and token not in Sql.Parser.ID_VAR_TOKENS
-    }
+    RESERVED_KEYWORDS = LOWERING_KEYWORDS
 
 
 # An identifier in double quotes, in which "" is a quote.
