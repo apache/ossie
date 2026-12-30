@@ -40,7 +40,7 @@ digit_names = {
 
 def to_pascal_case(text: str) -> str:
     name = (
-        "".join(capitalize_first(word) for word in re.split(r"[\s_\-\(\)<>:]+", text))
+        "".join(capitalize_first(word) for word in re.split(r"[\s_\-\(\)<>:.]+", text))
         .replace("[", "")
         .replace("]", "_")
         .replace("&", "And")
