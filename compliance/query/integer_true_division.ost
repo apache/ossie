@@ -28,13 +28,14 @@
 # quotient keeps its fractional part whatever the signs of the operands,
 # whether an operand is a literal, a column or an expression, and whatever
 # the integer type. numeric_semantics.ost checks a positive integer column
-# divided by a positive literal. The cases below use negative quotients,
+# divided by a positive literal. The scalar cases use negative quotients,
 # literals on both sides, and an INTEGER-typed expression. Some engines
 # truncate integer division toward zero, and some floor it. For -5 / 2 the
 # true quotient is -2.5, the truncated one -2, and the floored one -3, so
 # each of the three readings gives a different result. Every quotient here
 # has at most two decimal places, so it is allowed as an exact numeric (see
 # README.md, "Expected results").
+# The final case divides two counts in HAVING.
 #
 # Run, from the root of the repository:
 #   uv run --project ost ost -d compliance compliance/query/integer_true_division.ost
