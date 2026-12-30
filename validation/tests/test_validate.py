@@ -8319,6 +8319,52 @@ def test_metric_quoted_identifier_matches_as_written() -> None:
     assert any("'orders.\"amount\"' is not a declared field" in e for e in errors)
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "qualifier"),
+    [
+        ("SUM(NULL.total_usd)", "NULL"),
+        ("SUM(false.total_usd)", "FALSE"),
+        ("COUNT(CURRENT_DATE.order_id)", "CURRENT_DATE"),
+        ("COUNT(current_timestamp.order_id)", "CURRENT_TIMESTAMP"),
+        ("SUM((NULL).total_usd)", "NULL"),
+    ],
+)
+def test_metric_check_reads_a_value_qualifier_like_a_quoted_one(sql: str, qualifier: str) -> None:
+    # sqlglot reads NULL.x as a dot expression with no column. It is checked
+    # as "NULL".x is: a reference to a dataset the model does not declare.
+    document = _renamed_model(metrics=[_metric("m", sql, "OSSIE_SQL_2026")])
+
+    findings = _VALIDATE.validate_metric_references(document)
+
+    assert len(findings) == 1
+    assert isinstance(findings[0], _VALIDATE.ValidationWarning)
+    assert f"references unknown dataset '{qualifier}'" in findings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_metric_check_value_qualifiers_keep_the_other_reference_rules() -> None:
+    document = _renamed_model(
+        metrics=[
+            _metric("twice", "SUM(NULL.total_usd) + SUM(null.total_usd)", "OSSIE_SQL_2026"),
+            _metric("mixed", "SUM(NULL.total_usd + orders.missing)", "OSSIE_SQL_2026"),
+            _metric("bare", "SUM(orders.total_usd) + NULL", "OSSIE_SQL_2026"),
+            _metric("vendor", "SUM(NULL.total_usd)", "ANSI_SQL"),
+            _metric("agg", "AGG(NULL.total_usd)", "OSSIE_SQL_2026"),
+        ]
+    )
+
+    findings = _VALIDATE.validate_metric_references(document)
+
+    assert len(findings) == 4
+    assert "Metric 'twice'" in findings[0] and "references unknown dataset 'NULL'" in findings[0]
+    assert "Metric 'mixed'" in findings[1] and "'orders.missing' is not a declared field" in findings[1]
+    assert "Metric 'mixed'" in findings[2] and "references unknown dataset 'NULL'" in findings[2]
+    assert all(isinstance(f, _VALIDATE.ValidationWarning) for f in findings[:3])
+    assert "AGG(NULL.total_usd): AGG takes a single dataset.metric reference" in findings[3]
+    assert not isinstance(findings[3], _VALIDATE.ValidationWarning)
+
+
 def test_metric_vendor_dialect_compares_quoted_names_without_regard_to_case() -> None:
     # Quoted versus unquoted matching is DB specific; vendor dialects keep the
     # case-insensitive comparison they had before the OSSIE_SQL_2026 quoting rule.
