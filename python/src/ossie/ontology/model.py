@@ -1211,6 +1211,27 @@ class OntologyComponent:
             return concept
         return None
 
+    def lookup_unique_relationship(self, concept: Concept, name: str) -> Relationship | None:
+        """Return the declaration a local name selects under every parent ordering."""
+        match = None
+        pending = [concept]
+        seen: set[Concept] = set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            candidate = self._relationship_name_map.get(f"{current.name}.{name}")
+            if candidate is None:
+                pending.extend(current.extends)
+            elif match is not None and candidate is not match:
+                return None
+            else:
+                # A declaration hides its own ancestors. Two branches may
+                # still lead to this same declaration through a diamond.
+                match = candidate
+        return match
+
     def lookup_concept_relationship(self, concept: Concept, name: str) -> Relationship | None:
         # Preserve literal-name lookup across the entire hierarchy before
         # interpreting a name as a qualified relationship reference.
