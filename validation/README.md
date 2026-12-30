@@ -75,11 +75,44 @@ uv run --with /path/to/ossie/python validate.py --schema /path/to/ossie-schema.j
 | `--help` | Show the usage line. |
 | `--version` | Show the validator version, which is the version of the core specification. |
 | `--schema <file>` | Use the specified schema instead of the default. An empty value, or one starting with `-`, is rejected with usage and exit code 1; pass a schema whose name starts with `-` as `./-name.json`. |
+| `--ontology-file <path>` | Supply a local ontology for a mapping whose `ontology_ref` has no `iri`. |
+| `--semantic-model-file <path>` | Supply a local semantic model for a mapping whose `semantic_model_ref` has no `iri`. |
 | `--vendor <name>` | Use the registered validator for matching nonportable_extensions entries. Can be specified more than once. |
 | `--report` | Print a portability report for each semantic model that passes schema validation. |
 | `--` | Treat the remaining arguments as file names, including names starting with `-`. |
 
 The validator checks all input files, even if one of them fails. It exits with status 0 when all files pass and 1 if validation fails or the arguments or schema are invalid. Warnings do not affect the exit status.
+
+### Mapping references without an IRI
+
+A catalog can export a mapping that identifies documents by name alone. For example,
+a copy of `examples/flights.mapping.yaml` with the two `iri` entries removed has these references:
+
+```yaml
+ontology_ref:
+  name: Flights
+semantic_model_ref:
+  name: Flights semantic model
+```
+
+To check that copy, saved as `mapping.yaml`, against the local documents without
+editing the mapping, run:
+
+```sh
+uv run validation/validate.py mapping.yaml --schema ontology/mapping.json \
+  --ontology-file examples/flights.ontology.yaml \
+  --semantic-model-file examples/flights.semantic_model.yaml
+```
+
+Use either flag or both with one mapping. Relative file arguments start at the
+working directory. A relative `iri` still starts at the mapping's directory.
+The validator checks each supplied document's name and schema before using it
+for the same cross-document checks as a local IRI. An unreadable file, a
+repeated flag or a flag for a reference with an existing `iri` fails validation.
+If a reference has neither an `iri` nor a supplied file, the validator still
+warns and skips that part of the checks.
+
+### Vendor validators
 
 Vendor validators need to be installed in the environment where the script is run. For example:
 

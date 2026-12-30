@@ -27,7 +27,9 @@ on:
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
       - 'examples/gasp_saas_conformance/**'
+      - 'compliance/portability/**'
       - 'python/**'
+      - 'Makefile'
       - '.github/workflows/ost-ci.yml'
   pull_request:
     branches: [ "main" ]
@@ -36,7 +38,9 @@ on:
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
       - 'examples/gasp_saas_conformance/**'
+      - 'compliance/portability/**'
       - 'python/**'
+      - 'Makefile'
       - '.github/workflows/ost-ci.yml'
 
 permissions:
@@ -86,3 +90,6 @@ jobs:
       - name: Run GASP conformance scripts
         run: |
           uv run --project ost ost -v -d examples/gasp_saas_conformance examples/gasp_saas_conformance/cases
+
+      - name: Run portability grader tests
+        run: make compliance-test
