@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from ossie.ontology.model import (
@@ -234,3 +236,75 @@ def test_qualified_inherited_mapping_starts_at_the_named_ancestor(relationship_m
     assert ontology.lookup_mapping_relationship(concepts["CustOrder"], "Customer.nr") is None
     assert ontology.lookup_mapping_relationship(customer, "Customer.missing") is None
     assert ontology.lookup_concept_relationship(customer, "Customer.nr") is None
+
+
+def _hierarchy(parents: dict[str, list[str]], declaring: list[str]):
+    """Concepts listed after their supertypes, each in *declaring* with its own `nr`."""
+    ontology = OntologyComponent()
+    concepts: dict[str, Concept] = {}
+    for name, supertypes in parents.items():
+        concepts[name] = Concept(name=name, type=ConceptType.ENTITY_TYPE, extends=[concepts[s] for s in supertypes])
+        ontology.add_concept(concepts[name])
+    string = ontology.ensure_builtin_concept("String")
+    assert string is not None
+    for name in declaring:
+        ontology.add_relationship(Relationship(name="nr", container=concepts[name], relates=[(string, None)]))
+    return ontology, concepts
+
+
+def _orderings(parents: dict[str, list[str]]):
+    """Every way of ordering every extends list."""
+    for orders in itertools.product(*(itertools.permutations(supertypes) for supertypes in parents.values())):
+        yield dict(zip(parents, (list(order) for order in orders), strict=True))
+
+
+def _full_name(relationship: Relationship | None) -> str | None:
+    return relationship.full_name if relationship is not None else None
+
+
+@pytest.mark.parametrize(
+    "parents, declaring, expected",
+    [
+        ({"Store": [], "Partner": [], "Outlet": ["Store", "Partner"]}, ["Store", "Partner", "Outlet"], "Outlet.nr"),
+        ({"Store": [], "Outlet": ["Store"]}, ["Store"], "Store.nr"),
+        ({"Store": [], "Mid": ["Store"], "Outlet": ["Mid"]}, ["Store", "Mid"], "Mid.nr"),
+        ({"Store": [], "Partner": [], "Outlet": ["Store", "Partner"]}, ["Store", "Partner"], None),
+        ({"Store": [], "Partner": [], "Branch": ["Store", "Partner"], "Outlet": ["Branch"]}, ["Store", "Partner"], None),
+        ({"Base": [], "Left": ["Base"], "Right": ["Base"], "Outlet": ["Left", "Right"]}, ["Base"], "Base.nr"),
+        ({"Base": [], "Left": ["Base"], "Right": ["Base"], "Outlet": ["Left", "Right"]}, ["Base", "Right"], None),
+        ({"Store": [], "Empty": [], "Outlet": ["Store", "Empty"]}, ["Store"], "Store.nr"),
+        ({"Store": [], "Outlet": ["Store"]}, [], None),
+    ],
+    ids=[
+        "local-hides-parents",
+        "inherited",
+        "override-hides-ancestor",
+        "distinct-parents",
+        "distinct-grandparents",
+        "diamond",
+        "diamond-one-side-overrides",
+        "missing-on-one-branch",
+        "undeclared",
+    ],
+)
+def test_lookup_unique_relationship(parents, declaring, expected):
+    """A local name is unique when first-match lookup agrees under every parent ordering."""
+    unique, first_match = set(), set()
+    for ordering in _orderings(parents):
+        ontology, concepts = _hierarchy(ordering, declaring)
+        unique.add(_full_name(ontology.lookup_unique_relationship(concepts["Outlet"], "nr")))
+        first_match.add(_full_name(ontology.lookup_concept_relationship(concepts["Outlet"], "nr")))
+
+    assert unique == {expected}
+    if expected is not None or not declaring:
+        assert first_match == {expected}
+    else:
+        assert len(first_match) > 1
+
+
+def test_lookup_unique_relationship_reads_names_literally():
+    """Qualified references are left to lookup_concept_relationship."""
+    ontology, concepts = _hierarchy({"Store": [], "Outlet": ["Store"]}, ["Store"])
+
+    assert ontology.lookup_unique_relationship(concepts["Outlet"], "Store.nr") is None
+    assert _full_name(ontology.lookup_concept_relationship(concepts["Outlet"], "Store.nr")) == "Store.nr"
