@@ -41,6 +41,7 @@ from ossie.models import (
     OssieSemanticModel,
 )
 from ossie.ontology.common.graph import topological_sort
+from ossie.ontology.converter._field_reference import quoted_field, quoted_reference
 from ossie.ontology.expr.factory import FormulaParserFactory, MappingFormulaParserFactory
 from ossie.ontology.expr.formula.validator import MappingFormulaValidator
 from ossie.ontology.model import (
@@ -318,7 +319,12 @@ class SpecToOssieConverter:
                 self._convert_referent_mapping(model, ontology, semantic_model, rm_container, rm)
                 for rm in om_spec.referent_mappings
             ]
-        return ObjectMapping(concept=concept, expression=expression, referent_mappings=referent_mappings)
+        return ObjectMapping(
+            concept=concept,
+            expression=expression,
+            referent_mappings=referent_mappings,
+            quoted_reference=quoted_reference(expression, om_spec.expression, semantic_model),
+        )
 
     def _convert_referent_mapping(
         self,
@@ -347,7 +353,12 @@ class SpecToOssieConverter:
                 self._convert_referent_mapping(model, ontology, semantic_model, sibling_player, child)
                 for child in rm_spec.referent_mappings
             ]
-        return ReferentMapping(relationship=rel, expression=expression, referent_mappings=nested)
+        return ReferentMapping(
+            relationship=rel,
+            expression=expression,
+            referent_mappings=nested,
+            quoted_reference=quoted_reference(expression, rm_spec.expression, semantic_model),
+        )
 
     def _convert_link_mapping(
         self,
@@ -386,15 +397,16 @@ class SpecToOssieConverter:
         is not the entity — it is what identifies it — so the type is the player
         of its identifying relationship, which is what
         `_convert_referent_mapping` already reads off `rel.last_role.player`.
-        A composite reference scheme cannot be keyed by one expression at all;
+        An entity with a compound identifier, or with several identifiers along
+        its `extends` chain, cannot be keyed by one expression at all;
         `_build_entity_binding` reports that, so check nothing and let it.
         """
-        scheme = OntologyReasoner.ref_scheme(target)
-        if scheme is None:
+        identifiers = OntologyReasoner.identifiers(target)
+        if not identifiers:
             return target
-        if len(scheme) != 1:
+        if len(identifiers) != 1 or identifiers[0].compound:
             return None
-        return scheme[0].last_role.player
+        return identifiers[0].relationships[0].last_role.player
 
     # ----- Formula helpers -----------------------------------------------
 
@@ -424,6 +436,12 @@ class SpecToOssieConverter:
         *expected_type* is what the mapping reads the expression as; a column
         or value-type wrapper is checked against it (None skips the check).
         """
+        if '"' in expression:
+            field = quoted_field(expression, semantic_model)
+            if field is not None:
+                _check_field_datatype(field, expected_type)
+                return field
+
         qualified = _QUALIFIED_FIELD_RE.match(expression)
         if qualified:
             ds_name, field_name = qualified.group(1), qualified.group(2)

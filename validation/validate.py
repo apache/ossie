@@ -612,7 +612,8 @@ def validate_extension_data(data: object) -> list[str]:
     integer (``yes``, ``NO``, ``true``, ``false``, ``010``, ``1e3``).
     """
     errors: list[str] = []
-    _collect_extension_data(data, "", errors, ())
+    walked: set[int] = set()
+    _collect_extension_data(data, "", errors, walked)
     if isinstance(data, dict):
         mappings = data.get("ontology_mappings")
         if isinstance(mappings, list):
@@ -623,7 +624,7 @@ def validate_extension_data(data: object) -> list[str]:
                     mapping.get("semantic_model"),
                     f"ontology_mappings -> {index} -> semantic_model",
                     errors,
-                    (),
+                    walked,
                 )
     return errors
 
@@ -636,7 +637,8 @@ def validate_ai_context_data(data: object) -> list[str]:
     allowed.
     """
     errors: list[str] = []
-    _collect_ai_context_data(data, "", errors, ())
+    walked: set[int] = set()
+    _collect_ai_context_data(data, "", errors, walked)
     if isinstance(data, dict):
         mappings = data.get("ontology_mappings")
         if isinstance(mappings, list):
@@ -647,21 +649,24 @@ def validate_ai_context_data(data: object) -> list[str]:
                     mapping.get("semantic_model"),
                     f"ontology_mappings -> {index} -> semantic_model",
                     errors,
-                    (),
+                    walked,
                 )
     return errors
 
 
-def _collect_extension_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
+def _collect_extension_data(node: object, path: str, errors: list[str], walked: set[int]) -> None:
     """Walk the containers that can carry nonportable_extensions under node.
 
-    active is the objects on this branch. A YAML alias can make a container hold
-    itself, and the schema rejects that shape as an extra property but this walk
-    would follow it until Python stops it.
+    walked is the objects this walk has already read, and an object in it is
+    skipped. A YAML alias can make a container hold itself, which the schema
+    rejects as an extra property but this walk would follow until Python stops
+    it. Aliases can also reuse one object at many paths: a chain of anchors
+    that each list the previous one twice would be read 2^n times. Skipping
+    reports an aliased object once, at the first path that reaches it.
     """
-    if not isinstance(node, dict) or id(node) in active:
+    if not isinstance(node, dict) or id(node) in walked:
         return
-    active = (*active, id(node))
+    walked.add(id(node))
     prefix = f"{path} -> " if path else ""
     extensions = node.get("nonportable_extensions")
     if isinstance(extensions, list):
@@ -684,17 +689,19 @@ def _collect_extension_data(node: object, path: str, errors: list[str], active: 
         if not isinstance(children, list):
             continue
         for index, child in enumerate(children):
-            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors, active)
+            _collect_extension_data(child, f"{prefix}{key} -> {index}", errors, walked)
 
 
-def _collect_ai_context_data(node: object, path: str, errors: list[str], active: tuple[int, ...]) -> None:
+def _collect_ai_context_data(node: object, path: str, errors: list[str], walked: set[int]) -> None:
     """Walk the containers that can carry ``ai_context`` under node.
 
-    Same nesting as nonportable_extensions. active stops a YAML alias cycle.
+    Same nesting as nonportable_extensions, and walked skips an object already
+    read in the same way: it stops a YAML alias cycle and a chain of reused
+    anchors.
     """
-    if not isinstance(node, dict) or id(node) in active:
+    if not isinstance(node, dict) or id(node) in walked:
         return
-    active = (*active, id(node))
+    walked.add(id(node))
     prefix = f"{path} -> " if path else ""
     context = node.get("ai_context")
     if isinstance(context, dict):
@@ -704,7 +711,7 @@ def _collect_ai_context_data(node: object, path: str, errors: list[str], active:
         if not isinstance(children, list):
             continue
         for index, child in enumerate(children):
-            _collect_ai_context_data(child, f"{prefix}{key} -> {index}", errors, active)
+            _collect_ai_context_data(child, f"{prefix}{key} -> {index}", errors, walked)
 
 
 def _non_finite_float_errors(
@@ -1854,6 +1861,17 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
             portable_error = _portable_sql_construct_error(node, context, expr)
             if portable_error:
                 return None, portable_error
+        else:
+            # The other dialects are opaque, but a ')' that sqlglot supplied
+            # is missing in each of them. Their own tokenizer reads the
+            # quoting, such as a BigQuery `identifier(` or a Snowflake $$(...$$.
+            try:
+                tokens = sqlglot.tokenize(expr, dialect=sqlglot_dialect)
+            except (TokenError, RecursionError):
+                tokens = []
+            paren_error = _parentheses_error(tokens, context)
+            if paren_error:
+                return None, paren_error
         return node, None
 
     try:
@@ -1987,6 +2005,28 @@ _NON_PORTABLE_NODES = (
 )
 
 
+def _parentheses_error(tokens: list, context: str) -> str | None:
+    """Report an expression whose parentheses do not pair up, in any SQL dialect.
+
+    sqlglot can supply a missing ')' at the end of CAST and other calls, so
+    ``CAST(x AS INT`` parses as a complete cast in every dialect it reads,
+    although no engine accepts it. *tokens* are the expression's source tokens,
+    so a parenthesis in a string, a quoted identifier or a comment is not
+    counted.
+    """
+    depth = 0
+    for token in tokens:
+        if token.token_type == TokenType.L_PAREN:
+            depth += 1
+        elif token.token_type == TokenType.R_PAREN:
+            depth -= 1
+            if depth < 0:
+                break
+    if depth:
+        return f"[SQL] {context}: parentheses are unbalanced, close each '(' with ')'"
+    return None
+
+
 def _portable_sql_construct_error(tree: object, context: str, text: str | None = None) -> str | None:
     """Reject OSSIE_SQL_2026 constructs sqlglot parses that the language does not.
 
@@ -2054,18 +2094,9 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
-        # sqlglot can supply a missing ')' for CAST and other calls. Check
-        # the source tokens so quoted text and comments do not affect depth.
-        depth = 0
-        for token in tokens:
-            if token.token_type == TokenType.L_PAREN:
-                depth += 1
-            elif token.token_type == TokenType.R_PAREN:
-                depth -= 1
-                if depth < 0:
-                    break
-        if depth:
-            return f"[SQL] {context}: parentheses are unbalanced, close each '(' with ')'"
+        paren_error = _parentheses_error(tokens, context)
+        if paren_error:
+            return paren_error
         ident_tt = getattr(TokenType, "IDENTIFIER", None)
         if ident_tt is not None and any(token.token_type == ident_tt and token.text == "" for token in tokens):
             return f"[SQL] {context}: quoted identifier cannot be empty"
@@ -2076,16 +2107,27 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if ident.args.get("quoted") and ident.this == "":
                 return f"[SQL] {context}: quoted identifier cannot be empty"
 
-    # SQLGlot can discard the second number in DECIMAL(10 2, 1).
-    # Inspect the original arguments of AS type(...) before normalization.
+    # SQLGlot can discard the second number in DECIMAL(10 2, 1), or merge it
+    # into the first in DECIMAL(10 .2). Inspect the original arguments of
+    # AS type(...) before normalization. SQLGlot splits the grammar's NUMBER
+    # .5 into DOT and NUMBER. That form has no second dot, so .5.3 is two numbers.
     for i, token in enumerate(tokens):
         if token.token_type != TokenType.ALIAS or i + 2 >= len(tokens) or tokens[i + 2].token_type != TokenType.L_PAREN:
             continue
         for j in range(i + 3, len(tokens)):
             kind = tokens[j].token_type
-            if kind not in (TokenType.NUMBER, TokenType.COMMA):
+            previous = tokens[j - 1].token_type
+            if kind == TokenType.COMMA:
+                continue
+            if kind == TokenType.DOT and j + 1 < len(tokens) and tokens[j + 1].token_type == TokenType.NUMBER:
+                adjacent = previous == TokenType.NUMBER
+            elif kind == TokenType.NUMBER and previous == TokenType.DOT:
+                adjacent = "." in tokens[j].text
+            elif kind == TokenType.NUMBER:
+                adjacent = previous == TokenType.NUMBER
+            else:
                 break
-            if kind == TokenType.NUMBER and tokens[j - 1].token_type == TokenType.NUMBER:
+            if adjacent:
                 return f"[SQL] {context}: missing comma between numeric type parameters"
 
     for name, construct in _NON_PORTABLE_NODES:
@@ -2094,11 +2136,12 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: {construct} is not part of OSSIE_SQL_2026"
 
     # The grammar's dataType allows at most precision and scale. SQLGlot
-    # also represents TRY_CAST as a Cast, with the type in the "to" slot.
+    # parses TRY_CAST, SAFE_CAST and CONVERT(x, type) into a Cast too, with
+    # the type in the "to" slot, so the message does not name the syntax.
     for cast in tree.find_all(exp.Cast):
         target = cast.args.get("to")
         if isinstance(target, exp.DataType) and len(target.expressions) > 2:
-            return f"[SQL] {context}: a CAST or TRY_CAST type takes at most two parameters"
+            return f"[SQL] {context}: a cast target type takes at most two parameters"
 
     star_cls = getattr(exp, "Star", None)
     if star_cls is not None:
@@ -2205,19 +2248,6 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
                 f"write the window inline, as in OVER (PARTITION BY ...)"
             )
 
-    # frameClause (OssieExpression.g4) is ROWS or RANGE with one frameBound, or
-    # BETWEEN two. sqlglot also parses a frame with no bound, and it reads
-    # ROWS BETWEEN 1 PRECEDING and ROWS 1 PRECEDING AND as ROWS 1 PRECEDING,
-    # so the text decides those.
-    for frame in tree.find_all(exp.WindowSpec):
-        if frame.text("kind").upper() not in ("ROWS", "RANGE"):
-            continue
-        if frame.args.get("start") is None or (frame.args.get("end") is None and _frame_between_lacks_a_bound(text)):
-            return (
-                f"[SQL] {context}: a window frame needs its bounds; write one after ROWS or RANGE, "
-                f"as in ROWS UNBOUNDED PRECEDING, or two after BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
-            )
-
     for call in tree.find_all(exp.Func, bfs=False):
         name = _function_name(call)
         # expression_language.md, Metric Definition: METRIC marks an aggregate
@@ -2239,15 +2269,48 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if name in WINDOW_FUNCTIONS and not _is_windowed(call):
             return f"[SQL] {context}: {name} is a window function and needs an OVER clause"
 
-    # sqlglot can parse an offset without its direction. In frameBound
-    # (OssieExpression.g4), only CURRENT ROW stands on its own.
+    # sqlglot can parse an offset without its direction, and CURRENT ROW with
+    # one. In frameBound (OssieExpression.g4), CURRENT ROW stands on its own and
+    # every other bound needs a direction.
     for frame in tree.find_all(exp.WindowSpec):
         if frame.text("kind").upper() not in ("ROWS", "RANGE"):
             return f"[SQL] {context}: a window frame must use ROWS or RANGE"
+        # frameClause (OssieExpression.g4) is ROWS or RANGE with one frameBound,
+        # or BETWEEN two. sqlglot also parses a frame with no bound, it reads
+        # ROWS BETWEEN 1 PRECEDING and ROWS 1 PRECEDING AND as ROWS 1 PRECEDING,
+        # and it reads ROWS 1 PRECEDING AND CURRENT ROW as the BETWEEN frame, so
+        # the text decides those.
+        if frame.args.get("start") is None or (frame.args.get("end") is None and _frame_between_lacks_a_bound(text)):
+            return (
+                f"[SQL] {context}: a window frame needs its bounds; write one after ROWS or RANGE, "
+                f"as in ROWS UNBOUNDED PRECEDING, or two after BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
+            )
+        if frame.args.get("end") is not None and _frame_bounds_lack_between(text):
+            return f"[SQL] {context}: two window frame bounds need BETWEEN, as in ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"
         for key in ("start", "end"):
             bound = frame.args.get(key)
-            if bound is not None and bound != "CURRENT ROW" and not frame.args.get(f"{key}_side"):
+            side = frame.args.get(f"{key}_side")
+            if bound == "CURRENT ROW":
+                if side:
+                    return f"[SQL] {context}: CURRENT ROW in a window frame does not take PRECEDING or FOLLOWING"
+            elif bound is not None and not side:
                 return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
+
+    # In the default reader DATEDIFF('day', opened, missing) can hide
+    # 'missing' in the unit slot. Check the spelling before normalization.
+    for i, token in enumerate(tokens):
+        if token.token_type != TokenType.VAR or token.text.upper() != "DATEDIFF":
+            continue
+        if i and tokens[i - 1].token_type == TokenType.DOT:
+            continue
+        part = i + 1
+        if part >= len(tokens) or tokens[part].token_type != TokenType.L_PAREN:
+            continue
+        # Parentheses around the first argument do not unquote it.
+        while part < len(tokens) and tokens[part].token_type == TokenType.L_PAREN:
+            part += 1
+        if part < len(tokens) and tokens[part].token_type in (TokenType.STRING, TokenType.IDENTIFIER):
+            return f"[SQL] {context}: DATEDIFF requires an unquoted date part"
 
     # sqlglot supplies the separator in "x BETWEEN 1 5". Each predicate,
     # boolean AND and two-bound frame needs its own AND in the source.
@@ -2401,46 +2464,97 @@ def _is_frame_bound(tokens: list, start: int, end: int) -> bool:
     """Check for CURRENT ROW or a bound ending in PRECEDING or FOLLOWING."""
     if end - start < 2:
         return False
+    # A direction needs a complete offset. After an operator it names an operand.
+    if tokens[end - 2].token_type in _token_types(
+        ("DOT", "PLUS", "DASH", "STAR", "SLASH", "MOD", "DPIPE", "TILDE", "AMP", "PIPE", "CARET")
+    ):
+        return False
     last = tokens[end - 1].text.upper()
     return last in ("PRECEDING", "FOLLOWING") or (end - start == 2 and tokens[start].text.upper() == "CURRENT" and last == "ROW")
 
 
-def _frame_between_lacks_a_bound(text: str | None) -> bool:
-    """Whether a window in *text* has a BETWEEN with no AND after it, or ends in AND.
+def _over_clauses(text: str | None) -> list[tuple[list, str]]:
+    """Each OVER (...) in *text*: its top-level tokens, and the text between its parentheses.
 
-    A BETWEEN predicate in PARTITION BY or ORDER BY has its AND, so only a
-    frame can leave one out. Parentheses and CASE are skipped; a nested
-    window is read on its own.
+    A parenthesized group or a CASE ... END stands as its first token, so an
+    AND or BETWEEN inside an offset expression is not read as the frame's,
+    and a nested window is listed on its own.
     """
     if text is None:
-        return False
+        return []
     try:
         tokens = sqlglot.tokenize(text)
     except (TokenError, RecursionError):
-        return False
+        return []
     lparen, rparen = getattr(TokenType, "L_PAREN", None), getattr(TokenType, "R_PAREN", None)
     case_tt, end_tt = getattr(TokenType, "CASE", None), getattr(TokenType, "END", None)
-    and_tt, between_tt = getattr(TokenType, "AND", None), getattr(TokenType, "BETWEEN", None)
+    windows = []
     for over in range(len(tokens) - 1):
         if tokens[over].token_type != TokenType.OVER or tokens[over + 1].token_type != lparen:
             continue
         close = _matching_group(tokens, over + 1, len(tokens), lparen, rparen)
         if close is None:
             continue
-        pending_between = False
+        atoms = []
         index = over + 2
         while index < close:
             token_type = tokens[index].token_type
+            atoms.append(tokens[index])
             if token_type in (lparen, case_tt):
                 group_end = _matching_group(tokens, index, close, token_type, rparen if token_type == lparen else end_tt)
                 index = group_end + 1 if group_end is not None else close
                 continue
-            if token_type == between_tt:
-                pending_between = True
-            elif token_type == and_tt:
-                pending_between = False
             index += 1
-        if pending_between or tokens[close - 1].token_type == and_tt:
+        windows.append((atoms, text[tokens[over + 1].end + 1 : tokens[close].start]))
+    return windows
+
+
+def _between_ands(atoms: list) -> tuple[bool, list[bool]]:
+    """Whether a BETWEEN in *atoms* still waits for its AND, and for each AND whether it closes one."""
+    and_tt, between_tt = getattr(TokenType, "AND", None), getattr(TokenType, "BETWEEN", None)
+    pending_between = False
+    closes = []
+    for token in atoms:
+        if token.token_type == between_tt:
+            pending_between = True
+        elif token.token_type == and_tt:
+            closes.append(pending_between)
+            pending_between = False
+    return pending_between, closes
+
+
+def _frame_between_lacks_a_bound(text: str | None) -> bool:
+    """Whether a window in *text* has a BETWEEN with no AND after it, or ends in AND.
+
+    A BETWEEN predicate in PARTITION BY or ORDER BY has its AND, so only a
+    frame can leave one out.
+    """
+    and_tt = getattr(TokenType, "AND", None)
+    for atoms, _inner in _over_clauses(text):
+        if _between_ands(atoms)[0] or (atoms and atoms[-1].token_type == and_tt):
+            return True
+    return False
+
+
+def _frame_bounds_lack_between(text: str | None) -> bool:
+    """Whether a window in *text* has two frame bounds joined by an AND with no BETWEEN.
+
+    sqlglot reads ROWS 1 PRECEDING AND CURRENT ROW as the BETWEEN frame. The
+    frame ends the window, so its AND is the window's last one, and a BETWEEN
+    predicate in PARTITION BY or ORDER BY closes on its own AND. Each window
+    is parsed on its own, so an AND in a window without a frame is not read
+    as the frame of another.
+    """
+    for atoms, inner in _over_clauses(text):
+        closes = _between_ands(atoms)[1]
+        if not closes or closes[-1]:
+            continue
+        try:
+            window = sqlglot.parse_one(f"SELECT SUM(1) OVER ({inner})").selects[0]
+        except (ParseError, TokenError, RecursionError):
+            continue
+        frame = window.args.get("spec") if isinstance(window, exp.Window) else None
+        if frame is not None and frame.text("kind").upper() in ("ROWS", "RANGE") and frame.args.get("end") is not None:
             return True
     return False
 
@@ -2592,8 +2706,9 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     """Validate a single SQL expression. Returns error message or None if valid.
 
     A field or metric holds one expression (spec.md Fields / Metrics), not a
-    statement. Multi-statement strings, DDL/DML/session statements, and an
-    Alias root (juxtaposition or a trailing `AS`) are rejected in every
+    statement. Multi-statement strings, DDL/DML/session statements, an
+    Alias root (juxtaposition or a trailing `AS`) and unbalanced parentheses
+    (`CAST(x AS INT`, which sqlglot completes) are rejected in every SQL
     dialect. A query (a subquery, a set operation, VALUES, a clause on the
     root SELECT or a projection list) is rejected in OSSIE_SQL_2026 only, with
     or without its SELECT, and the error names what made it one. So is an
@@ -2601,13 +2716,14 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     dialects are opaque to the specification, where only a query written
     without its SELECT is reported, as a statement. OSSIE_SQL_2026 is also
     checked against the portable language (see `_portable_sql_construct_error`):
-    INTERVAL, a frame outside ROWS or RANGE, an offset without a direction,
+    INTERVAL, a frame outside ROWS or RANGE, a missing or extra bound direction,
     an empty IN list, a nested alias, DISTINCT with no argument, a window
     function without an OVER clause, a named window (OVER w), a window frame
-    without its bounds (ROWS on its own), a call to the reserved METRIC
-    function, an unparenthesised chained comparison, comparison in an IN list
-    or NOT in a value slot, an empty quoted identifier, and vendor syntax the
-    grammar has no rule for are errors.
+    without its bounds (ROWS on its own) or with two bounds and no BETWEEN,
+    a call to the reserved METRIC function, an unparenthesised chained
+    comparison, comparison in an IN list or NOT in a value slot, an empty
+    quoted identifier, and vendor syntax the grammar has no rule for are
+    errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error
@@ -3485,15 +3601,11 @@ def _static_json_keys(path) -> list[str] | None:
     return keys
 
 
-def _field_path(column) -> str:
-    """Compare static keys on a field's source column, without changing metric qualifiers.
-
-    Fold the column name but keep JSON key case. A dot inside a key is distinct
-    from a path separator, as long as the reader preserves that distinction
-    (the BigQuery reader can split even a backtick-quoted name).
-    """
+def _field_path(column) -> tuple[tuple[str, ...], int]:
+    """Return the path and the number of identifier parts before any explicit keys."""
     parts = [part.name for part in column.parts]
-    parts[0] = parts[0].casefold()
+    identifiers = len(parts)
+    base = (tuple(parts), identifiers)
     # Stop at the first operation that is not part of this access. An index,
     # wildcard or dynamic key falls back to the original column comparison.
     node = column
@@ -3502,19 +3614,21 @@ def _field_path(column) -> str:
             node = parent
             continue
         if isinstance(parent, exp.Dot) and parent.this is node and isinstance(parent.expression, exp.Identifier):
+            if identifiers == len(parts):
+                identifiers += 1
             parts.append(parent.expression.name)
             node = parent
             continue
         if isinstance(parent, exp.Bracket) and parent.this is node:
             keys = parent.expressions
             if len(keys) != 1 or not keys[0].is_string:
-                return _column_key(column)
+                return base
             parts.append(keys[0].this)
             node = parent
             continue
         if isinstance(parent, (exp.JSONExtract, exp.JSONExtractScalar)) and parent.this is node:
             if parent.expressions:  # Multiple paths.
-                return _column_key(column)
+                return base
             path = parent.expression
         elif isinstance(parent, exp.JSONValue) and parent.this is node:
             path = parent.args.get("path")
@@ -3528,10 +3642,32 @@ def _field_path(column) -> str:
             break
         keys = _static_json_keys(path)
         if keys is None:
-            return _column_key(column)
+            return base
         parts.extend(keys)
         node = parent
-    return ".".join('"' + p.replace('"', '""') + '"' if "." in p or '"' in p else p for p in parts)
+    return tuple(parts), identifiers
+
+
+def _field_columns(variants):
+    """Fold dotted identifiers unless a variant spells out a JSON key at that path.
+
+    SQLGlot can read both qualified columns and struct access as dotted names.
+    Use the same key boundary across variants, independent of dialect order.
+    """
+    boundaries = {}
+    for _, paths in variants:
+        for parts, identifiers in paths:
+            folded = tuple(part.casefold() for part in parts)
+            boundaries[folded] = min(identifiers, boundaries.get(folded, len(parts)))
+
+    def name(parts):
+        folded = tuple(part.casefold() for part in parts)
+        start = boundaries[folded]
+        # Preserve literal dots inside one identifier or key.
+        path = folded[:start] + parts[start:]
+        return ".".join('"' + p.replace('"', '""') + '"' if "." in p or '"' in p else p for p in path)
+
+    return [(dialect, frozenset(name(parts) for parts, _ in paths)) for dialect, paths in variants]
 
 
 def validate_field_agreement(data: dict) -> list[str]:
@@ -3551,12 +3687,13 @@ def validate_field_agreement(data: dict) -> list[str]:
             expressions = read_expressions(field, "field", dataset_name)
             if len(expressions) < 2:
                 continue
-            columns = []
+            variants = []
             for expr in expressions:
                 tree = parse_tree(expr.text, expr.dialect, expr.context(model_name))
                 if tree is not None:
-                    names = frozenset(_field_path(column) for column in iter_columns(tree, expr.dialect))
-                    columns.append((expr.dialect, names))
+                    paths = [_field_path(column) for column in iter_columns(tree, expr.dialect)]
+                    variants.append((expr.dialect, paths))
+            columns = _field_columns(variants)
             if len({names for _, names in columns}) > 1:
                 label = f"{dataset_name}.{field.get('name', '<unnamed>')}"
                 warnings.append(
@@ -4734,7 +4871,7 @@ class OntologyRelationships:
         """Return the concept followed by every concept it extends, each once.
 
         Supertypes are walked depth first in the order extends lists them, as the
-        converters' OntologyReasoner.ref_scheme and lookup_concept_relationship do.
+        converters' lookup_concept_relationship does.
         """
         found, pending, seen = [], [concept], set()
         while pending:
@@ -4914,7 +5051,8 @@ def mapping_relationship_errors(
     as well, which must be that last role or related to it through extends (a
     subtype or a supertype, and Any for every entity type). A child
     relationship's tuple must extend its parent's, comparing each position the
-    same way. A relationship named at the wrong level gets the arity error
+    same way. An explicit concept on an unnamed link constrains its position
+    in each descendant tuple. A relationship named at the wrong level gets the arity error
     alone, without the role check below the root (ontology.md, Object mappings
     and Link mappings). A relationship written as Concept.name names the concept
     being mapped or one it extends, as in the spec examples. An expression
@@ -5009,7 +5147,14 @@ def mapping_relationship_errors(
             concept = named
         check_identifier(node, concept, path)
 
-    def check_link_mapping(node: object, concept: str, path: str, level: int, prefix: tuple[str, ...] = ()) -> None:
+    def check_link_mapping(
+        node: object,
+        concept: str,
+        path: str,
+        level: int,
+        prefix: tuple[str, ...] = (),
+        unnamed: tuple[tuple[int, str], ...] = (),
+    ) -> None:
         if not isinstance(node, dict):
             return
         relationship = resolve(concept, node.get("relationship"), path)
@@ -5034,6 +5179,13 @@ def mapping_relationship_errors(
                             f"[Reference] {path}: relationship '{node['relationship']}' "
                             f"does not extend the parent tuple ({', '.join(prefix)})"
                         )
+                    for position, player in unnamed:
+                        role = this_tuple[position - 1]
+                        if not related_through_extends(player, role):
+                            errors.append(
+                                f"[Reference] {path}: concept '{player}' from the unnamed link does not play role '{role}' "
+                                f"at position {position} of relationship '{node['relationship']}'"
+                            )
                     next_prefix = this_tuple
         expected_last = concept if level == 1 else role_concept(relationship)
         # The root maps the concept mapping's concept whatever relationship it names. Below
@@ -5051,8 +5203,11 @@ def mapping_relationship_errors(
         ):
             errors.append(f"[Reference] {path} -> object_mapping: concept '{named}' does not play role '{expected_last}'")
         check_object_mapping(object_mapping, expected_last, f"{path} -> object_mapping")
+        # An unnamed link still supplies an object at its level. Leave inferred positions unconstrained.
+        if level > 1 and "relationship" not in node and isinstance(named, str) and named in concepts:
+            unnamed = (*unnamed, (level, named))
         for index, child in enumerate(as_list(node.get("children"))):
-            check_link_mapping(child, concept, f"{path} -> children -> {index}", level + 1, next_prefix)
+            check_link_mapping(child, concept, f"{path} -> children -> {index}", level + 1, next_prefix, unnamed)
 
     for index, concept_mapping in enumerate(as_list(concept_mappings)):
         if not isinstance(concept_mapping, dict):

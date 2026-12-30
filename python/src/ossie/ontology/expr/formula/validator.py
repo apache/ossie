@@ -281,9 +281,9 @@ class MappingFormulaValidator:
     """Validates a parsed mapping expression.
 
     Mapping expressions may only contain: dataset field references (qualified or
-    single-field), literals, and arithmetic/comparison operators — optionally
-    wrapped, as a whole, in a declared value type: `StoreNr(T.id)` reads the
-    column as a `StoreNr`. All other ontology constructs and unsupported
+    single-field), literals, arithmetic/comparison operators, and math functions
+    — optionally wrapped, as a whole, in a declared value type: `StoreNr(T.id)`
+    reads the column as a `StoreNr`. All other ontology constructs and unsupported
     expression types are rejected here so they fail at spec-parse time rather
     than later during PyRel conversion.
     """
@@ -390,4 +390,4 @@ class MappingFormulaValidator:
     @staticmethod
     def _validate_no_fact_refs(expr_info: FormulaExpressionInfo, formula_str: str, wrapper: FactRef | None) -> None:
         if any(fact_ref is not wrapper for fact_ref in expr_info.fact_refs):
-            raise ValueError(f"Function/apply expressions are not allowed in mapping expressions: '{formula_str}'.")
+            raise ValueError(f"Relationship or concept applications are not allowed in mapping expressions: '{formula_str}'.")

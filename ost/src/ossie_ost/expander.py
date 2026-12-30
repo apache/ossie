@@ -45,7 +45,7 @@ from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
-from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieSemanticModel
+from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieField, OssieSemanticModel
 
 # The dialects of nonportable_dialects entries the expander can read when an
 # expression has no sql, in order of preference.
@@ -82,6 +82,43 @@ def _anonymous_sql(generator: DuckDB.Generator, expression: exp.Anonymous) -> st
         if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
             return generator.func("DATE_PART", exp.Literal.string("isodow"), args[1])
     return generator.anonymous_sql(expression)
+
+
+_DUCKDB_DATE_DIFF_SQL = DuckDB.Generator.TRANSFORMS[exp.DateDiff]
+
+
+def _is_week_unit(unit: exp.Expression | None) -> bool:
+    """Whether *unit* is ``WEEK`` or ``ISOWEEK``, the Monday week of DATE_TRUNC."""
+    if not isinstance(unit, (exp.Var, exp.Literal)):
+        return False
+    return bool(unit.name) and unit.name.upper() in ("WEEK", "ISOWEEK")
+
+
+def _is_week_trunc(node: exp.Expression | None) -> bool:
+    """Whether *node* is already ``DATE_TRUNC('WEEK', ...)`` or ``TIMESTAMP_TRUNC(..., WEEK)``."""
+    if not isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
+        return False
+    return _is_week_unit(node.args.get("unit"))
+
+
+def _datediff_sql(generator: DuckDB.Generator, expression: exp.DateDiff) -> str:
+    """Count Monday week boundaries, as Date Difference in OSSIE_SQL_2026 requires.
+
+    DuckDB's ``DATE_DIFF('WEEK', ...)`` counts whole 7-day spans. Spec weeks
+    start on Monday, the same as ``DATE_TRUNC('week', ...)``. sqlglot's DuckDB
+    generator already emits ``DATE_TRUNC`` around both arguments when
+    ``date_part_boundary`` is set, which Snowflake and BigQuery ``WEEK`` do;
+    OSSIE ``DATEDIFF(week, ...)`` does not set it. A second expansion of that
+    SQL already has the truncations, so they are left as written.
+    """
+    if (
+        _is_week_unit(expression.unit)
+        and not expression.args.get("date_part_boundary")
+        and not (_is_week_trunc(expression.this) and _is_week_trunc(expression.expression))
+    ):
+        expression = expression.copy()
+        expression.set("date_part_boundary", True)
+    return _DUCKDB_DATE_DIFF_SQL(generator, expression)
 
 
 class _UnaryPlus(exp.Unary):
@@ -128,7 +165,9 @@ class Sql(DuckDB):
     this dialect writes it as DuckDB's ``ISODOW``. DuckDB's own
     ``DAYOFWEEK`` numbers Sunday as 0. DuckDB's other spellings, such
     as the ``DOW`` and ``DW`` parts, ``DATEPART`` and the ``DAYOFWEEK``
-    function, keep DuckDB's numbering.
+    function, keep DuckDB's numbering. ``DATEDIFF(week, ...)`` counts
+    Monday week boundaries, so this dialect truncates both arguments
+    to ``DATE_TRUNC('WEEK', ...)`` before DuckDB's ``DATE_DIFF``.
 
     ``GREATEST`` and ``LEAST`` are the functions of SQL:2023 feature
     T054 in OSSIE_SQL_2026: they are NULL if any argument is NULL.
@@ -174,13 +213,14 @@ class Sql(DuckDB):
             return ordered
 
     class Generator(DuckDB.Generator):
-        """Writes explicit NULL ordering, ``x IS NOT NULL``, ``DAYOFWEEK`` as ``ISODOW``, and T054 ``GREATEST`` and ``LEAST``."""
+        """Writes explicit NULLS, ``ISODOW``, Monday week ``DATEDIFF``, and T054 ``GREATEST`` and ``LEAST``."""
 
         TRANSFORMS: dict[type[exp.Expr], Callable[..., str]] = {
             **DuckDB.Generator.TRANSFORMS,
             exp.Extract: _extract_sql,
             exp.Pivot: _pivot_sql,
             exp.Anonymous: _anonymous_sql,
+            exp.DateDiff: _datediff_sql,
             _UnaryPlus: lambda generator, expression: "+" + generator.sql(expression, "this"),
             exp.Greatest: _null_if_any_argument_is_null,
             exp.Least: _null_if_any_argument_is_null,
@@ -1276,9 +1316,18 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
 
 def _computes_fields(dataset: OssieDataset) -> bool:
     """Return whether a field of ``dataset`` is not its source column, or a metric reads ``source.column``."""
-    return any(expression_text(f.expression).lower() != f.name.lower() for f in dataset.fields or []) or bool(
-        _source_columns(dataset)
-    )
+    return any(not _is_source_column(f) for f in dataset.fields or []) or bool(_source_columns(dataset))
+
+
+def _is_source_column(field: OssieField) -> bool:
+    """Return whether ``field`` is the source column of the same name, so a query can read it by its name.
+
+    DuckDB ignores case only for ASCII letters when it matches a name to a
+    column, so ``KÄUFER`` and ``käufer`` are different columns. ``str.lower``
+    folds ``Ä`` too: a field ``käufer`` with expression ``KÄUFER`` would
+    count as its source column, and a query would read the column ``käufer``.
+    """
+    return expression_text(field.expression).encode().lower() == field.name.encode().lower()
 
 
 def _dataset_fields(dataset: OssieDataset, relation: exp.Table) -> exp.Subquery:
@@ -1291,11 +1340,10 @@ def _dataset_fields(dataset: OssieDataset, relation: exp.Table) -> exp.Subquery:
     """
     items: list[exp.Expression] = []
     for f in dataset.fields or []:
-        text = expression_text(f.expression)
-        if text.lower() == f.name.lower():
+        if _is_source_column(f):
             items.append(exp.column(f.name))
         else:
-            items.append(exp.alias_(_field_expression(text, dataset.name), f.name))
+            items.append(exp.alias_(_field_expression(expression_text(f.expression), dataset.name), f.name))
     if not dataset.fields:
         items.append(exp.Star())
     for name in _source_columns(dataset):
