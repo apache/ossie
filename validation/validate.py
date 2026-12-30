@@ -2389,6 +2389,11 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         ):
             return f"[SQL] {context}: write IS NULL or IS NOT NULL for a NULL predicate"
 
+    # DISTINCT FROM has its own nodes. Leave boolean truth tests alone.
+    for predicate in tree.find_all(exp.Is):
+        if not isinstance(predicate.expression, (exp.Null, exp.Boolean)):
+            return f"[SQL] {context}: invalid operand after IS or IS NOT in OSSIE_SQL_2026"
+
     return None
 
 

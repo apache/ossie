@@ -2969,6 +2969,51 @@ def _parse_ossie_sql(expression: str):
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    ("expression", "detail"),
+    [
+        ("x IS NAN", "invalid operand after IS"),
+        ("x IS NOT NAN", "invalid operand after IS"),
+        ("x is /* x */ not nan", "invalid operand after IS"),
+        ("x IS foo", "invalid operand after IS"),
+        ("x IS 3", "invalid operand after IS"),
+        ('x IS NOT "NAN"', "invalid operand after IS"),
+        ("COALESCE(x IS NAN, FALSE)", "invalid operand after IS"),
+        ("COUNT(*) FILTER (WHERE x IS NOT NAN)", "invalid operand after IS"),
+        ("x IS NULL OR y IS NOT NAN", "invalid operand after IS"),
+    ],
+)
+def test_portable_is_operand_rejected(expression: str, detail: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    assert error is not None and detail in error
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x IS NOT NULL",
+        "x IS NULL",
+        "x IS DISTINCT FROM NAN",
+        "x IS NOT DISTINCT FROM 3",
+        "x + NAN",
+        '"x IS NAN"',
+        "'x IS NOT NAN'",
+        "x IS /* NAN */ NULL",
+    ],
+)
+def test_portable_is_operand_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("expression", "dialect"), [("x IS NOT NAN", "ANSI_SQL"), ("x IS 3", "ANSI_SQL")])
+def test_portable_is_operand_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     "expression",
     [
         "v NOT NULL",
