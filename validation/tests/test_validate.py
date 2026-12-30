@@ -6152,6 +6152,46 @@ def _orders_field(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("value", ["NULL", "true", "False", "CURRENT_DATE", "current_time", "CURRENT_TIMESTAMP"])
+def test_scope_checks_a_value_used_as_a_qualifier(value: str) -> None:
+    sql = f'COALESCE({value}."missing", 0)'
+    for errors in (
+        _VALIDATE.validate_field_scoping(_orders_field(sql)),
+        _VALIDATE.validate_metric_scoping(_orders_metric(f"SUM({sql})")),
+    ):
+        assert len(errors) == 1
+        assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
+        assert errors[0].startswith("[Scope]") and repr(value.upper()) in errors[0].upper()
+
+    assert _VALIDATE.validate_field_scoping(_orders_field(value)) == []
+    assert _VALIDATE.validate_metric_scoping(_orders_metric(f"COUNT({value})")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_scope_value_qualifiers_respect_existing_boundaries() -> None:
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric("SUM(NULL.x + null.y + source.price + missing)"))
+    assert len(errors) == 2
+    assert "uses qualified reference(s) 'NULL'." in errors[0]
+    assert "undeclared field(s) 'missing'" in errors[1]
+    for sql in ("AGG(NULL.x)", "source.TRUE", "'NULL.x'", "NULL /* .x */", "NULL.*"):
+        assert _VALIDATE.validate_field_scoping(_orders_field(sql)) == []
+        assert _VALIDATE.validate_metric_scoping(_orders_metric(sql)) == []
+    assert _VALIDATE.validate_field_scoping(_orders_field("NULL.x", "ANSI_SQL")) == []
+    assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(NULL.x)", "ANSI_SQL")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("sql", ["NULL.missing", "((NULL)).x", "null /* note */ .x", "NULL.x.y", '"NULL".x'])
+def test_scope_reports_the_qualifier_not_an_undeclared_field(sql: str) -> None:
+    for errors in (
+        _VALIDATE.validate_field_scoping(_orders_field(sql)),
+        _VALIDATE.validate_metric_scoping(_orders_metric(f"COUNT({sql})")),
+    ):
+        assert len(errors) == 1
+        assert "uses qualified reference(s)" in errors[0] and "NULL" in errors[0] and "note" not in errors[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     ("sql", "qualifier"),
     [

@@ -3702,6 +3702,31 @@ def validate_metric_agreement(data: dict) -> list[str]:
 SOURCE_QUALIFIER = "SOURCE"
 
 
+def _scope_columns(tree, dialect: str) -> Iterator["exp.Column"]:
+    """Include qualified stars and value-qualified names in the two dataset scope checks."""
+    yield from iter_columns(tree, dialect)
+    # iter_columns skips stars, but customers.* still names a dataset.
+    for col in tree.find_all(exp.Column):
+        if isinstance(col.this, exp.Star) and col.table:
+            yield col
+    if dialect != PORTABLE_DIALECT:
+        return
+    # sqlglot reads NULL.x as Dot(Null, Identifier), without a Column.
+    # OSSIE_SQL_2026 has no struct access. Check the qualifier just as
+    # for "NULL".x, leaving bare values and AGG arguments to their own rules.
+    for dot in tree.find_all(exp.Dot):
+        if not isinstance(dot.expression, exp.Identifier) or dot.find_ancestor(exp.Agg):
+            continue
+        value = dot.this.unnest()
+        if isinstance(value, (exp.Null, exp.Boolean)):
+            name = value.sql(comments=False)
+        elif isinstance(value, (exp.CurrentDate, exp.CurrentTime, exp.CurrentTimestamp)):
+            name = value.sql_name()
+        else:
+            continue
+        yield exp.Column(this=dot.expression.copy(), table=exp.to_identifier(name))
+
+
 def validate_metric_scoping(data: dict) -> list[str]:
     """Validate the references in each dataset-scoped metric expression.
 
@@ -3796,11 +3821,7 @@ def validate_metric_scoping(data: dict) -> list[str]:
         undeclared: dict[str, str] = {}
         uses_source = False
         source_key = SOURCE_QUALIFIER if _uses_ossie_quoting(expression.dialect) else SOURCE_QUALIFIER.casefold()
-        # iter_columns skips every `*`; a qualified one, `customers.*`, still
-        # names a dataset or the source and is checked like any other
-        # qualified reference.
-        qualified_stars = (col for col in tree.find_all(exp.Column) if isinstance(col.this, exp.Star) and col.table)
-        for col in (*iter_columns(tree, expression.dialect), *qualified_stars):
+        for col in _scope_columns(tree, expression.dialect):
             if id(col) in inside_agg or id(col) in collation_names:
                 continue
             idents = _column_idents(col)
@@ -3971,11 +3992,7 @@ def validate_field_scoping(data: dict) -> list[str]:
         # Keyed by the qualifier as the dialect compares it, so `A.x + a.y`
         # names it once, in the spelling met first.
         qualifiers: dict[str, str] = {}
-        # iter_columns skips every `*`; a qualified one, `customers.*`, still
-        # names a dataset or the source and is checked like any other
-        # qualified reference.
-        qualified_stars = (col for col in tree.find_all(exp.Column) if isinstance(col.this, exp.Star) and col.table)
-        for col in (*iter_columns(tree, expression.dialect), *qualified_stars):
+        for col in _scope_columns(tree, expression.dialect):
             if id(col) in inside_agg or not col.table:
                 continue
             idents = _column_idents(col)
