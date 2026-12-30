@@ -377,9 +377,6 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
     if len(datasets) > 1:
         for index, table in enumerate(datasets):
             table.meta["source_prefix"] = f"{index}."
-    if generated:
-        for table in datasets:
-            table.meta["bind_fields"] = True
     # Expand each SELECT after the SELECTs within it, so that the
     # measures of its subqueries and CTEs are known.
     # Keep the logical names separate from backing columns that measure
@@ -1295,10 +1292,9 @@ def _measures(
     dataset = catalog.dataset(relation)
     if dataset is not None:
         fields: dict[str, str | None] = {}
-        if relation.meta.get("bind_fields"):
-            for f in dataset.fields or []:
-                key = normalize_name(f.name)
-                fields[key] = f.name if key not in fields else None
+        for f in dataset.fields or []:
+            key = normalize_name(f.name)
+            fields[key] = f.name if key not in fields else None
         return {m.name.lower(): _metric(m.expression, m.name, relation, fields) for m in dataset.metrics or []}
     if not relation.db and (cte := ctes.get(relation.name.lower())) is not None:
         return output.measures if (output := outputs.get(id(cte))) is not None else {}
