@@ -29,10 +29,7 @@ sources:
 - dataset: orders
   source:
     kind: table
-    identifier:
-    - {name: ANALYTICS, level: database}
-    - {name: SALES, level: schema}
-    - {name: FCT_ORDERS, level: table}
+    identifier: [ANALYTICS, SALES, FCT_ORDERS]
   columns:
     GROSS_AMOUNT: GROSS_AMT
   nonportable_extensions:
@@ -41,7 +38,4 @@ sources:
 - dataset: customers
   source:
     kind: table
-    identifier:
-    - {name: ANALYTICS, level: database}
-    - {name: SALES, level: schema}
-    - {name: DIM_CUSTOMERS, level: table}
+    identifier: [ANALYTICS, SALES, DIM_CUSTOMERS]

@@ -60,14 +60,13 @@ only the deployment differs. This serves two needs:
 
 A deployment is a standalone document that references its model through
 `semantic_model_ref`, the same pattern [mapping
-documents](../ontology/ontology.md#standalone-mapping-documents) use to
+documents](../ontology/ontology.md#mapping-documents) use to
 reference an ontology and a model. Deployments apply the same separation in
 the other direction, toward physical data.
 
 A deployment names tables, not connections. It standardizes the mapping
 document and its failure rules; connections, credentials and execution
-infrastructure stay with the consumer, as [Resolving a
-Table](../core-spec/spec.md#resolving-a-table) leaves them.
+infrastructure stay with the consumer.
 
 ## Deployment Documents
 
@@ -83,7 +82,7 @@ binding for every base dataset in it.
 | `naming` | No | How an unmapped required name resolves to a stored name: `exact` (the default), `upper`, or `lower`. See [Name Resolution](#name-resolution). |
 | `sources[]` | Yes | One source binding per base dataset in the referenced model. |
 | `sources[].dataset` | Yes | Name of a base dataset in the referenced model, exactly as the model declares it. |
-| `sources[].source` | Yes | A `source` exactly as the [core specification](../core-spec/spec.md#source) defines it, with the same resolution rules. In this version it must name a table or view. |
+| `sources[].source` | Yes | A `source` exactly as the [core specification](../core-spec/spec.md#source) defines it. In this version it must name a table or view. |
 | `sources[].columns` | No | Map from a required source column, in normalized form, to the exact stored column name. |
 | `sources[].measures` | No | Map from a required source measure, in normalized form, to the exact stored measure name. |
 | `nonportable_extensions` | No | At the root and on each binding, the same mechanism as the [core specification](../extensions/nonportable_extensions.md). Normative behaviour never depends on it. |
@@ -94,7 +93,7 @@ mapping document is recognized by `concept_mappings`, which a deployment does
 not have.
 
 `semantic_model_ref` inherits the resolution rules of the [mapping
-specification](../ontology/ontology.md#standalone-mapping-documents), not only
+specification](../ontology/ontology.md#mapping-documents), not only
 its schema: `name` is the reference's identity, and a relative `iri` resolves
 against the deployment document's own location. If the document found at `iri`
 has a different `name`, or a catalog would resolve `name` to a different
@@ -144,10 +143,7 @@ sources:
   - dataset: orders
     source:
       kind: table
-      identifier:
-        - {name: ANALYTICS, level: database}
-        - {name: SALES, level: schema}
-        - {name: FCT_ORDERS, level: table}
+      identifier: [ANALYTICS, SALES, FCT_ORDERS]
     columns:
       GROSS_AMOUNT: GROSS_AMT
     nonportable_extensions:
@@ -156,10 +152,7 @@ sources:
   - dataset: customers
     source:
       kind: table
-      identifier:
-        - {name: ANALYTICS, level: database}
-        - {name: SALES, level: schema}
-        - {name: DIM_CUSTOMERS, level: table}
+      identifier: [ANALYTICS, SALES, DIM_CUSTOMERS]
 ```
 
 Development runs on an engine that stores lower-case names, with different
@@ -196,11 +189,14 @@ A deployment binds **base datasets**: the datasets whose rows come from a
 relation outside the model.
 
 - A dataset is a **base dataset** when its `source` names a table or view: a
-  structured `kind: table` source or a string in [shorthand
-  form](../core-spec/spec.md#string-shorthand).
-- A dataset is a **derived dataset** when its `source` is a string that is not
-  table shorthand, such as a query. Its definition is part of the model's
-  semantics, not of any one environment.
+  `kind: table` source or a string that names one.
+- A dataset is a **derived dataset** when its `source` is a string that contains
+  a query. Its definition is part of the model's semantics, not of any one
+  environment.
+
+The core specification leaves the interpretation of a string
+[`source`](../core-spec/spec.md#source) to the consumer. A `kind: table` source
+is a base dataset on every consumer.
 
 A derived dataset is not bound by a deployment, and a deployment MUST NOT
 contain a binding for one. A query source reads tables by name inside its own
@@ -290,8 +286,7 @@ name and an exact stored column name deterministic:
    resolution.
 2. Map keys are required source interface names in normalized form.
 3. Map values are exact stored names. The consumer quotes them as delimited
-   identifiers, under the rule the core specification sets for [identifier
-   parts](../core-spec/spec.md#security).
+   identifiers.
 4. An unmapped name resolves to the stored member whose name exactly matches
    the normalized identifier under the deployment's `naming` policy: the
    normalized name unchanged (`exact`, the default), folded to upper case
@@ -394,10 +389,10 @@ available evidence. It never means semantic equivalence was proved.
 
 ### Stage 3 Rules
 
-- Each `sources[].source` resolves under the core specification's [table
-  resolution rules](../core-spec/spec.md#resolving-a-table), unchanged. A
-  consumer may bind leading parts from its own connection context, and must
-  reject with a diagnostic what it cannot bind or represent.
+- Each `sources[].source` names a relation as the core specification defines a
+  [`source`](../core-spec/spec.md#source). A consumer MAY supply outer names
+  that the source omits from its own connection context, and MUST reject with a
+  diagnostic a source it cannot resolve or represent.
 - A consumer MUST reject a deployment whose bindings do not all resolve within
   one execution context.
 - A consumer MUST reject, naming the dataset and member, a bound relation that
@@ -413,8 +408,7 @@ available evidence. It never means semantic equivalence was proved.
 
 - A deployment is selected by the user or by explicitly authorized tool
   configuration or policy. If more than one could apply and none was selected,
-  the consumer MUST report it and MUST NOT pick one. This mirrors the core
-  specification's rule for connections.
+  the consumer MUST report it and MUST NOT pick one.
 - A consumer MUST NOT open a connection or contact a host because a
   deployment, or a document it references, names it.
 
@@ -492,7 +486,7 @@ executable one.
 | Query, file and other source kinds in bindings | A binding names a table or view. New kinds are separate work. |
 | Expressions in the deployment | A view does this. Expressions here would be a second place to define semantics. |
 | A declared, typed source contract | The interface is inferred from expressions in this version. Declaring it with logical types and descriptions is a natural extension. |
-| System identity and OpenLineage naming | Environment, database instance, connection, execution identity and lineage namespace are different things. One `system` key would blur them. Consumers supply connection context themselves, under the core specification's resolution rules. |
+| System identity and OpenLineage naming | Environment, database instance, connection, execution identity and lineage namespace are different things. One `system` key would blur them. Consumers supply connection context themselves. |
 | Model revision and content identity | Models carry a name and a specification version only. A revision or digest belongs on the shared document reference, not on deployments alone. |
 
 ## Conformance

@@ -5195,18 +5195,27 @@ def mapping_relationship_errors(
     return errors
 
 
+# A string source that is plainly a table name: parts with no whitespace, quotes
+# or punctuation, joined by ".". Parts exclude ".", so a match runs in linear time.
+_DOTTED_NAME_PART = "[^.\\s\"'`\\[\\]();,]+"
+_DOTTED_NAME_SOURCE = re.compile(f"{_DOTTED_NAME_PART}(?:\\.{_DOTTED_NAME_PART})*")
+
+
 def dataset_is_base(dataset: dict) -> bool | None:
     """Return whether a dataset's own source names a table or view.
 
-    True is a base dataset: a structured kind table source or a string in
-    table shorthand form (deployment/deployment.md, Base and Derived
-    Datasets). False is a derived dataset, whose string source is not table
-    shorthand, such as a query. None when the shape says nothing; the model's
-    own schema reports that.
+    True is a base dataset: a kind table source or a string that is a plain
+    dotted name (deployment/deployment.md, Base and Derived Datasets). False
+    is a derived dataset, whose string source is a query. None when neither
+    can be told: the interpretation of a string is consumer-specific (spec.md,
+    Source), so one that is neither, such as a quoted name or VALUES (...), is
+    not held to the binding rules here.
     """
     source = dataset.get("source")
     if isinstance(source, str):
-        return bool(_SHORTHAND_SOURCE.fullmatch(source))
+        if _is_query_source(source):
+            return False
+        return True if _DOTTED_NAME_SOURCE.fullmatch(source) else None
     if isinstance(source, dict):
         return source.get("kind") == "table"
     return None
@@ -5273,24 +5282,18 @@ def required_source_interface(dataset: dict) -> tuple[frozenset[str], frozenset[
 
 
 def _table_source_parts(source) -> tuple[str, ...] | None:
-    """Return the identifier parts of a table source, exactly as written.
+    """Return the name parts of a table source, exactly as written.
 
-    A string in shorthand form splits on its dots; a structured kind table
-    source lists its identifier entries, each a string or an object whose
-    name is one. Any other shape, including a query string, is None.
+    A plain dotted name splits on its dots; a kind table source lists its
+    parts. Any other shape, including a query string, is None.
     """
     if isinstance(source, str):
-        if _SHORTHAND_SOURCE.fullmatch(source):
+        if _DOTTED_NAME_SOURCE.fullmatch(source):
             return tuple(source.split("."))
         return None
     if isinstance(source, dict) and source.get("kind") == "table":
-        parts = []
-        for part in as_list(source.get("identifier")):
-            name = part.get("name") if isinstance(part, dict) else part
-            if not isinstance(name, str):
-                return None
-            parts.append(name)
-        return tuple(parts) if parts else None
+        parts = as_list(source.get("identifier"))
+        return tuple(parts) if parts and all(isinstance(part, str) for part in parts) else None
     return None
 
 
@@ -5392,12 +5395,10 @@ def validate_deployment(data: dict, base: Path | None) -> list[str]:
     name a base dataset of that model, exactly as the model declares it, no
     dataset may be bound twice, every base dataset must have a binding, and a
     derived dataset must have none (deployment/deployment.md, Stage 2 Rules).
-    A binding's own source must name a table or view: a string that is not
-    table shorthand cannot be retargeted in this version, so here it is an
-    error, where the same string on a model's dataset is a warning. Where the
-    portable required source interface of a dataset can be derived, a columns
-    or measures entry that matches none of its members is a warning, the
-    first sign that the model moved on without its deployment. A derived
+    A binding's own source must name a table or view, so a query is an error
+    there. Where the portable required source interface of a dataset can be
+    derived, a columns or measures entry that matches none of its members is a
+    warning, the first sign that the model moved on without its deployment. A derived
     dataset's query whose text reads a relation this deployment retargets,
     the declared source of a base dataset bound to a different relation, is
     a warning too: the query is not retargeted, so it still reads the
@@ -5417,11 +5418,11 @@ def validate_deployment(data: dict, base: Path | None) -> list[str]:
         if not isinstance(binding, dict):
             continue
         source = binding.get("source")
-        if isinstance(source, str) and not _SHORTHAND_SOURCE.fullmatch(source):
+        if isinstance(source, str) and _is_query_source(source):
             errors.append(
-                f"[Binding] Binding for dataset '{binding.get('dataset', '<unnamed>')}' has a string "
-                f"source that is not a table name in shorthand form. A deployment binds tables and "
-                f"views; a query cannot be retargeted in this version."
+                f"[Binding] Binding for dataset '{binding.get('dataset', '<unnamed>')}' has a query "
+                f"as its source. A deployment binds tables and views; a query cannot be retargeted "
+                f"in this version."
             )
 
     model_ref = data.get("semantic_model_ref") or {}
@@ -5450,7 +5451,7 @@ def validate_deployment(data: dict, base: Path | None) -> list[str]:
         bound.add(name)
         if dataset_is_base(dataset) is False:
             errors.append(
-                f"[Binding] Dataset '{name}' is a derived dataset: its source is not a table, and a "
+                f"[Binding] Dataset '{name}' is a derived dataset: its source is a query, and a "
                 f"deployment binds base datasets only. A query cannot be retargeted in this version."
             )
             continue

@@ -71,7 +71,7 @@
         },
         "source": {
           "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/Source",
-          "description": "The relation that implements the dataset, as the core specification defines a source. In this version it must name a table or view: a structured kind table source, or a string in table shorthand form."
+          "description": "The relation that implements the dataset, as the core specification defines a source. In this version it must name a table or view: a kind table source, or a string that names a table or view."
         },
         "columns": {
           "$ref": "#/$defs/MemberMap",

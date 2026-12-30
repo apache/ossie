@@ -115,7 +115,7 @@ def test_deployment_reference_iri_and_naming_are_optional(offline, deployment_sc
     assert _VALIDATE.validate_schema(document, deployment_schema) == []
 
 
-def test_deployment_binding_accepts_shorthand_string_source(offline, deployment_schema):
+def test_deployment_binding_accepts_a_table_name_string_source(offline, deployment_schema):
     document = _deployment()
     document["sources"][0]["source"] = "dev.orders_sample"
 
@@ -289,11 +289,30 @@ def test_deployment_rejects_a_query_string_as_a_binding_source(offline, tmp_path
     assert [d for d in _errors(diagnostics) if "cannot be retargeted" in d]
 
 
-def test_deployment_accepts_a_shorthand_string_as_a_binding_source(offline, tmp_path):
+def test_deployment_accepts_a_table_name_string_as_a_binding_source(offline, tmp_path):
     deployment = _deployment()
     deployment["sources"][0]["source"] = "dev.orders_sample"
 
     assert _cross_check(tmp_path, deployment) == []
+
+
+def test_deployment_rejects_an_identifier_part_that_is_not_a_string(offline, deployment_schema):
+    document = _deployment()
+    document["sources"][0]["source"]["identifier"] = [{"name": "dev", "level": "schema"}, "orders_sample"]
+
+    assert _VALIDATE.validate_schema(document, deployment_schema) != []
+
+
+@pytest.mark.parametrize("source", ['"dev"."customers"', "VALUES (1)"])
+def test_deployment_leaves_a_consumer_specific_string_source_undecided(offline, tmp_path, source):
+    # Neither a plain table name nor a SELECT or WITH query: the consumer decides
+    # what the string is, so a binding is neither required nor rejected.
+    model = _semantic_model()
+    model["datasets"][1]["source"] = source
+    deployment = _deployment()
+
+    assert _errors(_cross_check(tmp_path, deployment, model)) == []
+    assert _errors(_cross_check(tmp_path, {**deployment, "sources": deployment["sources"][:1]}, model)) == []
 
 
 def test_deployment_warns_about_an_entry_with_no_known_dependency(offline, tmp_path):
