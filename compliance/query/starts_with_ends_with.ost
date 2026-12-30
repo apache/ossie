@@ -112,22 +112,28 @@ ORDER BY
 # ----------------------------------------------------------------------------
 # A "_", "%" or "\" in a prefix or suffix matches itself.
 # Question: For each employee of department 10, does the name with "A_",
-#   "A%" or "\" before it start with that text, and does the name with "%N"
-#   after it end with "%N"?
+#   "A%" or "\" before it start with that text, and does the name with "%N",
+#   "_G" or "\" after it end with that text?
 # Each string starts or ends with the text itself, so every value is TRUE.
 # A rewrite to LIKE that escapes "_" and "%" with "\" but has no ESCAPE
 # clause gives FALSE on an engine with no default escape character, such as
 # DuckDB, where "\" in a pattern is an ordinary character. With ESCAPE '\',
-# a rewrite that does not also escape "\" itself gives FALSE for
-# sw_backslash: the pattern "\%" then matches a literal "%", not a "\"
-# followed by any text.
+# a rewrite that does not also escape "\" itself fails sw_backslash and
+# ew_backslash: the pattern "\%" then matches a literal "%", not a "\"
+# followed by any text, and DuckDB rejects the pattern "%\", which ends with
+# the escape character. A rewrite that escapes "_" and then doubles each
+# "\" writes the suffix "_G" as "\\_G", where "_" is a wildcard again, so
+# ew_underscore is FALSE for it. The first case cannot catch this: "_G"
+# matches no name either way.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT ename,
          STARTSWITH('A_' || ename, 'A_') AS sw_underscore,
          STARTSWITH('A%' || ename, 'A%') AS sw_percent,
          STARTSWITH('\' || ename, '\') AS sw_backslash,
-         ENDSWITH(ename || '%N', '%N') AS ew_percent
+         ENDSWITH(ename || '%N', '%N') AS ew_percent,
+         ENDSWITH(ename || '_G', '_G') AS ew_underscore,
+         ENDSWITH(ename || '\', '\') AS ew_backslash
   FROM scott_model.emp
   WHERE deptno = 10
   ORDER BY ename);
@@ -137,19 +143,21 @@ SELECT
   STARTS_WITH('A_' || ename, 'A_') AS sw_underscore,
   STARTS_WITH('A%' || ename, 'A%') AS sw_percent,
   STARTS_WITH('\' || ename, '\') AS sw_backslash,
-  ENDS_WITH(ename || '%N', '%N') AS ew_percent
+  ENDS_WITH(ename || '%N', '%N') AS ew_percent,
+  ENDS_WITH(ename || '_G', '_G') AS ew_underscore,
+  ENDS_WITH(ename || '\', '\') AS ew_backslash
 FROM scott.emp
 WHERE
   deptno = 10
 ORDER BY
   ename
 |_} : string
-+--------+---------------+------------+--------------+------------+
-| ename  | sw_underscore | sw_percent | sw_backslash | ew_percent |
-+--------+---------------+------------+--------------+------------+
-| CLARK  | true          | true       | true         | true       |
-| KING   | true          | true       | true         | true       |
-| MILLER | true          | true       | true         | true       |
-+--------+---------------+------------+--------------+------------+
++--------+---------------+------------+--------------+------------+---------------+--------------+
+| ename  | sw_underscore | sw_percent | sw_backslash | ew_percent | ew_underscore | ew_backslash |
++--------+---------------+------------+--------------+------------+---------------+--------------+
+| CLARK  | true          | true       | true         | true       | true          | true         |
+| KING   | true          | true       | true         | true       | true          | true         |
+| MILLER | true          | true       | true         | true       | true          | true         |
++--------+---------------+------------+--------------+------------+---------------+--------------+
 
 # End starts_with_ends_with.ost
