@@ -313,6 +313,22 @@ def test_json_number_and_boolean_types_are_preserved() -> None:
     assert document.ai_context.missing is None
 
 
+def test_scientific_notation_preserves_both_float_and_exact_values() -> None:
+    text = (
+        '{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
+        '"nonportable_extensions":[{"vendor_name":"TEST","data":{"large":1e300,"id":9007199254740993e0}}]}'
+    )
+    model = OssieSemanticModel.from_ossie_json(text)
+    for _ in range(2):
+        data = model.nonportable_extensions[0].data
+        assert isinstance(data["large"], float)
+        assert data["large"] == 1e300
+        assert data["id"] == 9007199254740993
+        output = model.to_ossie_json()
+        assert json.loads(output, parse_float=Decimal) == json.loads(text, parse_float=Decimal)
+        model = OssieSemanticModel.from_ossie_yaml(OssieSemanticModel.from_ossie_json(output).to_ossie_yaml())
+
+
 @pytest.mark.parametrize(
     ("document_type", "document"),
     [
@@ -348,7 +364,7 @@ def test_out_of_range_decimal_is_rejected(loader, exponent: str, trap: bool) -> 
     # The same document is valid JSON and YAML. Underflow must not silently produce zero.
     text = (
         '{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
-        '"ai_context":{"value":1.0e' + exponent + '}}'
+        '"ai_context":{"value":1.0e' + exponent + "}}"
     )
     with localcontext() as context:
         context.traps[InvalidOperation] = trap
