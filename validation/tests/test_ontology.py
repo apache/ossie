@@ -758,6 +758,104 @@ def _cross_check(tmp_path, mapping_schema, mapping) -> list[str]:
     return _VALIDATE.validate_document(mapping, mapping_schema, tmp_path)
 
 
+def _mapping_cli(monkeypatch, capsys, *args):
+    argv = [str(_VALIDATE_PATH), "--schema", str(_REPO / "ontology/mapping.json"), *map(str, args)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+    return caught.value.code, capsys.readouterr().out
+
+
+def test_local_mapping_files_check_both_references(offline, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    mapping = _mapping_document()
+    del mapping["ontology_ref"]["iri"]
+    del mapping["semantic_model_ref"]["iri"]
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    path = folder / "mapping.json"
+    path.write_text(json.dumps(mapping))
+    # An explicit path is a file name relative to the working directory, without URI decoding.
+    ontology = Path("sales #1%20.json")
+    ontology.write_text(json.dumps(_sales_ontology()))
+    model = Path("model.yaml")
+    model.write_text(yaml.safe_dump(_sales_model()))
+    args = ["--ontology-file", ontology, "--semantic-model-file", model, "--", path]
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 0 and "skipped" not in output
+    assert path.read_text() == json.dumps(mapping)
+
+    entry = mapping["concept_mappings"][0]
+    entry["concept"] = "RetiredOrder"
+    entry["object_mappings"][0]["expression"] = "orders.missing"
+    path.write_text(json.dumps(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1
+    assert "RetiredOrder" in output and "orders.missing" in output
+    code, output = _mapping_cli(monkeypatch, capsys, path)
+    assert code == 0 and output.count("cross-document checks for") == 2
+
+
+def test_local_mapping_files_leave_the_other_reference_alone(offline, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    mapping = _write_mapping_set(folder)
+    del mapping["ontology_ref"]["iri"]
+    mapping["concept_mappings"][0]["object_mappings"][0]["expression"] = "orders.missing"
+    path = folder / "mapping.yaml"
+    path.write_text(yaml.safe_dump(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, path, "--ontology-file", folder / "sales.ontology.yaml")
+    assert code == 1 and "orders.missing" in output and "skipped" not in output
+
+    del mapping["semantic_model_ref"]["iri"]
+    path.write_text(yaml.safe_dump(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, path, "--semantic-model-file", folder / "sales.semantic_model.yaml")
+    assert code == 1 and "orders.missing" in output
+    assert "cross-document checks for ontology_ref skipped" in output
+
+
+def test_local_mapping_files_validate_name_schema_and_file(offline, tmp_path, monkeypatch, capsys):
+    mapping = _mapping_document()
+    del mapping["ontology_ref"]["iri"]
+    path = tmp_path / "mapping.yaml"
+    _write_mapping_set(tmp_path, mapping=mapping)
+    path.write_text(yaml.safe_dump(mapping))
+    ontology = tmp_path / "local.json"
+    args = [path, "--ontology-file", ontology]
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1 and "does not resolve" in output
+    code, output = _mapping_cli(monkeypatch, capsys, path, "--ontology-file", tmp_path)
+    assert code == 1 and "regular file" in output
+    ontology.write_text(json.dumps({**_sales_ontology(), "name": "other"}))
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1 and "is named 'other'" in output
+    ontology.write_text('{"name":"sales"}')
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1 and "does not validate against ontology/ontology.json" in output
+
+
+@pytest.mark.parametrize("flag", ["--ontology-file", "--semantic-model-file"])
+def test_local_mapping_files_reject_ambiguous_arguments(offline, tmp_path, monkeypatch, capsys, flag):
+    mapping = _write_mapping_set(tmp_path)
+    path = tmp_path / "mapping.json"
+    path.write_text(json.dumps(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, path, flag, "ignored.yaml")
+    assert code == 1 and "already has an iri" in output
+    for args in ([flag], [flag, ""], [flag, "--report"], [flag, "a", flag, "b"], [flag, "a", path]):
+        code, output = _mapping_cli(monkeypatch, capsys, path, *args)
+        assert code == 1 and output.strip() == _VALIDATE.USAGE
+
+
+def test_local_mapping_files_require_a_mapping(offline, tmp_path, monkeypatch, capsys):
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(_sales_model()))
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model), "--ontology-file", "sales.yaml"])
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+    assert caught.value.code == 1
+    assert "standalone mapping" in capsys.readouterr().out
+
+
 def test_split_flights_mapping_cross_checks_against_its_documents(offline, mapping_schema):
     mapping = yaml.safe_load((_REPO / "examples/flights.mapping.yaml").read_text())
 

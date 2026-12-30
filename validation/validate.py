@@ -69,7 +69,9 @@ a link mapping names one at the level its arity calls for, and every
 dataset.field an expression names is a declared field of the model, identifiers
 compared as expression_language.md compares them. An expression alone can map a
 value type or an entity with a simple identifier. A referenced document is
-checked against its own schema first.
+checked against its own schema first. For a single mapping document,
+--ontology-file and --semantic-model-file supply local paths for references
+without an iri. These paths are relative to the working directory.
 
 nonportable_extensions payloads are not interpreted unless a vendor is named.
 With --vendor NAME the entries of a semantic model or a mapping document carrying
@@ -94,6 +96,7 @@ unchanged.
 
 Usage:
     python validation/validate.py [--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]
+    python validation/validate.py --schema ontology/mapping.json [--ontology-file PATH] [--semantic-model-file PATH] <mapping>
     python validation/validate.py --help
     python validation/validate.py --version
     python validation/validate.py <file> --schema ontology/ontology.json
@@ -4700,36 +4703,41 @@ def resolve_document_reference(reference: dict, base: Path | None, label: str) -
             ]
         path = base / path
 
+    return _read_referenced_document(path, label, name, f"iri '{iri}'")
+
+
+def _read_referenced_document(path: Path, label: str, name: str, source: str) -> tuple[dict | None, list[str]]:
+    """Read a local file after resolving its IRI or taking a literal path from the CLI."""
     try:
         if not stat.S_ISREG(path.stat().st_mode):
-            return None, [f"[Reference] {label} iri '{iri}' does not name a regular file"]
+            return None, [f"[Reference] {label} {source} does not name a regular file"]
         text = path.read_text(encoding="utf-8")
     except OSError as e:
-        return None, [f"[Reference] {label} iri '{iri}' does not resolve: {e.strerror or e}"]
+        return None, [f"[Reference] {label} {source} does not resolve: {e.strerror or e}"]
     except UnicodeDecodeError:
-        return None, [f"[Reference] {label} iri '{iri}' is not valid UTF-8 text"]
+        return None, [f"[Reference] {label} {source} is not valid UTF-8 text"]
     except UnicodeEncodeError:
         # A lone surrogate, from a \ud800 escape in the iri, cannot name a file.
-        return None, [f"[Reference] {label} iri '{iri}' is not a valid file name"]
+        return None, [f"[Reference] {label} {source} is not a valid file name"]
     except ValueError:
         # A path with an embedded NUL, from %00 in the iri, is rejected before it is opened,
         # in words that vary across Python versions.
-        return None, [f"[Reference] {label} iri '{iri}' does not resolve: embedded null byte"]
+        return None, [f"[Reference] {label} {source} does not resolve: embedded null byte"]
     try:
         document = _load_document(text, path)
     except ValueError as e:
-        return None, [f"[Reference] {label} iri '{iri}' is not valid JSON: {e}"]
+        return None, [f"[Reference] {label} {source} is not valid JSON: {e}"]
     except yaml.YAMLError as e:
-        return None, [f"[Reference] {label} iri '{iri}' is not valid YAML: {str(e).split(chr(10))[0]}"]
+        return None, [f"[Reference] {label} {source} is not valid YAML: {str(e).split(chr(10))[0]}"]
     except RecursionError:
-        return None, [f"[Reference] {label} iri '{iri}' is too deeply nested to parse"]
+        return None, [f"[Reference] {label} {source} is too deeply nested to parse"]
     if not isinstance(document, dict):
-        return None, [f"[Reference] {label} iri '{iri}' does not hold a document"]
+        return None, [f"[Reference] {label} {source} does not hold a document"]
 
     errors = []
     if document.get("name") != name:
         errors.append(
-            f"[Reference] {label} names '{name}' but the document at iri '{iri}' is named '{document.get('name', '<unnamed>')}'"
+            f"[Reference] {label} names '{name}' but the document at {source} is named '{document.get('name', '<unnamed>')}'"
         )
     return document, errors
 
@@ -4767,8 +4775,9 @@ def schema_checked_document(
     if not schema_errors:
         return document, []
     first = schema_errors[0].removeprefix("[Schema] ")
+    source = f"file '{iri}'" if isinstance(iri, Path) else f"iri '{iri}'"
     return None, [
-        f"[Reference] {label} iri '{iri}' does not validate against {schema_file} "
+        f"[Reference] {label} {source} does not validate against {schema_file} "
         f"({len(schema_errors)} error(s), the first at {first}), so its {half} are not checked"
     ]
 
@@ -4850,7 +4859,7 @@ class OntologyRelationships:
         return len(roles) == 1 and isinstance(roles[0], dict) and self.is_value_type(roles[0].get("concept"))
 
 
-def validate_mapping(data: dict, base: Path | None) -> list[str]:
+def validate_mapping(data: dict, base: Path | None, *, local_files: Mapping[str, Path] | None = None) -> list[str]:
     """Cross-check a mapping document against the two documents it references.
 
     ontology_ref and semantic_model_ref must name the documents they point at,
@@ -4882,20 +4891,24 @@ def validate_mapping(data: dict, base: Path | None) -> list[str]:
         return []
 
     errors = []
-    ontology_ref = data.get("ontology_ref") or {}
-    model_ref = data.get("semantic_model_ref") or {}
-    ontology, diagnostics = resolve_document_reference(ontology_ref, base, "ontology_ref")
-    errors.extend(diagnostics)
-    ontology, diagnostics = schema_checked_document(
-        ontology, "ontology/ontology.json", "ontology_ref", ontology_ref.get("iri"), "concepts"
-    )
-    errors.extend(diagnostics)
-    model, diagnostics = resolve_document_reference(model_ref, base, "semantic_model_ref")
-    errors.extend(diagnostics)
-    model, diagnostics = schema_checked_document(
-        model, "core-spec/ossie-schema.json", "semantic_model_ref", model_ref.get("iri"), "fields"
-    )
-    errors.extend(diagnostics)
+
+    def referenced_document(label: str, schema_file: str, half: str) -> dict | None:
+        reference = data.get(label) or {}
+        path = local_files.get(label) if local_files else None
+        if path is None:
+            document, diagnostics = resolve_document_reference(reference, base, label)
+        else:
+            if "iri" in reference:
+                errors.append(f"[Reference] {label} already has an iri, cannot supply a local file")
+                return None
+            document, diagnostics = _read_referenced_document(path, label, reference.get("name"), f"file '{path}'")
+        errors.extend(diagnostics)
+        document, diagnostics = schema_checked_document(document, schema_file, label, path or reference.get("iri"), half)
+        errors.extend(diagnostics)
+        return document
+
+    ontology = referenced_document("ontology_ref", "ontology/ontology.json", "concepts")
+    model = referenced_document("semantic_model_ref", "core-spec/ossie-schema.json", "fields")
 
     # Too old, not missing: validate_document already warned about that.
     if model is not None and not SQLGLOT_AVAILABLE and not SQLGLOT_TOO_OLD:
@@ -5585,7 +5598,8 @@ def format_portability_report(report: PortabilityReport) -> list[str]:
 VERSION = "0.3.0.dev0"
 USAGE = (
     "Usage: python validation/validate.py [--help] [--version] "
-    "[--schema <schema_file>] [--vendor <name>]... [--report] [--] <file> [<file> ...]"
+    "[--schema <schema_file>] [--vendor <name>]... [--report] "
+    "[--ontology-file PATH] [--semantic-model-file PATH] [--] <file> [<file> ...]"
 )
 
 
@@ -5643,12 +5657,15 @@ def validate_document(
     schema: dict,
     base: Path | None = None,
     vendors: Mapping[str, VendorValidator] | None = None,
+    *,
+    local_files: Mapping[str, Path] | None = None,
 ) -> list[str]:
     """Run every check on a parsed document and return the diagnostics.
 
     base is the directory the document was read from. A mapping document
     follows its relative references from there, and without it those checks
-    are skipped with a warning. vendors maps a vendor token to its validator;
+    are skipped with a warning. local_files maps name-only reference keys to
+    caller-supplied paths. vendors maps a vendor token to its validator;
     the nonportable_extensions of those vendors are handed to it, once the other
     checks have passed, and the rest are left alone.
     """
@@ -5680,7 +5697,10 @@ def validate_document(
     if clean() and isinstance(data, dict) and "concepts" in data:
         errors.extend(validate_ontology(data))
     if clean() and isinstance(data, dict) and "concept_mappings" in data:
-        errors.extend(validate_mapping(data, base))
+        if local_files:
+            errors.extend(validate_mapping(data, base, local_files=local_files))
+        else:
+            errors.extend(validate_mapping(data, base))
     # A validator is promised a document the checks above accepted; a warning
     # from them does not withhold it.
     if vendors and clean() and isinstance(data, dict):
@@ -5694,6 +5714,8 @@ def validate_file(
     schema: dict,
     vendors: Mapping[str, VendorValidator] | None = None,
     report: bool = False,
+    *,
+    local_files: Mapping[str, Path] | None = None,
 ) -> bool:
     """Validate one document, print its report and return True if it passed.
 
@@ -5722,7 +5744,13 @@ def validate_file(
         return False
 
     try:
-        errors = validate_document(data, schema, yaml_path.parent, vendors)
+        if local_files:
+            if not isinstance(data, dict) or "concept_mappings" not in data:
+                print("Error: local reference files require a standalone mapping document")
+                return False
+            errors = validate_document(data, schema, yaml_path.parent, vendors, local_files=local_files)
+        else:
+            errors = validate_document(data, schema, yaml_path.parent, vendors)
     except Exception as e:
         # A check that raises on this document is a bug in the validator, not in the
         # model. Report it like any other failure so the remaining files still run,
@@ -5778,6 +5806,7 @@ def main():
         sys.exit(1)
 
     paths: list[Path] = []
+    local_files: dict[str, Path] = {}
     schema_arg: str | None = None
     vendor_names: list[str] = []
     report = False
@@ -5790,6 +5819,12 @@ def main():
         elif arg == "--version":
             print(f"Ossie Semantic Model Validator {VERSION}")
             sys.exit(0)
+        elif arg in ("--ontology-file", "--semantic-model-file"):
+            label = "ontology_ref" if arg == "--ontology-file" else "semantic_model_ref"
+            if not args or not args[0] or args[0].startswith("-") or label in local_files:
+                print(USAGE)
+                sys.exit(1)
+            local_files[label] = Path(args.pop(0))
         elif arg == "--schema":
             if not args or not args[0] or args[0].startswith("-") or schema_arg is not None:
                 print(USAGE)
@@ -5810,7 +5845,7 @@ def main():
             sys.exit(1)
         else:
             paths.append(Path(arg))
-    if not paths:
+    if not paths or (local_files and len(paths) != 1):
         print(USAGE)
         sys.exit(1)
 
@@ -5838,7 +5873,7 @@ def main():
     for yaml_path in paths:
         if len(paths) > 1:
             print(f"== {yaml_path}")
-        if not validate_file(yaml_path, schema, vendors, report):
+        if not validate_file(yaml_path, schema, vendors, report, local_files=local_files):
             failed += 1
 
     if len(paths) > 1:
