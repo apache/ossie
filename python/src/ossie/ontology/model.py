@@ -21,7 +21,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Protocol, get_args
+from typing import Any, Literal, Protocol, get_args
 
 from ossie.models import (
     OssieAIContext,
@@ -260,6 +260,12 @@ class Concept:
     @property
     def identify_by(self) -> dict[str, Relationship]:
         return dict(self._identify_by)
+
+    @property
+    def identifier(self) -> Identifier | None:
+        """This concept's own identifier, not inherited ones, or None."""
+        relationships = tuple(self._identify_by.values())
+        return Identifier(self, relationships) if relationships else None
 
     @property
     def derived_by(self) -> list[Formula]:
@@ -505,6 +511,18 @@ class Role:
 
     def __hash__(self) -> int:
         return hash((self._part_of, self._player, self._name, self._idx))
+
+
+@dataclass(frozen=True)
+class Identifier:
+    """The relationships a concept's `identify_by` lists."""
+
+    concept: Concept
+    relationships: tuple[Relationship, ...]
+
+    @property
+    def compound(self) -> bool:
+        return len(self.relationships) > 1
 
 
 # ---------------------------------------------------------------------------
@@ -966,6 +984,9 @@ class SemanticModel:
 # ---------------------------------------------------------------------------
 
 
+QuotedReference = Literal["bare", "qualified"]
+
+
 @dataclass
 class ObjectMapping:
     """Maps to objects of some concept — either a direct `expression` (value
@@ -982,6 +1003,8 @@ class ObjectMapping:
     concept: Concept | None = None
     expression: DatasetField | Formula | None = None
     referent_mappings: list[ReferentMapping] | None = None
+    # Quoting belongs to this reference. The same field can also be used unquoted.
+    quoted_reference: QuotedReference | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         has_expr = self.expression is not None
@@ -1004,6 +1027,8 @@ class ReferentMapping:
     relationship: Relationship
     expression: DatasetField | Formula | None = None
     referent_mappings: list[ReferentMapping] | None = None
+    # Quoting belongs to this reference. The same field can also be used unquoted.
+    quoted_reference: QuotedReference | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         has_expr = self.expression is not None
@@ -1198,6 +1223,20 @@ class OntologyComponent:
             return rel
 
         return None
+
+    def lookup_mapping_relationship(self, concept: Concept, name: str) -> Relationship | None:
+        """Resolve a link or referent mapping, preserving literal and direct matches."""
+        rel = self.lookup_concept_relationship(concept, name)
+        if rel is not None or name.count(".") != 1:
+            return rel
+
+        # A qualifier can name a concept that inherits the relationship.
+        # Start there so a descendant's override cannot change the binding.
+        qualifier, local_name = name.split(".")
+        owner = self.lookup_concept(qualifier)
+        if owner is None or not self._relationship_in_scope(concept, owner):
+            return None
+        return self._lookup_literal_relationship(owner, local_name)
 
     def _lookup_literal_relationship(self, concept: Concept, name: str) -> Relationship | None:
         rel = self._relationship_name_map.get(f"{concept.name}.{name}")

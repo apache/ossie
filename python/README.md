@@ -85,7 +85,8 @@ from ossie.ontology.converter.spec_to_ossie.converter import SpecToOssieConverte
 from ossie.ontology.parser import OssieParser
 ```
 
-`OssieParser().parse(path)` reads a YAML or JSON ontology file and builds the model.
+`OssieParser().parse(path)` reads a YAML or JSON ontology file, given as a `str` or a
+`pathlib.Path`, and builds the model.
 `SpecToOssieConverter` builds it from an `OssieOntologyModel`, and
 `OssieToSpecConverter` writes it back. `OntologyReasoner` (`ossie.ontology.reasoner`)
 answers which relationships identify a concept and how concepts sit in the type
@@ -95,6 +96,11 @@ hierarchy.
 an AST by default. To keep formulas as raw text instead, pass the plain
 `FormulaFactory` and `MappingFormulaFactory` from `ossie.ontology.model`.
 `SpecToOssieConverter` takes the same argument and defaults the same way.
+
+Formulas and mapping expressions may call `ABS`, `CEIL` (or `CEILING`), `FLOOR`,
+`MOD`, `ROUND`, `SIGN` and `TRUNC` (or `TRUNCATE`), as in
+`ROUND(Trade.price * Trade.quantity, 2)`. Function names are upper case, like the
+keywords.
 
 When reading a field expression, the SQL parser skips `OSSIE_SQL_2026` entries
 in `nonportable_dialects`. If only opaque entries are present, it reports the

@@ -17,7 +17,7 @@
 
 # Entities identified by a bare `expression` mapping, plus a derived concept
 # that is not a subtype. Both shapes send the converter through
-# `OntologyReasoner.ref_scheme`, which no other fixture reaches:
+# `OntologyReasoner.identifiers`, which no other fixture reaches:
 #
 #   * Store is mapped with `expression:` and no `referent_mappings`, so the
 #     converter has to ask the reasoner which relationship identifies it before
