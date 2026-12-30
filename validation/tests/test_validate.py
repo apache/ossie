@@ -1394,12 +1394,57 @@ def test_flags_an_invalid_ossie_sql_2026_expression() -> None:
         'DATEDIFF("month", opened, closed_at)',
         "COALESCE(DATEDIFF(day, a, b), DaTeDiFf(/* part */ (('week')), a, b))",
         "DATEDIFF('year', opened, CAST(closed_at AS DATE))",
+        "DATEDIFF(N'day', opened, missing)",
+        "DATEDIFF(n'day', opened, missing)",
+        "DATEDIFF(-'day', opened, missing)",
+        "DATEDIFF(+'day', opened, missing)",
+        "DATEDIFF(-('day'), opened, missing)",
+        "\"DATEDIFF\"('day', opened, missing)",
+        "\"datediff\"('day', opened, missing)",
     ],
 )
 def test_portable_datediff_rejects_a_quoted_part(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
         "[SQL] ctx: DATEDIFF requires an unquoted date part"
     )
+
+
+# The default reader keeps the end field only when the first argument is a
+# bare date part, so any other first argument is rejected, quoted or not.
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF(CAST('day' AS VARCHAR), opened, missing)",
+        "DATEDIFF(COALESCE('day'), opened, missing)",
+        "DATEDIFF(1, opened, missing)",
+        "DATEDIFF(NULL, opened, missing)",
+        "DATEDIFF(DATE '2026-01-01', opened, missing)",
+        "DATEDIFF(opened, opened, missing)",
+        "DATEDIFF(fortnight, opened, missing)",
+        "DATEDIFF((day), opened, missing)",
+        "DATEDIFF(day + 0, opened, missing)",
+        "DATEDIFF(opened, missing)",
+    ],
+)
+def test_portable_datediff_requires_a_bare_date_part_first(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: DATEDIFF requires an unquoted date part"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF(WEEK, opened, missing)",
+        "DATEDIFF(\n  second /* part */,\n  opened, missing)",
+        '"DATEDIFF"(day, opened, missing)',
+        "DATEDIFF(dd, opened, missing)",
+    ],
+)
+def test_portable_datediff_accepts_a_bare_date_part(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1410,7 +1455,6 @@ def test_portable_datediff_rejects_a_quoted_part(expression: str) -> None:
         ("DATEDIFF(month, DATE_TRUNC('month', opened), DATE '2026-02-01')", "OSSIE_SQL_2026"),
         ("'DATEDIFF(''day'', a, b)'", "OSSIE_SQL_2026"),
         ("x /* DATEDIFF('day', a, b) */ + 1", "OSSIE_SQL_2026"),
-        ("\"DATEDIFF\"('day', a, b)", "OSSIE_SQL_2026"),
         ("DATEDIFF", "OSSIE_SQL_2026"),
         ("custom.DATEDIFF('day', a, b)", "OSSIE_SQL_2026"),
         ("DATEDIFF('day', opened, closed_at)", "ANSI_SQL"),
@@ -1422,10 +1466,21 @@ def test_datediff_quoted_part_check_is_limited_to_the_portable_call(expression: 
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-def test_a_quoted_datediff_part_cannot_hide_an_undeclared_end_field() -> None:
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "MAX(DATEDIFF('day', opened, missing))",
+        "MAX(DATEDIFF(N'day', opened, missing))",
+        "MAX(DATEDIFF(-'day', opened, missing))",
+        "MAX(\"DATEDIFF\"('day', opened, missing))",
+        "MAX(DATEDIFF(CAST('day' AS VARCHAR), opened, missing))",
+        "MAX(DATEDIFF(opened, opened, missing))",
+    ],
+)
+def test_a_datediff_part_cannot_hide_an_undeclared_end_field(expression: str) -> None:
     document = _orders_with(
         fields=[_field("opened")],
-        metrics=[{"name": "duration", "expression": {"sql": "MAX(DATEDIFF('day', opened, missing))"}}],
+        metrics=[{"name": "duration", "expression": {"sql": expression}}],
     )
     assert _VALIDATE.validate_sql(document) == [
         "[SQL] Metric 'orders.duration' in model 'm' (OSSIE_SQL_2026): DATEDIFF requires an unquoted date part"

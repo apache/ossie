@@ -2306,19 +2306,25 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
                 return f"[SQL] {context}: a window frame bound must be CURRENT ROW or end in PRECEDING or FOLLOWING"
 
     # In the default reader DATEDIFF('day', opened, missing) can hide
-    # 'missing' in the unit slot. Check the spelling before normalization.
+    # 'missing' in the unit slot. iter_columns reads it back only when the
+    # first argument is a bare date part, so require one word that names a
+    # part, then a comma. sqlglot reads a quoted "DATEDIFF" as the same call.
     for i, token in enumerate(tokens):
-        if token.token_type != TokenType.VAR or token.text.upper() != "DATEDIFF":
+        if token.token_type not in (TokenType.VAR, TokenType.IDENTIFIER) or token.text.upper() != "DATEDIFF":
             continue
         if i and tokens[i - 1].token_type == TokenType.DOT:
             continue
-        part = i + 1
-        if part >= len(tokens) or tokens[part].token_type != TokenType.L_PAREN:
+        if i + 1 >= len(tokens) or tokens[i + 1].token_type != TokenType.L_PAREN:
             continue
-        # Parentheses around the first argument do not unquote it.
-        while part < len(tokens) and tokens[part].token_type == TokenType.L_PAREN:
-            part += 1
-        if part < len(tokens) and tokens[part].token_type in (TokenType.STRING, TokenType.IDENTIFIER):
+        part = tokens[i + 2] if i + 2 < len(tokens) else None
+        after = tokens[i + 3] if i + 3 < len(tokens) else None
+        if (
+            part is None
+            or part.token_type != TokenType.VAR
+            or not is_date_part_name(part.text)
+            or after is None
+            or after.token_type != TokenType.COMMA
+        ):
             return f"[SQL] {context}: DATEDIFF requires an unquoted date part"
 
     # sqlglot supplies the separator in "x BETWEEN 1 5". Each predicate,
