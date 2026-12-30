@@ -250,6 +250,11 @@ def _model_min_length(annotation: Any, metadata: list) -> int | None:
     return None
 
 
+def _model_pattern(metadata: list) -> str | None:
+    """Return the `pattern` a string model field enforces."""
+    return next((item.pattern for item in metadata if getattr(item, "pattern", None) is not None), None)
+
+
 def _model_distinct(annotation: Any, metadata: list) -> bool:
     """Whether a model field rejects repeated items, mirroring `uniqueItems`.
 
@@ -297,7 +302,7 @@ def _defined_elsewhere(prop: dict) -> bool:
     ],
 )
 def test_models_mirror_the_schema_properties(schema_name: str, models: dict[str, type], open_objects: set[str]) -> None:
-    """Each object node maps to a model with the same properties, required set, string lengths and strictness.
+    """Each object node maps to a model with the same properties, required set, string lengths, patterns and strictness.
 
     The root node is keyed by "". Comparing the property names catches a field added to
     the schema but not the model, and vice versa.
@@ -335,6 +340,7 @@ def test_models_mirror_the_schema_properties(schema_name: str, models: dict[str,
             assert _model_min_length(field.annotation, field.metadata) == _schema_min_length(prop, schema["$defs"]), (
                 f"{model.__name__}.{name}"
             )
+            assert _model_pattern(field.metadata) == prop.get("pattern"), f"{model.__name__}.{name}"
             assert _model_distinct(field.annotation, field.metadata) == prop.get("uniqueItems", False), f"{model.__name__}.{name}"
 
 
@@ -382,6 +388,18 @@ def test_concept_mapping_lists_cannot_be_empty(data: dict) -> None:
 )
 def test_empty_strings_are_rejected(model: type, data: dict) -> None:
     with pytest.raises(ValidationError, match="at least 1 character"):
+        model.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (OssieConceptComponent, {"name": "hr.Person", "type": "EntityType"}),
+        (OssieOntologyRelationship, {"name": "home.city", "verbalizes": ["{Person} lives in {City}"]}),
+    ],
+)
+def test_dotted_names_are_rejected(model: type, data: dict) -> None:
+    with pytest.raises(ValidationError, match="should match pattern"):
         model.model_validate(data)
 
 

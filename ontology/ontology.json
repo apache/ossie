@@ -74,7 +74,8 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "description": "Unique name of the concept defined by this component"
+          "pattern": "^[^.]*$",
+          "description": "Unique name of the concept defined by this component; must not contain '.', which separates a concept from a relationship in a reference"
         },
         "type": {
           "$ref": "#/$defs/ConceptType"
@@ -148,7 +149,8 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "description": "Name of the relationship"
+          "pattern": "^[^.]*$",
+          "description": "Name of the relationship; must not contain '.', which separates a concept from a relationship in a reference"
         },
         "description": {
           "type": "string",

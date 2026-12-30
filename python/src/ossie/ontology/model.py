@@ -1124,6 +1124,12 @@ class OntologyObserver(Protocol):
     def on_require_added(self, require: Formula) -> None: ...
 
 
+def _check_no_dot(kind: str, name: str) -> None:
+    """Reject a name with a `.`, which separates concept and relationship in `Person.earns`."""
+    if "." in name:
+        raise ValueError(f"{kind} name '{name}' must not contain '.'")
+
+
 class OntologyComponent:
     """Structural container for concepts, relationships, constraints, and rules.
     Document-level metadata (name, description, ai_context) lives on OssieOntology.
@@ -1152,6 +1158,7 @@ class OntologyComponent:
             observer.on_require_added(require)
 
     def add_concept(self, concept: Concept) -> None:
+        _check_no_dot("Concept", concept.name)
         if concept.name in self._concept_name_map:
             raise ValueError(f"Concept '{concept.name}' already exists in the ontology")
         self._concepts.append(concept)
@@ -1160,6 +1167,7 @@ class OntologyComponent:
             obs.on_concept_added(concept)
 
     def add_relationship(self, relationship: Relationship) -> None:
+        _check_no_dot("Relationship", relationship.name)
         full_name = relationship.full_name
         if full_name in self._relationship_name_map:
             raise ValueError(f"Relationship '{full_name}' already exists in the ontology")
@@ -1212,8 +1220,8 @@ class OntologyComponent:
         return None
 
     def lookup_concept_relationship(self, concept: Concept, name: str) -> Relationship | None:
-        # Preserve literal-name lookup across the entire hierarchy before
-        # interpreting a name as a qualified relationship reference.
+        # Names contain no dot, so *name* is either a relationship name, looked up
+        # through the hierarchy, or a qualified `Concept.relationship` reference.
         rel = self._lookup_literal_relationship(concept, name)
         if rel is not None:
             return rel

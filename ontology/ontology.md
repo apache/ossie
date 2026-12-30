@@ -117,7 +117,7 @@ Concepts have the following schema:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `name` | string | Yes | Unique name of this concept; must be non-empty |
+| `name` | string | Yes | Unique name of this concept; must be non-empty and must not contain `.` |
 | `type` | ConceptType | Yes | Entity type or value type |
 | `description` | string | No | Human-readable description |
 | `extends` | list | No | Names of this concept's supertypes; each must be non-empty and listed once |
@@ -164,7 +164,7 @@ Each relationship that is declared under a concept conforms to the following sch
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `name` | string | Yes | Part of the identifier for this relationship; must be non-empty |
+| `name` | string | Yes | Part of the identifier for this relationship; must be non-empty and must not contain `.` |
 | `description` | string | No | Human-readable description |
 | `multiplicity` | enum | No | Multiplicity constraint |
 | `roles` | list | No | List of additional roles in this relationship |
@@ -200,6 +200,10 @@ the relationship is identified by the string `Person.earns`. This convention nat
 expressions that navigate over the links of relationships using the “dot-join” operator in a
 manner that is familiar to object-oriented programming languages. This relationship links
 `Person` and `Salary` objects and verbalizes each link as “Person earns Salary.”
+
+Because `.` separates a concept from a relationship, neither a concept name nor a relationship name may
+contain one. Otherwise `Person.home.city` could mean a relationship named `home.city`, or `home` followed
+by `city`.
 
 #### Roles
 
@@ -467,6 +471,11 @@ An IRI does not change how a concept or relationship is referenced within its ow
 Expressions, roles, and mappings continue to use local names. The IRI serves tools that translate
 between this specification and IRI-based languages and lets multiple ontologies state that they
 refer to the same externally defined concept or relationship.
+
+A name in an external vocabulary may contain a `.`, which a concept or relationship name may not. The `iri`
+keeps the original: a property `http://hl7.org/fhir/Patient.birthDate` can be imported as a relationship named
+`birthDate` on `Patient` that carries this IRI. A source name that has no IRI can be kept in
+[`annotations`](#annotations).
 
 ### Annotations
 
@@ -767,6 +776,8 @@ though `Store` plays a role in three of the relationships.
     player, and the concept a concept mapping or object mapping maps to.
   - Breaking: each ontology map's `semantic_model` now requires its own `version`.
   - Breaking: names, IRIs, prefix IRIs and expressions can no longer be empty strings.
+  - Breaking: concept and relationship names can no longer contain `.`, which separates a concept from a
+    relationship in a reference such as `Person.earns`.
   - Breaking: `extends`, `identify_by`, `verbalizes`, and `requires` and `derived_by` wherever
     they appear, list each entry once; a repeated name or expression is no longer accepted.
   - Core ontology structure: Concepts, relationships, and business rules (requires and derived_by)
