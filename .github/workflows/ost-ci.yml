@@ -26,6 +26,7 @@ on:
       - 'ost/**'
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
+      - 'examples/gasp_saas_conformance/**'
       - 'compliance/portability/**'
       - 'python/**'
       - 'Makefile'
@@ -36,6 +37,7 @@ on:
       - 'ost/**'
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
+      - 'examples/gasp_saas_conformance/**'
       - 'compliance/portability/**'
       - 'python/**'
       - 'Makefile'
@@ -84,6 +86,10 @@ jobs:
       - name: Run compliance scripts
         run: |
           uv run --project ost ost -v -d compliance compliance/query compliance/wide_table
+
+      - name: Run GASP conformance scripts
+        run: |
+          uv run --project ost ost -v -d examples/gasp_saas_conformance examples/gasp_saas_conformance/cases
 
       - name: Run portability grader tests
         run: make compliance-test
