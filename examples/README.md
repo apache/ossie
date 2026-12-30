@@ -37,6 +37,29 @@ Semantic models are standalone documents. `version` and the model properties are
 - [`sap_business_partner.ontology.yaml`](sap_business_partner.ontology.yaml) and [`sap_business_partner.semantic_model.yaml`](sap_business_partner.semantic_model.yaml) are the ontology and semantic model for the SAP example.
 - [`people.ontology.yaml`](people.ontology.yaml), [`people.semantic_model.yaml`](people.semantic_model.yaml), and [`people.mapping.yaml`](people.mapping.yaml) are a small HR example: employees, departments, a reporting line where `Employee` plays both roles, and employee exits.
 
+## Supplier fulfillment and over-receipt review
+
+For a given supplier, how much of the confirmed order quantity scheduled for
+receipt in November was received and accepted? Which lines exceeded a 5%
+over-receipt tolerance? The [semantic model](procurement_fulfillment.semantic_model.yaml)
+uses the planned receipt date to select order lines. The
+[ontology](procurement_fulfillment.ontology.yaml) identifies suppliers and order
+lines, and the [mapping](procurement_fulfillment.mapping.yaml) relates them to
+the model's fields.
+
+The [executable example](procurement_fulfillment.ost) uses synthetic orders
+for one item in the same unit. The two eligible lines have **145 units accepted
+out of 150 ordered (96.67%)**. Line B accounts for 55 accepted units against
+50 ordered. It exceeds the example tolerance and still contributes to the
+supplier total. Checking the quantities and row count alongside the percentage
+catches a join that duplicates both sides of the ratio.
+
+Run the example from the repository root:
+
+```sh
+uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost
+```
+
 ## Validation
 
 From the repository root:
