@@ -556,6 +556,12 @@ def _load_document(text: str, path: Path):
 # Resolve those URLs onto files in this checkout only when a reference needs
 # them. The decorator parses and caches each retrieved schema across calls.
 _REPO_ROOT = Path(__file__).parent.parent.resolve()
+# Scoped to a single path segment for the ref: rvery ref this project
+# writes ("main", or a release tag like "apache-ossie-0.3.0-incubating")
+# is one segment. A ref containing its own "/" (a branch like "release/0.3") would
+# # be misread as a shorte ref plus a dummy leading path component; this is_file()
+# # check below turns that into a clean NoSuchResource instead of a FileNotFoundError
+# crash, rather than silently misresolving it (#1057 review).
 _RAW_URL_RE = re.compile(r"^https://raw\.githubusercontent\.com/apache/ossie/[^/]+/")
 _SCHEMA_BASES = ("https://github.com/apache/ossie/",)
 
@@ -565,7 +571,7 @@ def _retrieve_local_schema(uri: str) -> str:
     """Read a referenced Ossie schema from this checkout."""
     match = _RAW_URL_RE.match(uri)
     if match:
-        rel = uri[match.end():]
+        rel = uri[match.end() :]
     else:
         rel = next(
             (uri[len(base) :] for base in _SCHEMA_BASES if uri.startswith(base)),
@@ -573,7 +579,7 @@ def _retrieve_local_schema(uri: str) -> str:
         )
     if rel is not None:
         path = (_REPO_ROOT / rel).resolve()
-        if path.is_relative_to(_REPO_ROOT):
+        if path.is_relative_to(_REPO_ROOT) and path.is_file():
             return path.read_text(encoding="utf-8")
     raise NoSuchResource(ref=uri)
 
