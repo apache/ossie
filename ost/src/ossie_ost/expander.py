@@ -401,6 +401,12 @@ def expand(sql: str, catalog: Catalog, *, generated: bool = False) -> str:
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
     _drop_unread_source_columns(tree)
+    if generated:
+        # PostgreSQL reads these names as special values. Quote both
+        # the aliases we introduced and the columns that read them.
+        for node in tree.walk(prune=lambda n: n.meta.get("opaque_sql", False)):
+            if isinstance(node, exp.Identifier) and node.name.upper() in {"CURRENT_SCHEMA", "SYSTEM_USER"}:
+                node.set("quoted", True)
     return tree.sql(dialect=Sql, pretty=True)
 
 
@@ -475,6 +481,7 @@ def _replace_views(tree: exp.Expression, catalog: Catalog, path: list[str]) -> N
         if name in path:
             raise ValueError(f"view {name} reads itself")
         query = _parse(view)
+        query.meta["opaque_sql"] = True
         for node in query.walk():
             if is_metric_construct(node):
                 raise ValueError("view expander does not support METRIC yet: " + node.sql(dialect=Sql))
@@ -1490,6 +1497,8 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
             alias = alias.copy()
         while isinstance(tree, exp.Subquery) and tree.is_wrapper:
             tree = tree.this
+        # A source query belongs to the database, including any SQL value functions.
+        tree.meta["opaque_sql"] = True
         return exp.Subquery(this=tree, alias=alias)
     try:
         source = exp.to_table(dataset.source)
@@ -1711,6 +1720,8 @@ def _metric(expression: OssieExpression, name: str, relation: exp.Table) -> exp.
         portable = expression_dialect(expression) is None
     except ValueError as e:
         return e
+    if not portable:
+        tree.meta["opaque_sql"] = True
     # expression_language.md, Metric Definition: an OSSIE_SQL_2026
     # expression MUST NOT call METRIC, since a metrics entry already marks
     # its expression as a measure. The name is reserved there only, so an
