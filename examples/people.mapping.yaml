@@ -73,14 +73,14 @@ concept_mappings:
       - object_mapping:
           referent_mappings:
             - relationship: nr
-              expression: "EMPLOYEE.EMPLOYEE_ID WHERE ( EMPLOYEE.MANAGER_ID IS NOT NULL )"
+              expression: "CASE WHEN EMPLOYEE.MANAGER_ID IS NOT NULL THEN EMPLOYEE.EMPLOYEE_ID END"
         children:
           - relationship: reports_to
             object_mapping:
               concept: Employee
               referent_mappings:
                 - relationship: nr
-                  expression: "EMPLOYEE.MANAGER_ID WHERE ( EMPLOYEE.MANAGER_ID IS NOT NULL )"
+                  expression: "CASE WHEN EMPLOYEE.MANAGER_ID IS NOT NULL THEN EMPLOYEE.MANAGER_ID END"
 
   - concept: ExitEvent
     object_mappings:
@@ -99,7 +99,7 @@ concept_mappings:
             - relationship: employee
               referent_mappings:
                 - relationship: nr
-                  expression: "EMPLOYEE_EXIT.EMPLOYEE_ID WHERE ( EMPLOYEE_EXIT.REGRETTABLE == TRUE )"
+                  expression: "CASE WHEN EMPLOYEE_EXIT.REGRETTABLE = TRUE THEN EMPLOYEE_EXIT.EMPLOYEE_ID END"
             - relationship: exit_date
-              expression: "EMPLOYEE_EXIT.EXIT_DATE WHERE ( EMPLOYEE_EXIT.REGRETTABLE == TRUE )"
+              expression: "CASE WHEN EMPLOYEE_EXIT.REGRETTABLE = TRUE THEN EMPLOYEE_EXIT.EXIT_DATE END"
         relationship: regrettable

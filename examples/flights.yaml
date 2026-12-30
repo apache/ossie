@@ -886,12 +886,12 @@ ontology_mappings:
     - object_mapping:
         referent_mappings:
         - relationship: id
-          expression: FLIGHT.id WHERE ( FLIGHT.diverted == TRUE )
+          expression: CASE WHEN FLIGHT.diverted = TRUE THEN FLIGHT.id END
       relationship: diverted
     - object_mapping:
         referent_mappings:
         - relationship: id
-          expression: FLIGHT.id WHERE ( FLIGHT.cancelled == TRUE )
+          expression: CASE WHEN FLIGHT.cancelled = TRUE THEN FLIGHT.id END
       relationship: canceled
     - object_mapping:
         referent_mappings:
