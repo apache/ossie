@@ -43,7 +43,9 @@ FROM scott.dept
 |        100 |        100 |        100 |
 +------------+------------+------------+
 
-# Unary signs bind before multiplication, which binds before addition.
+# Multiplication and unary signs bind before addition.
+# This case only partially covers E39: moving the sign after multiplication
+# gives the same numeric result, so it cannot distinguish those precedences.
 executeExpand(
   SELECT deptno,
          -deptno * 2 + 5 AS negative,
