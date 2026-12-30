@@ -218,3 +218,19 @@ def test_multiple_inheritance_relationship_lookup(relationship_model, name, expe
     expected_rel = relationships[expected] if expected is not None else None
 
     assert actual is expected_rel
+
+
+def test_qualified_inherited_mapping_starts_at_the_named_ancestor(relationship_model):
+    ontology, concepts, relationships = relationship_model
+    preferred = concepts["PreferredCustomer"]
+    customer = concepts["Customer"]
+    string = ontology.lookup_concept("String")
+    assert string is not None
+    local = Relationship(name="nr", container=preferred, relates=[(string, None)])
+    ontology.add_relationship(local)
+
+    assert ontology.lookup_mapping_relationship(preferred, "nr") is local
+    assert ontology.lookup_mapping_relationship(preferred, "Customer.nr") is relationships["BusinessPartner.nr"]
+    assert ontology.lookup_mapping_relationship(concepts["CustOrder"], "Customer.nr") is None
+    assert ontology.lookup_mapping_relationship(customer, "Customer.missing") is None
+    assert ontology.lookup_concept_relationship(customer, "Customer.nr") is None
