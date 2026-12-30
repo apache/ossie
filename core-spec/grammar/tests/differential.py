@@ -24,7 +24,7 @@ Run explicitly from the repository root with Java 11+ on PATH:
 """
 
 import pytest
-from test_expression_grammar import REPO, example_expressions, lines, parse
+from test_expression_grammar import REPO, VALIDATOR_DIFFERENCES, example_expressions, lines, parse
 
 
 @pytest.fixture
@@ -57,18 +57,9 @@ def test_shared_expression(ossie, validate_expression, text, accepted):
     assert (not errors, diagnostic is None) == (accepted, accepted), (errors, diagnostic)
 
 
-# Record current differences pending a decision on portable syntax. Removing a
-# modifier or ordering clause can change the result. Controls only isolate syntax.
-@pytest.mark.parametrize(
-    ("text", "control"),
-    [
-        ("COUNT(source.*)", "COUNT(*)"),
-        ("FIRST_VALUE(x) IGNORE NULLS OVER (ORDER BY d)", "FIRST_VALUE(x) OVER (ORDER BY d)"),
-        ("LAST_VALUE(x) RESPECT NULLS OVER (ORDER BY d)", "LAST_VALUE(x) OVER (ORDER BY d)"),
-        ("STRING_AGG(x, ',' ORDER BY y)", "STRING_AGG(x, ',')"),
-        ("ARRAY_AGG(x ORDER BY y)", "ARRAY_AGG(x)"),
-    ],
-)
+# The cases, and why they are kept apart from the shared fixtures, are in
+# test_expression_grammar.py, which also checks their grammar side in Grammar CI.
+@pytest.mark.parametrize(("text", "control"), VALIDATOR_DIFFERENCES)
 def test_validator_accepts_syntax_the_grammar_rejects(ossie, validate_expression, text, control):
     assert parse(ossie, text)[1], text
     assert validate_expression(text) is None
