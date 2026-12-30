@@ -93,6 +93,24 @@ Function names should also be case insensitive.  For example, `SUM`, `sum`, and 
 
 The quote character for the Ossie dialect will follow ANSI SQL and support the double quote character (“).  This means that if an expression is in a field expression or as an identifier in the YAML, this will be the expected quoting.  However, there are some databases that use other escape characters.  Working with these have the option of either creating expressions using their dialect or having the Ossie document written in the Ossie dialect, but then queried in the local dialect.
 
+#### Reserved words in references
+
+In an `OSSIE_SQL_2026` expression, each part of a reference MUST be
+double-quoted if it matches one of the following words, ignoring case.
+
+- `AND`, `AS`, `BETWEEN`, `BY`, `CASE`, `CAST`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`
+- `DISTINCT`, `ELSE`, `END`, `EXTRACT`, `FALSE`, `FROM`, `ILIKE`, `IN`, `IS`
+- `LIKE`, `NOT`, `NULL`, `OR`, `THEN`, `TRUE`, `TRY_CAST`, `WHEN`, `WHERE`
+
+For example, `"FROM".amount` and `sales."CASE"` are valid references.
+`from.amount` and `sales.Case` are invalid. Quoted identifiers keep their
+exact case, so `sales."CASE"` and `sales."case"` can name different fields.
+
+Other keywords may be used as regular identifiers in references. For
+example, `order.sales` and `sales.order` are valid even though `ORDER` also
+appears in `ORDER BY`. A target dialect may require additional quoting
+when a consumer renders SQL for that dialect.
+
 #### Comparison Table
 
 | You type this in SQL | Equivalent to | Will it match a column created as id?             |
