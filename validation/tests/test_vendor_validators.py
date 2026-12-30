@@ -331,7 +331,7 @@ def test_two_sites_are_equal_whatever_their_objects_hold() -> None:
 
 
 def test_a_mapping_document_is_the_object_of_its_entries(mapping_schema: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_VALIDATE, "validate_mapping", lambda data, base: [])
+    monkeypatch.setattr(_VALIDATE, "validate_mapping", lambda data, base, local_files=None: [])
     nodes: list[dict] = []
     expected = _mapping()
     del expected["nonportable_extensions"]
@@ -505,7 +505,7 @@ def ontology_schema() -> dict:
 
 
 def test_a_mapping_error_withholds_the_mapping_document(mapping_schema: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_VALIDATE, "validate_mapping", lambda data, base: ["[Reference] probe"])
+    monkeypatch.setattr(_VALIDATE, "validate_mapping", lambda data, base, local_files=None: ["[Reference] probe"])
     calls: list[object] = []
 
     errors = _VALIDATE.validate_document(_mapping(), mapping_schema, vendors={"ACME": lambda p, s: calls.append(s)})
@@ -516,7 +516,7 @@ def test_a_mapping_error_withholds_the_mapping_document(mapping_schema: dict, mo
 
 def test_a_mapping_document_hands_over_its_entries(mapping_schema: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     # The cross-checks against the two referenced documents are not the subject here.
-    monkeypatch.setattr(_VALIDATE, "validate_mapping", lambda data, base: [])
+    monkeypatch.setattr(_VALIDATE, "validate_mapping", lambda data, base, local_files=None: [])
     mapping = _mapping()
     seen: list[tuple[object, object]] = []
 

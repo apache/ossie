@@ -5697,10 +5697,7 @@ def validate_document(
     if clean() and isinstance(data, dict) and "concepts" in data:
         errors.extend(validate_ontology(data))
     if clean() and isinstance(data, dict) and "concept_mappings" in data:
-        if local_files:
-            errors.extend(validate_mapping(data, base, local_files=local_files))
-        else:
-            errors.extend(validate_mapping(data, base))
+        errors.extend(validate_mapping(data, base, local_files=local_files))
     # A validator is promised a document the checks above accepted; a warning
     # from them does not withhold it.
     if vendors and clean() and isinstance(data, dict):
@@ -5743,14 +5740,12 @@ def validate_file(
         print(f"Error: Invalid {kind}: input is too deeply nested to parse")
         return False
 
+    if local_files and (not isinstance(data, dict) or "concept_mappings" not in data):
+        print("Error: local reference files require a standalone mapping document")
+        return False
+
     try:
-        if local_files:
-            if not isinstance(data, dict) or "concept_mappings" not in data:
-                print("Error: local reference files require a standalone mapping document")
-                return False
-            errors = validate_document(data, schema, yaml_path.parent, vendors, local_files=local_files)
-        else:
-            errors = validate_document(data, schema, yaml_path.parent, vendors)
+        errors = validate_document(data, schema, yaml_path.parent, vendors, local_files=local_files)
     except Exception as e:
         # A check that raises on this document is a bug in the validator, not in the
         # model. Report it like any other failure so the remaining files still run,
@@ -5776,6 +5771,13 @@ def validate_file(
             print(f"  {error}")
         if schema_failed:
             print("\nSemantic checks skipped until schema errors are fixed.")
+            # The local files are read only once the mapping passes its schema, so
+            # a schema with no concept_mappings is most likely a missing --schema.
+            if local_files and not (isinstance(schema, dict) and "concept_mappings" in schema.get("properties", {})):
+                print(
+                    "--ontology-file and --semantic-model-file are only read for a mapping "
+                    "that passes --schema ontology/mapping.json."
+                )
     else:
         print(f"Validation PASSED: {yaml_path.name}")
 
