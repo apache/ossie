@@ -1328,6 +1328,7 @@ def test_pattern_matching_mapping_is_rejected(tmp_path: Path, expression: str):
     [
         ("order_key", True, "Order.order_key", "order_key"),
         ("Order.order_key", True, "Order.order_key", "order_key"),
+        ("Order.order_key", False, "BaseOrder.order_key", "order_key"),
         (
             "BaseOrder.order_key",
             True,
@@ -1344,6 +1345,7 @@ def test_pattern_matching_mapping_is_rejected(tmp_path: Path, expression: str):
     ids=[
         "unqualified-child",
         "qualified-child",
+        "qualified-inherited",
         "shadowed-parent",
         "unshadowed-parent",
     ],
@@ -1520,12 +1522,14 @@ def test_identify_by_relationship_roundtrip(
 
 
 @pytest.mark.parametrize(
-    "reference, expected, exported_name",
+    "reference, shadowed, expected, exported_name",
     [
-        ("code", "Store.code", "code"),
-        ("Store.code", "Store.code", "code"),
+        ("code", True, "Store.code", "code"),
+        ("Store.code", True, "Store.code", "code"),
+        ("Store.code", False, "BaseStore.code", "code"),
         (
             "BaseStore.code",
+            True,
             "BaseStore.code",
             "BaseStore.code",
         ),
@@ -1533,12 +1537,14 @@ def test_identify_by_relationship_roundtrip(
     ids=[
         "unqualified-child",
         "qualified-child",
+        "qualified-inherited",
         "shadowed-parent",
     ],
 )
 def test_link_mapping_relationship_roundtrip(
     tmp_path: Path,
     reference: str,
+    shadowed: bool,
     expected: str,
     exported_name: str,
 ):
@@ -1553,7 +1559,8 @@ def test_link_mapping_relationship_roundtrip(
         }
 
     base = _keyed_entity("BaseStore", "StoreNr", code_relationship("BaseStore"))
-    store = _keyed_entity("Store", "StoreNr", code_relationship("Store"))
+    extra = [code_relationship("Store")] if shadowed else []
+    store = _keyed_entity("Store", "StoreNr", *extra)
     store["extends"] = ["BaseStore"]
 
     mappings = [

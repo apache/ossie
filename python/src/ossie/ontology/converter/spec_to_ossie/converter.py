@@ -334,7 +334,7 @@ class SpecToOssieConverter:
         container: Concept,
         rm_spec: OssieReferentMapping,
     ) -> ReferentMapping:
-        rel = ontology.lookup_concept_relationship(container, rm_spec.relationship)
+        rel = ontology.lookup_mapping_relationship(container, rm_spec.relationship)
         if rel is None:
             raise ValueError(
                 f"ReferentMapping references unknown relationship "
@@ -370,7 +370,7 @@ class SpecToOssieConverter:
     ) -> LinkMapping:
         relationship: Relationship | None = None
         if lm_spec.relationship is not None:
-            relationship = ontology.lookup_concept_relationship(container, lm_spec.relationship)
+            relationship = ontology.lookup_mapping_relationship(container, lm_spec.relationship)
             if relationship is None:
                 raise ValueError(
                     f"LinkMapping references unknown relationship "
