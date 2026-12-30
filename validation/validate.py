@@ -2006,6 +2006,7 @@ def _is_windowed(call: object) -> bool:
 # (core-spec/grammar/OssieExpression.g4) has no token or rule for, with the
 # construct each error names.
 _NON_PORTABLE_NODES = (
+    ("Limit", "LIMIT inside a function call"),
     ("Placeholder", "a '?' or ':name' parameter"),
     ("Parameter", "an '@name' parameter"),
     ("Escape", "LIKE ... ESCAPE"),

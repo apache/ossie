@@ -1927,6 +1927,49 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    ("expression", "detail"),
+    [
+        ("ARRAY_AGG(x ORDER BY y LIMIT 2)", "LIMIT inside"),
+        ("ARRAY_AGG(x LIMIT 2)", "LIMIT inside"),
+        ("ARRAY_AGG(DISTINCT x ORDER BY x DESC LIMIT 1)", "LIMIT inside"),
+        ("SUM(x LIMIT 0)", "LIMIT inside"),
+        ("SUM(limit LIMIT 1)", "LIMIT inside"),
+        ("STRING_AGG(x, ',' LIMIT 2)", "LIMIT inside"),
+        ("COALESCE(ARRAY_AGG(x /* gap */ LiMiT 2), NULL)", "LIMIT inside"),
+        ("f(x LIMIT 1, y)", "LIMIT inside"),
+    ],
+)
+def test_portable_inline_limit_rejected(expression: str, detail: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    assert error is not None and detail in error
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(limit)",
+        'SUM("LIMIT")',
+        "SUM(x /* LIMIT 1 */)",
+        "SUM(x) OVER (ORDER BY y)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY y)",
+        "COUNT(*) FILTER (WHERE x > 0)",
+        "'LIMIT 1'",
+    ],
+)
+def test_portable_inline_limit_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("expression", "dialect"), [("ARRAY_AGG(x ORDER BY y LIMIT 1)", "BIGQUERY")])
+def test_portable_inline_limit_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     "expression",
     [
         "CAST(x AS INT)",
