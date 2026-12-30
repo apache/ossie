@@ -53,7 +53,7 @@ modelFile("scott_model", "scott/scott_model.ossie.yaml");
 # ----------------------------------------------------------------------------
 # A prefix and a suffix are matched as text.
 # Question: For each employee name, does it start with "AL", "A_", "A%" or
-#   "LL", and does it end with "N" or "%N"?
+#   "LL", and does it end with "N", "%N" or "_G"?
 # Only ALLEN starts with "AL", so sw_al is TRUE for ALLEN alone. No name has
 # an underscore or a percent sign, so sw_underscore and sw_percent are FALSE
 # for every row, although "A_" and "A%" as LIKE patterns match ADAMS and
@@ -61,7 +61,9 @@ modelFile("scott_model", "scott/scott_model.ossie.yaml");
 # sw_inside is FALSE for them where CONTAINS would give TRUE. ALLEN and
 # MARTIN end with "N", so ew_n is TRUE for them only. JONES, KING and TURNER
 # contain an "N" that is not last, and are FALSE. ew_percent is FALSE for
-# every row.
+# every row. ew_underscore is FALSE for every row too, although the LIKE
+# pattern "%_G" matches KING, which ends in "G": "_" in a suffix is not a
+# wildcard, so ENDSWITH(ename, '_G') is FALSE for KING.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT ename,
@@ -70,7 +72,8 @@ executeExpand(
          STARTSWITH(ename, 'A%') AS sw_percent,
          STARTSWITH(ename, 'LL') AS sw_inside,
          ENDSWITH(ename, 'N') AS ew_n,
-         ENDSWITH(ename, '%N') AS ew_percent
+         ENDSWITH(ename, '%N') AS ew_percent,
+         ENDSWITH(ename, '_G') AS ew_underscore
   FROM scott_model.emp
   ORDER BY ename);
 > {_|
@@ -81,29 +84,30 @@ SELECT
   STARTS_WITH(ename, 'A%') AS sw_percent,
   STARTS_WITH(ename, 'LL') AS sw_inside,
   ENDS_WITH(ename, 'N') AS ew_n,
-  ENDS_WITH(ename, '%N') AS ew_percent
+  ENDS_WITH(ename, '%N') AS ew_percent,
+  ENDS_WITH(ename, '_G') AS ew_underscore
 FROM scott.emp
 ORDER BY
   ename
 |_} : string
-+--------+-------+---------------+------------+-----------+-------+------------+
-| ename  | sw_al | sw_underscore | sw_percent | sw_inside | ew_n  | ew_percent |
-+--------+-------+---------------+------------+-----------+-------+------------+
-| ADAMS  | false | false         | false      | false     | false | false      |
-| ALLEN  | true  | false         | false      | false     | true  | false      |
-| BLAKE  | false | false         | false      | false     | false | false      |
-| CLARK  | false | false         | false      | false     | false | false      |
-| FORD   | false | false         | false      | false     | false | false      |
-| JAMES  | false | false         | false      | false     | false | false      |
-| JONES  | false | false         | false      | false     | false | false      |
-| KING   | false | false         | false      | false     | false | false      |
-| MARTIN | false | false         | false      | false     | true  | false      |
-| MILLER | false | false         | false      | false     | false | false      |
-| SCOTT  | false | false         | false      | false     | false | false      |
-| SMITH  | false | false         | false      | false     | false | false      |
-| TURNER | false | false         | false      | false     | false | false      |
-| WARD   | false | false         | false      | false     | false | false      |
-+--------+-------+---------------+------------+-----------+-------+------------+
++--------+-------+---------------+------------+-----------+-------+------------+---------------+
+| ename  | sw_al | sw_underscore | sw_percent | sw_inside | ew_n  | ew_percent | ew_underscore |
++--------+-------+---------------+------------+-----------+-------+------------+---------------+
+| ADAMS  | false | false         | false      | false     | false | false      | false         |
+| ALLEN  | true  | false         | false      | false     | true  | false      | false         |
+| BLAKE  | false | false         | false      | false     | false | false      | false         |
+| CLARK  | false | false         | false      | false     | false | false      | false         |
+| FORD   | false | false         | false      | false     | false | false      | false         |
+| JAMES  | false | false         | false      | false     | false | false      | false         |
+| JONES  | false | false         | false      | false     | false | false      | false         |
+| KING   | false | false         | false      | false     | false | false      | false         |
+| MARTIN | false | false         | false      | false     | true  | false      | false         |
+| MILLER | false | false         | false      | false     | false | false      | false         |
+| SCOTT  | false | false         | false      | false     | false | false      | false         |
+| SMITH  | false | false         | false      | false     | false | false      | false         |
+| TURNER | false | false         | false      | false     | false | false      | false         |
+| WARD   | false | false         | false      | false     | false | false      | false         |
++--------+-------+---------------+------------+-----------+-------+------------+---------------+
 
 # ----------------------------------------------------------------------------
 # A "_", "%" or "\" in a prefix or suffix matches itself.
