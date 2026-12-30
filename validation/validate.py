@@ -1302,7 +1302,12 @@ if SQLGLOT_AVAILABLE:
             part, start, end = args
             if isinstance(part, exp.Column) and not part.table and is_date_part_name(part.name):
                 return exp.DateDiff(this=end, expression=start, unit=part)
-        return exp.DateDiff.from_arg_list(args)
+        call = exp.DateDiff.from_arg_list(args)
+        # SQLGlot accepts additional slots and also builds DateDiff for
+        # DATE_DIFF. Mark only DATEDIFF here, before that distinction is lost.
+        if len(args) != 3:
+            call.meta["invalid_datediff_arity"] = True
+        return call
 
     class _ExpressionParser(Dialect.parser_class):
         FUNCTIONS = {**Dialect.parser_class.FUNCTIONS, "DATEDIFF": _datediff}
@@ -2330,6 +2335,9 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         )
         if sum(token.token_type == TokenType.AND for token in tokens) < required:
             return f"[SQL] {context}: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
+
+    if any(call.meta.get("invalid_datediff_arity") for call in tree.find_all(exp.DateDiff)):
+        return f"[SQL] {context}: DATEDIFF requires exactly three arguments"
 
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"

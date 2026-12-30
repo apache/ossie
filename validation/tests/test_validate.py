@@ -1432,6 +1432,52 @@ def test_a_quoted_datediff_part_cannot_hide_an_undeclared_end_field() -> None:
     ]
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF(day, opened)",
+        "DATEDIFF(day, opened, closed_at, cutoff)",
+        "DATEDIFF(day, opened, closed_at, NULL)",
+        "DATEDIFF(day, opened, closed_at, cutoff, 1)",
+        "DATEDIFF(day, opened, closed_at, cutoff, 1, 2)",
+        '"datediff"(week, opened, closed_at, 0)',
+        "COALESCE(DATEDIFF(day, opened, closed_at), DaTeDiFf(/* part */ day, opened))",
+        "DATEDIFF(day, opened, DATEDIFF(month, opened, closed_at, cutoff))",
+    ],
+)
+def test_portable_datediff_arity(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: DATEDIFF requires exactly three arguments"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        ("DATEDIFF(day, COALESCE(opened, cutoff), closed_at)", "OSSIE_SQL_2026"),
+        ('DATEDIFF(day, opened, "Closed, At")', "OSSIE_SQL_2026"),
+        ("custom.DATEDIFF(opened, closed_at)", "OSSIE_SQL_2026"),
+        ("DATE_DIFF(opened, closed_at)", "OSSIE_SQL_2026"),
+        ("DATEDIFF(opened, closed_at)", "ANSI_SQL"),
+        ("DATEDIFF(opened, closed_at)", "DATABRICKS"),
+    ],
+)
+def test_datediff_arity_is_limited_to_the_portable_call(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("args", ["day, opened", "day, opened, closed_at, cutoff"])
+def test_datediff_arity_is_checked_even_when_all_fields_exist(args: str) -> None:
+    document = _orders_metric(f"MAX(DATEDIFF({args}))", fields=("day", "opened", "closed_at", "cutoff"))
+    assert _VALIDATE.validate_sql(document) == [
+        "[SQL] Metric 'orders.total' in model 'm' (OSSIE_SQL_2026): DATEDIFF requires exactly three arguments"
+    ]
+    assert not _VALIDATE.validate_metric_scoping(document)
+
+
 _COMPLIANCE_EXPRESSIONS = Path(__file__).parents[2] / "compliance" / "expressions"
 
 
