@@ -234,3 +234,22 @@ def test_qualified_inherited_mapping_starts_at_the_named_ancestor(relationship_m
     assert ontology.lookup_mapping_relationship(concepts["CustOrder"], "Customer.nr") is None
     assert ontology.lookup_mapping_relationship(customer, "Customer.missing") is None
     assert ontology.lookup_concept_relationship(customer, "Customer.nr") is None
+
+
+def test_qualified_inherited_mapping_splits_at_the_first_dot(relationship_model):
+    """The validator reads `Customer.nr.v2` as `nr.v2` on `Customer`."""
+    ontology, concepts, _ = relationship_model
+    preferred = concepts["PreferredCustomer"]
+    string = ontology.lookup_concept("String")
+    assert string is not None
+    inherited = Relationship(name="nr.v2", container=concepts["BusinessPartner"], relates=[(string, None)])
+    ontology.add_relationship(inherited)
+    local = Relationship(name="nr.v2", container=preferred, relates=[(string, None)])
+    ontology.add_relationship(local)
+
+    assert ontology.lookup_mapping_relationship(preferred, "Customer.nr.v2") is inherited
+    assert ontology.lookup_mapping_relationship(preferred, "PreferredCustomer.nr.v2") is local
+    assert ontology.lookup_mapping_relationship(concepts["CustOrder"], "Customer.nr.v2") is None
+    assert ontology.lookup_mapping_relationship(preferred, "Customer.nr.missing") is None
+    assert ontology.lookup_mapping_relationship(preferred, "Customer.") is None
+    assert ontology.lookup_mapping_relationship(preferred, ".nr.v2") is None
