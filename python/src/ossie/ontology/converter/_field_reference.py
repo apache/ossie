@@ -74,3 +74,8 @@ def quoted_reference(
 def quote_identifier(name: str) -> str:
     """Quote the current declaration, including regular names that are SQL keywords."""
     return '"' + _declared_name(name).replace('"', '""') + '"'
+
+
+def render_identifier(name: str) -> str:
+    """Keep a simple mapping name bare when it survives the direct lookup."""
+    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) else quote_identifier(name)

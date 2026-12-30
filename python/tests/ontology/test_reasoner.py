@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from ossie.ontology.model import Concept, ConceptType, OssieOntology, Relationship
+from ossie.ontology.model import Concept, ConceptType, Identifier, OssieOntology, Relationship
 from ossie.ontology.parser import OssieParser
 from ossie.ontology.reasoner import OntologyReasoner
 
@@ -46,37 +46,36 @@ def reasoner_for(specs_dir: Path):
     return build
 
 
-def names(scheme) -> tuple[str, ...] | None:
-    return None if scheme is None else tuple(rel.full_name for rel in scheme)
+def groups(identifiers) -> list[tuple[str, tuple[str, ...]]]:
+    return [(i.concept.name, tuple(rel.full_name for rel in i.relationships)) for i in identifiers]
 
 
 # ---------------------------------------------------------------------------
-# ref_scheme
+# identifiers
 # ---------------------------------------------------------------------------
 
 
-def test_ref_scheme_returns_a_concepts_own_identifiers(reasoner_for):
-    """The declared `identify_by`, in declaration order."""
+def test_identifiers_returns_a_concepts_own_identifier(reasoner_for):
     ontology, reasoner = reasoner_for("retail")
     employee = ontology.ontology.lookup_concept("Employee")
 
-    assert names(reasoner.ref_scheme(employee)) == ("Employee.nr",)
+    assert groups(reasoner.identifiers(employee)) == [("Employee", ("Employee.nr",))]
 
 
-def test_ref_scheme_returns_every_relationship_of_a_composite_identifier(reasoner_for):
-    """A composite scheme comes back whole, not just its first element.
+def test_identifiers_returns_every_relationship_of_a_compound_identifier(reasoner_for):
+    """A compound identifier comes back whole, in declaration order.
 
-    Both converter call sites branch on `len(scheme) == 1` and refuse the
-    composite case with a diagnostic, so a scheme that silently truncated to one
-    relationship would turn a clear error into a wrong entity key.
+    `SpecToOssieConverter._expression_type` tells a compound key from a simple
+    one by it, so truncating it to one relationship would check an expression
+    against part of the key.
     """
     ontology, reasoner = reasoner_for("flights")
     runway = ontology.ontology.lookup_concept("Runway")
 
-    assert names(reasoner.ref_scheme(runway)) == ("Runway.designator", "Runway.airport")
+    assert groups(reasoner.identifiers(runway)) == [("Runway", ("Runway.designator", "Runway.airport"))]
 
 
-def test_ref_scheme_inherits_from_the_supertype(reasoner_for):
+def test_identifiers_inherits_from_the_supertype(reasoner_for):
     """A subtype with no identifier of its own answers with its parent's.
 
     `shallow=True` is the way to ask for only what the concept itself declares,
@@ -86,11 +85,12 @@ def test_ref_scheme_inherits_from_the_supertype(reasoner_for):
     ontology, reasoner = reasoner_for("retail")
     contractor = ontology.ontology.lookup_concept("Contractor")
 
-    assert names(reasoner.ref_scheme(contractor)) == ("Employee.nr",)
-    assert reasoner.ref_scheme(contractor, shallow=True) is None
+    assert groups(reasoner.identifiers(contractor)) == [("Employee", ("Employee.nr",))]
+    assert reasoner.identifiers(contractor, shallow=True) == ()
 
 
-def test_ref_scheme_counts_the_same_relationship_once_but_keeps_distinct_keys(reasoner_for):
+def test_identifiers_keeps_a_key_that_extends_an_inherited_one(reasoner_for):
+    """Sharing a relationship does not make two keys the same key."""
     model, reasoner = reasoner_for("retail")
     employee = model.ontology.lookup_concept("Employee")
     contractor = model.ontology.lookup_concept("Contractor")
@@ -98,23 +98,102 @@ def test_ref_scheme_counts_the_same_relationship_once_but_keeps_distinct_keys(re
     local = Relationship(name="nr", container=contractor, relates=[(inherited.last_role.player, None)])
     contractor.set_identify_by({"Employee.nr": inherited, "nr": local})
 
-    assert reasoner.ref_scheme(contractor) == (inherited, local)
-    assert reasoner.ref_scheme(contractor, shallow=True) == (inherited, local)
-    assert reasoner.ref_scheme(employee) == (inherited,)
+    own = Identifier(contractor, (inherited, local))
+    assert reasoner.identifiers(contractor) == (Identifier(employee, (inherited,)), own)
+    assert reasoner.identifiers(contractor, shallow=True) == (own,)
 
 
-def test_ref_scheme_is_none_when_nothing_identifies_the_concept(reasoner_for):
-    """None, not an empty tuple.
-
-    Both callers lean on the falsiness rather than the type — the formula
-    emitter writes `ref_scheme(...) or ()` — but the converter reports
-    "has no reference scheme" off the same value, so the empty case has to stay
-    falsy whichever way it is spelled.
-    """
+def test_identifiers_is_empty_when_nothing_identifies_the_concept(reasoner_for):
     ontology, reasoner = reasoner_for("retail")
     builtin = ontology.ontology.lookup_concept("String")
 
-    assert reasoner.ref_scheme(builtin) is None
+    assert reasoner.identifiers(builtin) == ()
+
+
+# ---------------------------------------------------------------------------
+# identifiers across type hierarchies
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def hierarchies(behaviours_dir: Path):
+    """The ref_scheme_hierarchies behaviour spec, and a reasoner registered on it."""
+    ontology = OssieParser().parse(behaviours_dir / "ref_scheme_hierarchies.yaml")
+    reasoner = OntologyReasoner()
+    ontology.ontology.register(reasoner)
+
+    def concept(name: str) -> Concept:
+        found = ontology.ontology.lookup_concept(name)
+        assert found is not None, name
+        return found
+
+    return reasoner, concept
+
+
+def test_identifiers_adds_a_subtypes_own_identifier_to_its_supertypes(hierarchies):
+    """Supplier needs Company's tax id and its own vendor number."""
+    reasoner, concept = hierarchies
+    supplier = concept("Supplier")
+
+    assert groups(reasoner.identifiers(supplier)) == [
+        ("Company", ("Company.tax_id",)),
+        ("Supplier", ("Supplier.vendor_nr",)),
+    ]
+    assert groups(reasoner.identifiers(supplier, shallow=True)) == [("Supplier", ("Supplier.vendor_nr",))]
+
+
+def test_identifiers_collects_the_identifier_of_every_supertype(hierarchies):
+    """Bank needs both supertypes' identifiers, not only the first one's."""
+    reasoner, concept = hierarchies
+    bank = concept("Bank")
+
+    assert groups(reasoner.identifiers(bank)) == [
+        ("SwiftMember", ("SwiftMember.bic",)),
+        ("Company", ("Company.tax_id",)),
+    ]
+    # Bank declares nothing itself.
+    assert reasoner.identifiers(bank, shallow=True) == ()
+
+
+def test_identifiers_keep_a_compound_identifier_together(hierarchies):
+    """Warehouse is `[(country, site_code), warehouse_nr]`, not three loose parts."""
+    reasoner, concept = hierarchies
+    warehouse = concept("Warehouse")
+
+    identifiers = reasoner.identifiers(warehouse)
+
+    assert groups(identifiers) == [
+        ("Site", ("Site.country", "Site.site_code")),
+        ("Warehouse", ("Warehouse.warehouse_nr",)),
+    ]
+    assert [i.compound for i in identifiers] == [True, False]
+
+
+def test_a_supertype_reached_along_two_branches_counts_once(hierarchies):
+    """BankSupplier reaches Company through Bank and through Supplier."""
+    reasoner, concept = hierarchies
+
+    assert groups(reasoner.identifiers(concept("BankSupplier"))) == [
+        ("SwiftMember", ("SwiftMember.bic",)),
+        ("Company", ("Company.tax_id",)),
+        ("Supplier", ("Supplier.vendor_nr",)),
+    ]
+
+
+def test_an_identifier_restated_by_a_subtype_counts_once(hierarchies):
+    """Subcontractor restates the tax id it inherits from Company."""
+    reasoner, concept = hierarchies
+    subcontractor = concept("Subcontractor")
+
+    assert groups(reasoner.identifiers(subcontractor)) == [("Company", ("Company.tax_id",))]
+
+
+def test_a_compound_identifier_restated_in_another_order_counts_once(hierarchies):
+    """Depot restates Site's compound key as (site_code, country)."""
+    reasoner, concept = hierarchies
+    depot = concept("Depot")
+
+    assert groups(reasoner.identifiers(depot)) == [("Site", ("Site.country", "Site.site_code"))]
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +261,7 @@ def test_a_cycle_in_extends_terminates_instead_of_recursing():
     reasoner.new_concept(b)
 
     assert reasoner.in_subtype_closure(a, unrelated) is False
-    assert OntologyReasoner.ref_scheme(a) is None
+    assert OntologyReasoner.identifiers(a) == ()
     # The cycle itself is still a subtype edge, and is reported as one.
     assert reasoner.in_subtype_closure(a, b)
     assert reasoner.in_subtype_closure(b, a)
@@ -191,9 +270,9 @@ def test_a_cycle_in_extends_terminates_instead_of_recursing():
 def test_a_long_extends_chain_does_not_exhaust_the_stack():
     """Depth is bounded by the model, not by Python's recursion limit.
 
-    `in_subtype_closure` walks iteratively for this reason; a chain deeper than
-    the interpreter's limit is pathological but it should not be the thing that
-    decides whether the query works.
+    `in_subtype_closure` and `identifiers` walk iteratively for this reason; a
+    chain deeper than the interpreter's limit is pathological but it should not
+    be the thing that decides whether the query works.
     """
     chain = [Concept(name="C0", type=ConceptType.ENTITY_TYPE)]
     for i in range(1, 2000):
@@ -202,3 +281,4 @@ def test_a_long_extends_chain_does_not_exhaust_the_stack():
     reasoner = OntologyReasoner()
     assert reasoner.in_subtype_closure(chain[-1], chain[0])
     assert not reasoner.in_subtype_closure(chain[0], chain[-1])
+    assert reasoner.identifiers(chain[-1]) == ()

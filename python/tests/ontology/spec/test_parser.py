@@ -29,6 +29,7 @@ import yaml
 from pydantic import ValidationError
 
 from ossie.models import OssieDialectExpression, OssieExpression, OssieOntologyModel
+from ossie.ontology import model as ontology_model
 from ossie.ontology.converter.ossie_to_spec.converter import (
     OssieToSpecConverter,
     _convert_ontology_concepts,
@@ -41,6 +42,7 @@ from ossie.ontology.expr.sql import field_expression
 from ossie.ontology.model import (
     Concept,
     ConceptType,
+    Dataset,
     DatasetField,
     DataType,
     Formula,
@@ -618,6 +620,92 @@ def test_quoted_key_rejects_ambiguous_normalized_columns(tmp_path: Path):
         OssieParser().parse(path)
 
 
+@pytest.mark.parametrize("referent", [False, True])
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("line.no", 'T."line.no"'),
+        ('line "no"', 'T."line ""no"""'),
+        ("123x", 'T."123x"'),
+        ("金額", 'T."金額"'),
+        ("x$1", 'T."X$1"'),
+        ("newId", "T.newId"),
+    ],
+)
+def test_renamed_mapping_field_round_trips(tmp_path: Path, referent: bool, name: str, expected: str):
+    key = {"expression": "T.id"}
+    if referent:
+        key = {"referent_mappings": [{"relationship": "nr", **key}]}
+    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store", key)])
+    model = OssieParser().parse(path)
+    _field(model).name = name
+    exported = OssieToSpecConverter.convert(model)
+    obj = exported.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+    assert (obj.referent_mappings[0] if referent else obj).expression == expected
+
+    for suffix in ("yaml", "json"):
+        path = path.with_suffix("." + suffix)
+        path.write_text(exported.to_ossie_yaml() if suffix == "yaml" else exported.to_ossie_json())
+        reloaded = OssieParser().parse(path)
+        obj = reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+        assert (obj.referent_mappings[0] if referent else obj).expression is _field(reloaded, name)
+        exported = OssieToSpecConverter.convert(reloaded)
+
+
+@pytest.mark.parametrize(
+    "owner, other, expected",
+    [("sales.order", "other", '"sales.order".id'), ("straße", "STRASSE", '"ID"')],
+)
+def test_bare_field_in_delimited_dataset_round_trips(tmp_path: Path, owner: str, other: str, expected: str):
+    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_key("StoreNr", {"expression": "id"})])
+    data = yaml.safe_load(path.read_text())
+    datasets = data["ontology_mappings"][0]["semantic_model"]["datasets"]
+    datasets[0]["name"] = owner
+    datasets.append({"name": other, "source": "db.other", "fields": [{"name": "code", "expression": {"sql": "code"}}]})
+    path.write_text(yaml.safe_dump(data))
+    exported = OssieToSpecConverter.convert(OssieParser().parse(path))
+    assert exported.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression == expected
+    path.write_text(exported.to_ossie_yaml())
+    reloaded = OssieParser().parse(path)
+    assert reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(reloaded)
+
+
+@pytest.mark.parametrize("referent", [False, True])
+@pytest.mark.parametrize("constructed", [False, True])
+@pytest.mark.parametrize("source", ["T.id", '"T"."ID"'])
+def test_export_checks_current_dataset_names(tmp_path: Path, referent: bool, constructed: bool, source: str):
+    key = {"expression": source}
+    if referent:
+        key = {"referent_mappings": [{"relationship": "nr", **key}]}
+    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store", key)])
+    model = OssieParser().parse(path)
+    mapping = model.ontology_mappings[0]
+    field = _field(model)
+    field.name = "line.no"
+    objects = mapping.concept_mappings[0].object_mappings
+    if constructed:
+        if referent:
+            ref = objects[0].referent_mappings[0]
+            objects[0].referent_mappings[0] = ontology_model.ReferentMapping(relationship=ref.relationship, expression=field)
+        else:
+            objects[0] = ontology_model.ObjectMapping(expression=field)
+
+    for other, expected in [("other", 'T."line.no"' if constructed or source == "T.id" else '"T"."line.no"'), ("t", '"line.no"')]:
+        mapping.semantic_model.add_dataset(Dataset(other, "db.other", [DatasetField("code", field.expression)]))
+        exported = OssieToSpecConverter.convert(model)
+        obj = exported.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+        assert (obj.referent_mappings[0] if referent else obj).expression == expected
+        path.write_text(exported.to_ossie_yaml())
+        reloaded = OssieParser().parse(path)
+        obj = reloaded.ontology_mappings[0].concept_mappings[0].object_mappings[0]
+        assert (obj.referent_mappings[0] if referent else obj).expression is _field(reloaded, "line.no")
+
+    mapping.semantic_model.add_dataset(Dataset("third", "db.third", [DatasetField("line.no", field.expression)]))
+    path.write_text(OssieToSpecConverter.convert(model).to_ossie_yaml())
+    with pytest.raises(ValueError, match="ambiguous"):
+        OssieParser().parse(path)
+
+
 def test_quoting_belongs_to_each_mapping_and_follows_field_edits(tmp_path: Path):
     path = _write_mapped_spec(
         tmp_path,
@@ -758,6 +846,36 @@ def test_restating_an_inherited_key_keeps_the_datatype_check(tmp_path: Path, ide
         OssieParser().parse(path)
 
     path = _write_mapped_spec(tmp_path, concepts, mappings, datatype="Integer")
+    model = OssieParser().parse(path)
+    assert model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(model)
+
+
+def _outlet_relationship(name: str) -> dict:
+    return {
+        "name": name,
+        "roles": [{"concept": "StoreNr"}],
+        "verbalizes": [f"{{Outlet}} has {name} {{StoreNr}}"],
+        "multiplicity": "ManyToOne",
+    }
+
+
+@pytest.mark.parametrize(
+    "outlet",
+    [
+        {"identify_by": ["code", "region"], "relationships": [_outlet_relationship("code"), _outlet_relationship("region")]},
+        {"extends": ["Store"], "identify_by": ["code"], "relationships": [_outlet_relationship("code")]},
+    ],
+    ids=["compound", "own-and-inherited"],
+)
+def test_a_bare_key_is_not_checked_when_one_column_cannot_identify_the_entity(tmp_path: Path, outlet: dict):
+    """No single key type to read the column as, so its datatype is not checked."""
+    path = _write_mapped_spec(
+        tmp_path,
+        [*_KEY_TYPES, _keyed_entity("Store", "StoreNr"), {"name": "Outlet", "type": "EntityType", **outlet}],
+        [_key("Outlet")],
+        datatype="String",
+    )
+
     model = OssieParser().parse(path)
     assert model.ontology_mappings[0].concept_mappings[0].object_mappings[0].expression is _field(model)
 
@@ -1210,6 +1328,7 @@ def test_pattern_matching_mapping_is_rejected(tmp_path: Path, expression: str):
     [
         ("order_key", True, "Order.order_key", "order_key"),
         ("Order.order_key", True, "Order.order_key", "order_key"),
+        ("Order.order_key", False, "BaseOrder.order_key", "order_key"),
         (
             "BaseOrder.order_key",
             True,
@@ -1226,6 +1345,7 @@ def test_pattern_matching_mapping_is_rejected(tmp_path: Path, expression: str):
     ids=[
         "unqualified-child",
         "qualified-child",
+        "qualified-inherited",
         "shadowed-parent",
         "unshadowed-parent",
     ],
@@ -1402,12 +1522,14 @@ def test_identify_by_relationship_roundtrip(
 
 
 @pytest.mark.parametrize(
-    "reference, expected, exported_name",
+    "reference, shadowed, expected, exported_name",
     [
-        ("code", "Store.code", "code"),
-        ("Store.code", "Store.code", "code"),
+        ("code", True, "Store.code", "code"),
+        ("Store.code", True, "Store.code", "code"),
+        ("Store.code", False, "BaseStore.code", "code"),
         (
             "BaseStore.code",
+            True,
             "BaseStore.code",
             "BaseStore.code",
         ),
@@ -1415,12 +1537,14 @@ def test_identify_by_relationship_roundtrip(
     ids=[
         "unqualified-child",
         "qualified-child",
+        "qualified-inherited",
         "shadowed-parent",
     ],
 )
 def test_link_mapping_relationship_roundtrip(
     tmp_path: Path,
     reference: str,
+    shadowed: bool,
     expected: str,
     exported_name: str,
 ):
@@ -1435,7 +1559,8 @@ def test_link_mapping_relationship_roundtrip(
         }
 
     base = _keyed_entity("BaseStore", "StoreNr", code_relationship("BaseStore"))
-    store = _keyed_entity("Store", "StoreNr", code_relationship("Store"))
+    extra = [code_relationship("Store")] if shadowed else []
+    store = _keyed_entity("Store", "StoreNr", *extra)
     store["extends"] = ["BaseStore"]
 
     mappings = [
