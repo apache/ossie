@@ -1444,6 +1444,11 @@ def test_vendor_syntax_is_still_valid_in_a_vendor_dialect(expression: str, diale
         "safe_cast(v AS INT)",
         "SUM(SAFE_CAST(v AS DECIMAL(10, 2)))",
         "CAST(SAFE_CAST(v AS INT) AS VARCHAR)",
+        # A quoted call is still the call: "SAFE_CAST" is an IDENTIFIER token
+        '"SAFE_CAST"(x AS INT)',
+        '"safe_cast"(x AS INT)',
+        # AS inside the call's parentheses, after a nested CAST that has its own AS
+        "SAFE_CAST(CAST(y AS INT) AS STRING)",
     ],
 )
 def test_safe_cast_is_rejected_in_ossie_sql(expression: str) -> None:
@@ -1452,6 +1457,23 @@ def test_safe_cast_is_rejected_in_ossie_sql(expression: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
         "[SQL] ctx: 'SAFE_CAST' is not part of OSSIE_SQL_2026; write TRY_CAST(x AS type)"
     )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # functionCall takes no AS, but these have none, so the grammar accepts them
+        "SAFE_CAST(x, 'INT')",
+        "\"SAFE_CAST\"(x, 'INT')",
+        "SAFE_CAST(CAST(x AS INT), 'X')",
+        # SAFE_CAST right after AS is a type name, not a call
+        "CAST(x AS SAFE_CAST(10))",
+        "TRY_CAST(x AS SAFE_CAST(1))",
+    ],
+)
+def test_safe_cast_call_without_as_or_type_name_stays_valid(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")

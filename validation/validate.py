@@ -2126,14 +2126,28 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     # castExpr in the grammar is CAST or TRY_CAST, and functionCall takes no AS, so
     # SAFE_CAST(x AS type) is no OSSIE_SQL_2026 syntax. sqlglot reads SAFE_CAST as the
-    # same TryCast as TRY_CAST, so the spelling is found in the tokens.
+    # same TryCast as TRY_CAST, so the spelling is found in the tokens. A quoted
+    # "SAFE_CAST" is an IDENTIFIER token and is still the call. Only an AS directly
+    # inside its parentheses is rejected, so SAFE_CAST(x, 'INT') stays valid, and a
+    # type named SAFE_CAST after AS, as in CAST(x AS SAFE_CAST(10)), is not a call.
     for i, token in enumerate(tokens[:-1]):
         if (
-            token.token_type == TokenType.VAR
-            and token.text.upper() == "SAFE_CAST"
-            and tokens[i + 1].token_type == TokenType.L_PAREN
+            token.token_type not in (TokenType.VAR, TokenType.IDENTIFIER)
+            or token.text.upper() != "SAFE_CAST"
+            or tokens[i + 1].token_type != TokenType.L_PAREN
+            or (i > 0 and tokens[i - 1].token_type == TokenType.ALIAS)
         ):
-            return f"[SQL] {context}: 'SAFE_CAST' is not part of OSSIE_SQL_2026; write TRY_CAST(x AS type)"
+            continue
+        depth = 0
+        for later in tokens[i + 1 :]:
+            if later.token_type == TokenType.L_PAREN:
+                depth += 1
+            elif later.token_type == TokenType.R_PAREN:
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1 and later.token_type == TokenType.ALIAS:
+                return f"[SQL] {context}: 'SAFE_CAST' is not part of OSSIE_SQL_2026; write TRY_CAST(x AS type)"
 
     star_cls = getattr(exp, "Star", None)
     if star_cls is not None:
