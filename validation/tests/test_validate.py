@@ -1653,6 +1653,45 @@ def test_portable_vendor_operators_rejected(expression: str, detail: str) -> Non
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("operator", ["==", "??", ":="])
+@pytest.mark.parametrize(
+    "template", ["x {} y", "x{}y", "COALESCE((x {} y), z)", "x /* here */ {} y", "CASE WHEN a = b THEN (x {} y) ELSE z END"]
+)
+def test_portable_operator_spelling(operator: str, template: str) -> None:
+    expression = template.format(operator)
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        f"[SQL] ctx: {operator} is not part of OSSIE_SQL_2026"
+    )
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+    assert _VALIDATE.validate_sql_expression(expression, "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_unparenthesized_assignment_is_already_invalid_in_case() -> None:
+    assert _VALIDATE.validate_sql_expression("CASE WHEN a = b THEN x := y ELSE z END", "OSSIE_SQL_2026", "ctx")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x = y",
+        "x != y",
+        "x <> y",
+        "COALESCE(x, y)",
+        "'=='",
+        '"??"',
+        "x /* := */ + y",
+        "x -- ==\n + y",
+        "x IS NOT DISTINCT FROM y",
+        "COALESCE('??', 'x')",
+    ],
+)
+def test_portable_operator_spelling_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
     [

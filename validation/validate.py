@@ -2106,6 +2106,13 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: '[...]' arrays and subscripts are not part of OSSIE_SQL_2026"
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
+        # The parsed tree can turn == into equality and ?? into COALESCE.
+        # Source spans preserve the delimiters of strings and quoted names.
+        for token in tokens:
+            operator = text[token.start : token.end + 1]
+            if operator in ("==", "??", ":="):
+                return f"[SQL] {context}: {operator} is not part of OSSIE_SQL_2026"
+
         paren_error = _parentheses_error(tokens, context)
         if paren_error:
             return paren_error
