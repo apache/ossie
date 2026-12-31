@@ -458,7 +458,6 @@ datasets:
     "ai_context",
     [
         pytest.param("ai_context: {2024-01-01: launch, since: 2024-01-02, 7: days}\n", id="date-key"),
-        pytest.param("ai_context: &loop\n  again: *loop\n", id="alias-to-itself"),
         pytest.param("ai_context: " + "{a: " * 300 + "1" + "}" * 300 + "\n", id="nesting"),
         pytest.param("ai_context: {blob: !!binary aGVsbG8=, tags: !!set {a, b}, order: !!omap [a: 1]}\n", id="yaml-types"),
     ],
@@ -471,6 +470,18 @@ def test_cli_reports_a_passing_model_whatever_sits_under_ai_context(
     assert code == 0
     assert "Validation PASSED: model.yaml\nPortability report:\n" in output
     assert "  nonportable_extensions: 1 entry, " in output
+
+
+def test_cli_rejects_a_cyclic_alias_under_ai_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, output = _run_main(
+        monkeypatch, capsys, "--report", str(_write(tmp_path, _HEAD + "ai_context: &loop\n  again: *loop\n" + _BODY))
+    )
+
+    assert code == 1
+    assert "[Schema] ai_context -> again: cyclic structure is not a JSON value" in output
+    assert "Portability report:" not in output
 
 
 def test_cli_prints_the_report_after_the_result(

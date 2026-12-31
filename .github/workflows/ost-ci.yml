@@ -26,7 +26,9 @@ on:
       - 'ost/**'
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
+      - 'compliance/portability/**'
       - 'python/**'
+      - 'Makefile'
       - '.github/workflows/ost-ci.yml'
   pull_request:
     branches: [ "main" ]
@@ -34,7 +36,9 @@ on:
       - 'ost/**'
       - 'compliance/query/**'
       - 'compliance/wide_table/**'
+      - 'compliance/portability/**'
       - 'python/**'
+      - 'Makefile'
       - '.github/workflows/ost-ci.yml'
 
 permissions:
@@ -75,8 +79,11 @@ jobs:
       - name: Run .ost scripts
         working-directory: ost
         run: |
-          uv run ost tests/scripts
+          uv run ost -v tests/scripts
 
       - name: Run compliance scripts
         run: |
-          uv run --project ost ost -d compliance compliance/query compliance/wide_table
+          uv run --project ost ost -v -d compliance compliance/query compliance/wide_table
+
+      - name: Run portability grader tests
+        run: make compliance-test

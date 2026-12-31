@@ -101,4 +101,21 @@ select * from (values (2), (1)) as t(x) order by x;
 plus(1, 2);
 >    3:int
 
+# A second header row checks the result types even for NULL cells.
+set("showTypes", true);
+select date '2024-02-29' as d, null::timestamp as t;
++------------+-----------+
+| d          | t         |
+| date       | timestamp |
++------------+-----------+
+| 2024-02-29 |           |
++------------+-----------+
+set("showTypes", false);
+select null::date as d;
++---+
+| d |
++---+
+|   |
++---+
+
 # End matching.ost

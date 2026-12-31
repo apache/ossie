@@ -28,7 +28,7 @@
         "$ref": "#/$defs/Expression"
       },
       "uniqueItems": true,
-      "description": "Expressions that constrain the population of this ontology"
+      "description": "Expressions that constrain the population of this ontology; all of them must hold"
     },
     "concepts": {
       "type": "array",
@@ -98,7 +98,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that define how this concept is derived"
+          "description": "Expressions that define how this concept is derived; each is an alternative rule, and their results are unioned"
         },
         "identify_by": {
           "type": "array",
@@ -115,7 +115,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that constrain the population of this concept"
+          "description": "Expressions that constrain the population of this concept; all of them must hold"
         },
         "relationships": {
           "type": "array",
@@ -170,7 +170,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that define how this concept is derived"
+          "description": "Expressions that define how this relationship is derived; each is an alternative rule, and their results are unioned"
         },
         "requires": {
           "type": "array",
@@ -178,7 +178,7 @@
             "$ref": "#/$defs/Expression"
           },
           "uniqueItems": true,
-          "description": "Expressions that constrain the population of this relationship"
+          "description": "Expressions that constrain the population of this relationship; all of them must hold"
         },
         "verbalizes": {
           "type": "array",

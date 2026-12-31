@@ -323,11 +323,11 @@ def parts(output: Output) -> tuple[Part, ...]:
     return (output,)
 
 
-def render(output: Output) -> str:
+def render(output: Output, *, show_types: bool = False) -> str:
     if output is None:
         return ""
     if isinstance(output, tuple):
-        return "".join(render(part) for part in output)
+        return "".join(render(part, show_types=show_types) for part in output)
     if isinstance(output, Error):
         return f"> error: {output.message}\n"
     if isinstance(output, Value):
@@ -335,15 +335,21 @@ def render(output: Output) -> str:
         if output.type == "string":
             text = raw_string(text) if can_be_raw(text) else quote(text)
         return f"> {text} : {output.type}\n"
-    return render_table(output)
+    return render_table(output, show_types=show_types)
 
 
-def render_table(table: Table) -> str:
+def render_table(table: Table, *, show_types: bool = False) -> str:
     rows = [[_cell_text(c, f) for c, f in zip(row, table.families, strict=True)] for row in table.rows]
     headers = [_cell_text(h, "string") for h in table.columns]
     widths = [max([len(h)] + [len(r[i]) for r in rows]) for i, h in enumerate(headers)]
+    if show_types:
+        widths = [max(w, len(t)) for w, t in zip(widths, table.families, strict=True)]
     border = "+" + "+".join("-" * (w + 2) for w in widths) + "+\n"
-    lines = [border, _row_line(headers, widths, [False] * len(widths)), border]
+    left = [False] * len(widths)
+    lines = [border, _row_line(headers, widths, left)]
+    if show_types:
+        lines.append(_row_line(list(table.families), widths, left))
+    lines.append(border)
     right = [f in NUMERIC_FAMILIES for f in table.families]
     lines.extend(_row_line(r, widths, right) for r in rows)
     lines.append(border)
@@ -437,14 +443,25 @@ def _is_border(line: str) -> bool:
 
 
 def _parse_table(lines: list[str]) -> Table | None:
-    if len(lines) < 4 or not (_is_border(lines[0]) and _is_border(lines[2]) and _is_border(lines[-1])):
+    if len(lines) < 4 or not (_is_border(lines[0]) and _is_border(lines[-1])):
         return None
     header = _parse_row(lines[1])
-    rows = [_parse_row(line) for line in lines[3:-1]]
-    if header is None or any(r is None or len(r) != len(header) for r in rows):
+    if header is None:
+        return None
+    families = ()
+    border = 2
+    if not _is_border(lines[2]):
+        # An optional second header row gives one type family per column.
+        types = _parse_row(lines[2])
+        if len(lines) < 5 or not _is_border(lines[3]) or types is None or len(types) != len(header):
+            return None
+        families = tuple(t or "" for t in types)
+        border = 3
+    rows = [_parse_row(line) for line in lines[border + 1 : -1]]
+    if any(r is None or len(r) != len(header) for r in rows):
         return None
     columns = tuple(h or "" for h in header)
-    return Table(columns, (), tuple(tuple(r) for r in rows), False)
+    return Table(columns, families, tuple(tuple(r) for r in rows), False)
 
 
 def _parse_row(line: str) -> list[str | None] | None:
@@ -480,21 +497,23 @@ def _parse_row(line: str) -> list[str | None] | None:
 # Matching.
 
 
-def matches(command: Command, actual: Output, strict: bool) -> bool:
+def matches(command: Command, actual: Output, strict: bool, *, show_types: bool = False) -> bool:
     if any(isinstance(p, Error) and p.fatal for p in parts(actual)):
         return False
     if strict:
-        return command.expected == render(actual)
+        return command.expected == render(actual, show_types=show_types)
     actuals = parts(actual)
     return len(actuals) == len(command.blocks) and all(
-        _matches(block, part) for block, part in zip(command.blocks, actuals, strict=True)
+        _matches(block, part, show_types) for block, part in zip(command.blocks, actuals, strict=True)
     )
 
 
-def _matches(block: str, actual: Part) -> bool:
+def _matches(block: str, actual: Part, show_types: bool) -> bool:
     expected = parse_block(block)
     if isinstance(actual, Table) and isinstance(expected, Table):
         if [c.lower() for c in actual.columns] != [c.lower() for c in expected.columns]:
+            return False
+        if expected.families != (actual.families if show_types else ()):
             return False
         if actual.ordered:
             return actual.rows == expected.rows
@@ -650,6 +669,7 @@ def _ost(session: Session, script: str) -> str:
         )
         # A fatal error in the script fails the script that runs it.
         session._nested_errors.extend(m for _, m in result.fatal_errors)
+        session.skipped += result.skipped
         return result.output
     except ScriptError as e:
         p = e.problems[0]
@@ -660,7 +680,7 @@ def _ost(session: Session, script: str) -> str:
 FIXTURES = ("history", "retail", "scott", "stores")
 
 # The properties that ``set`` can change, and their default values.
-PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1}
+PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1, "showTypes": False}
 
 BUILTINS: dict[str, Function] = {
     "connect": Function((Kind.STRING,), _connect),
@@ -707,6 +727,7 @@ class Session:
         # Fatal errors of scripts that the current command ran with the
         # ost function.
         self._nested_errors: list[str] = []
+        self.skipped = 0
         # Whether the previous command was a successful call to skip.
         self.skip_next = False
         # Whether a command follows the one that is running.
@@ -834,7 +855,13 @@ class Session:
         if cursor is None or cursor.description is None:
             return None
         columns = tuple(d[0] for d in cursor.description)
-        if statement.type not in ROW_STATEMENTS and not (statement.type in DML_STATEMENTS and columns != ("Count",)):
+        if statement.type in DML_STATEMENTS:
+            # DuckDB's implicit changed-row result is a one-column Count
+            # table. For statements with RETURNING, rowcount is -1, so a
+            # returned Count column can be distinguished from that result.
+            if columns == ("Count",) and con.rowcount != -1:
+                return None
+        elif statement.type not in ROW_STATEMENTS:
             return None
         type_names = [str(d[1]) for d in cursor.description]
         families = []
@@ -879,6 +906,7 @@ class Session:
         """
         if self.skip_next:
             # A skipped command keeps its expected output as written.
+            self.skipped += 1
             self.skip_next = False
             return command.expected
         self._nested_errors = []
@@ -889,13 +917,15 @@ class Session:
         for message in self._nested_errors:
             self.fatal_errors.append((command.line, message))
         strict = bool(self.properties["matchStrict"])
-        if matches(command, actual, strict):
+        show_types = bool(self.properties["showTypes"])
+        if matches(command, actual, strict, show_types=show_types):
             return command.expected
         actuals = parts(actual)
         # In strict mode, the order of rows is part of what is compared,
         # so reordering could make an unordered table match.
         blocks = command.blocks if not strict and len(command.blocks) == len(actuals) else ()
-        return render(tuple(reorder(part, blocks[i] if blocks else None) for i, part in enumerate(actuals)))
+        ordered = tuple(reorder(part, blocks[i] if blocks else None) for i, part in enumerate(actuals))
+        return render(ordered, show_types=show_types)
 
 
 def _to_error(e: Exception) -> Error:
@@ -933,6 +963,7 @@ class Result:
     input: str
     output: str
     fatal_errors: tuple[tuple[int, str], ...] = ()
+    skipped: int = 0
 
     @property
     def passed(self) -> bool:
@@ -956,7 +987,10 @@ def run(
     is generated. The script may read and write files only under
     ``root`` (default: the current directory); a relative path is looked
     up in the current directory, then in ``script_dir``, if given.
+    Raises :class:`ValueError` if ``timeout`` is non-finite, negative, or
+    greater than the platform's maximum supported timer interval.
     """
+    timeout = check_timeout(timeout)
     script = parse(text, path)
     session = Session(timeout, functions, root, script_dir)
     pieces = []
@@ -978,4 +1012,26 @@ def run(
                 echo(piece)
     finally:
         session.close()
-    return Result(path, text, "".join(pieces), tuple(session.fatal_errors))
+    return Result(path, text, "".join(pieces), tuple(session.fatal_errors), session.skipped)
+
+
+def check_timeout(timeout: object) -> float:
+    """Return ``timeout`` as a float that ``threading.Timer`` accepts.
+
+    Raises :class:`ValueError` if ``timeout`` is not a number, or is
+    non-finite, negative, or greater than ``threading.TIMEOUT_MAX``. A
+    negative zero becomes ``0.0``, so a timeout never reads "-0 seconds".
+    """
+    if not _valid_timeout(timeout):
+        raise ValueError("timeout must be finite, non-negative, and within the supported timer range")
+    return float(timeout) + 0.0
+
+
+def _valid_timeout(timeout: object) -> bool:
+    """Whether a timeout can be passed safely to ``threading.Timer``."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return False
+    try:
+        return math.isfinite(timeout) and 0 <= timeout <= threading.TIMEOUT_MAX
+    except OverflowError:
+        return False

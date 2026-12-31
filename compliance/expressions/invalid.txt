@@ -24,20 +24,64 @@ SUM(
 (a
 a b
 CASE WHEN a THEN b
+CASE WHEN a b END
+CASE x WHEN 1 2 END
 x BETWEEN 1
+x BETWEEN 1 5
+x NOT BETWEEN 1 5
 x IN ()
 SELECT a FROM t
 a IS
 'unterminated
 CAST(x AS)
+CAST(x AS INT
+CAST(x AS DECIMAL(10, 2)
 
 # INTERVAL is not part of OSSIE_SQL_2026, date arithmetic uses DATEADD(part, amount, date_expr)
 order_date + INTERVAL '7 days'
 DATE_ADD(d, INTERVAL 7 DAY)
 
+# An aggregate FILTER needs WHERE before the predicate
+SUM(amount) FILTER (amount > 0)
+
+# Each comma must follow a list item
+x IN (,1, 9)
+x NOT IN (1,,9)
+SUM(,x)
+COUNT(DISTINCT ,x)
+COALESCE(x,,,9)
+SUM(x) OVER (PARTITION BY ,y)
+ROW_NUMBER() OVER (ORDER BY x,,y)
+PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ,x)
+CAST(x AS DECIMAL(,2))
+
+# Numeric type parameters are separated by commas (OssieExpression.g4, dataType)
+CAST(x AS DECIMAL(10 2, 1))
+CAST(x AS DECIMAL(10 .2))
+CAST(x AS DECIMAL(1.2.3))
+CAST(x AS DECIMAL(.5.3))
+
 # DISTINCT needs an argument
 SUM(DISTINCT)
 COUNT(DISTINCT)
+
+# Window partitioning needs at least one key
+SUM(x) OVER (PARTITION BY)
+SUM(x) OVER (PARTITION BY ORDER BY x)
+
+# A window is written inline: OSSIE_SQL_2026 has no WINDOW clause to name one (OssieExpression.g4, overClause)
+COUNT(*) OVER w
+SUM(x) OVER W
+SUM(x) OVER (w)
+SUM(x) OVER (w ORDER BY x)
+SUM(x) over (W order by x rows between 1 preceding and current row)
+ROW_NUMBER() OVER w
+
+# A portable window frame ends at its last bound
+SUM(x) OVER (ORDER BY x ROWS 2 PRECEDING EXCLUDE CURRENT ROW)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES)
+SUM(x) OVER (ORDER BY x RANGE UNBOUNDED PRECEDING EXCLUDE NO OTHERS)
 
 # Comparisons do not chain (core-spec/grammar/README.md)
 a = b = c
@@ -49,9 +93,25 @@ x IS NOT NULL = TRUE
 x = y NOT IN (1, 2)
 SUM(x) OVER (ORDER BY a = rows BETWEEN 1 AND 2)
 SUM(x) OVER (PARTITION BY a = range BETWEEN 1 AND 2)
+SUM(x) OVER (ORDER BY a = rows BETWEEN t.preceding AND t.following)
+SUM(x) OVER (PARTITION BY a = range BETWEEN t."preceding" AND t."following")
+SUM(x) OVER (ORDER BY a = rows BETWEEN b + preceding AND c + following)
+SUM(x) OVER (PARTITION BY a = range BETWEEN b || preceding AND c || following)
 x IN (a = b)
 x IN (c, a = b)
 x NOT IN (a IS NULL)
+x IN (a AND b)
+x IN (a OR b)
+x IN (a = b AND c = d)
+x IN (c, a AND b)
+x NOT IN (NOT a AND b)
+x IN ("AND"(a, b), c AND d)
+CASE WHEN x IN (a AND b) THEN 1 ELSE 0 END
+# Parentheses of an outer list or of a function call do not stand in
+# for the inner list's own
+x IN ((y IN (a OR b)))
+x IN (COALESCE(y IN (a AND b), FALSE))
+x IN (COALESCE(y IN (a = b), FALSE))
 
 # NOT makes a boolean expression, which a value slot does not take
 x = NOT a
@@ -64,6 +124,38 @@ x IS NOT DISTINCT FROM NOT a
 2 % NOT flag
 - NOT a
 + NOT a
+
+# A window frame has one bound after ROWS or RANGE, or two after BETWEEN (OssieExpression.g4, frameClause)
+SUM(x) OVER (ORDER BY x ROWS)
+SUM(x) OVER (ROWS)
+SUM(x) OVER (PARTITION BY y range)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN UNBOUNDED PRECEDING AND)
+SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND)
+SUM(x) OVER (ORDER BY x ROWS 1 PRECEDING AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x RANGE UNBOUNDED PRECEDING AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x ROWS CURRENT ROW AND UNBOUNDED FOLLOWING)
+
+# Only ROWS and RANGE introduce portable window frames
+SUM(x) OVER (ORDER BY x GROUPS 2)
+SUM(x) OVER (ORDER BY x GROUPS BETWEEN 1 AND 2)
+SUM(x) OVER (ORDER BY x GROUPS 2 PRECEDING)
+
+# A window frame offset needs PRECEDING or FOLLOWING
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND t.following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN t.preceding AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND following)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 2)
+SUM(x) OVER (ORDER BY x ROWS UNBOUNDED)
+SUM(x) OVER (ORDER BY x ROWS 1)
+
+# CURRENT ROW takes no direction in a window frame
+SUM(x) OVER (ORDER BY x ROWS CURRENT ROW PRECEDING)
+SUM(x) OVER (ORDER BY x RANGE CURRENT ROW FOLLOWING)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN CURRENT ROW PRECEDING AND CURRENT ROW)
+SUM(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND CURRENT ROW FOLLOWING)
 
 # ANSI quoted identifiers are non-empty (expression_language.md)
 ""
