@@ -15,10 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Parse the fixture expressions and check operator precedence."""
+"""Parse the fixture expressions, check operator precedence and pin known validator differences."""
 
 from pathlib import Path
 
+import pytest
 import yaml
 from antlr4 import CommonTokenStream, InputStream
 from antlr4.error.ErrorListener import ErrorListener
@@ -98,6 +99,28 @@ def test_example_models_parse(ossie):
     assert found, "no expressions found in examples/"
     failures = {label: e for label, text in found if (e := parse(ossie, text)[1])}
     assert not failures
+
+
+# Syntax that validation/validate.py accepts in OSSIE_SQL_2026 and the grammar rejects, pending a
+# decision on portable syntax. Each control drops only that construct and must parse. Dropping a
+# modifier, an ordering clause or a qualifier can change the result: the controls isolate syntax.
+# differential.py checks the validator side. Once a case is settled, move it to the shared
+# fixtures in compliance/expressions/.
+VALIDATOR_DIFFERENCES = [
+    ("COUNT(source.*)", "COUNT(*)"),
+    ("FIRST_VALUE(x) IGNORE NULLS OVER (ORDER BY d)", "FIRST_VALUE(x) OVER (ORDER BY d)"),
+    ("LAST_VALUE(x) RESPECT NULLS OVER (ORDER BY d)", "LAST_VALUE(x) OVER (ORDER BY d)"),
+    ("STRING_AGG(x, ',' ORDER BY y)", "STRING_AGG(x, ',')"),
+    ("ARRAY_AGG(x ORDER BY y)", "ARRAY_AGG(x)"),
+    ("SUM(x);", "SUM(x)"),
+    ("udf.normalize(x)", "normalize(x)"),
+]
+
+
+@pytest.mark.parametrize(("text", "control"), VALIDATOR_DIFFERENCES)
+def test_known_validator_differences_are_rejected(ossie, text, control):
+    assert parse(ossie, text)[1], text
+    assert not parse(ossie, control)[1], control
 
 
 def kind(ctx):
