@@ -5753,6 +5753,7 @@ VERSION = "0.3.0.dev0"
 USAGE = (
     "Usage: python validation/validate.py [--help] [--version] "
     "[--schema <schema_file>] [--vendor <name>]... [--report] "
+    "[--warnings-as-errors] "
     "[--ontology-file PATH] [--semantic-model-file PATH] [--] <file> [<file> ...]"
 )
 
@@ -5870,11 +5871,14 @@ def validate_file(
     report: bool = False,
     *,
     local_files: Mapping[str, Path] | None = None,
+    warnings_as_errors: bool = False,
 ) -> bool:
     """Validate one document, print its report and return True if it passed.
 
     With report, a semantic model that passes the schema also gets its
     portability report, whether or not the other checks pass.
+
+    With warnings_as_errors, any warning also causes the file to fail.
     """
     if not yaml_path.exists():
         print(f"Error: File not found: {yaml_path}")
@@ -5924,12 +5928,15 @@ def validate_file(
     # validate_ai_context_data() emit [Schema] errors, and any of them stops
     # validate_document() before the semantic checks.
     schema_failed = any(error.startswith("[Schema]") for error in actual_errors)
+    failed = bool(actual_errors) or (warnings_as_errors and bool(warnings))
     if actual_errors:
         print(f"\nValidation FAILED with {len(actual_errors)} error(s):\n")
         for error in actual_errors:
             print(f"  {error}")
         if schema_failed:
             print("\nSemantic checks skipped until schema errors are fixed.")
+    elif failed:
+        print(f"\nValidation FAILED: {yaml_path.name} ({len(warnings)} warning(s) treated as error(s))")
     else:
         print(f"Validation PASSED: {yaml_path.name}")
 
@@ -5944,7 +5951,7 @@ def validate_file(
         else:
             for line in lines:
                 print(line)
-    return not actual_errors
+    return not failed
 
 
 def main():
@@ -5964,6 +5971,7 @@ def main():
     schema_arg: str | None = None
     vendor_names: list[str] = []
     report = False
+    warnings_as_errors = False
     args = sys.argv[1:]
     while args:
         arg = args.pop(0)
@@ -5991,6 +5999,8 @@ def main():
             vendor_names.append(args.pop(0))
         elif arg == "--report":
             report = True
+        elif arg == "--warnings-as-errors":
+            warnings_as_errors = True
         elif arg == "--":
             paths.extend(Path(rest) for rest in args)
             break
@@ -6027,7 +6037,7 @@ def main():
     for yaml_path in paths:
         if len(paths) > 1:
             print(f"== {yaml_path}")
-        if not validate_file(yaml_path, schema, vendors, report, local_files=local_files):
+        if not validate_file(yaml_path, schema, vendors, report, local_files=local_files, warnings_as_errors=warnings_as_errors):
             failed += 1
 
     if len(paths) > 1:

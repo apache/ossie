@@ -102,6 +102,68 @@ def test_json_byte_order_mark_is_skipped_only_at_the_start(tmp_path, core_schema
     assert f"Invalid JSON: {path}" in capsys.readouterr().out
 
 
+# ---------------------------------------------------------------------------
+# --warnings-as-errors
+# ---------------------------------------------------------------------------
+
+def _warning_document(tmp_path: Path) -> Path:
+    """Write a valid model that produces a ValidationWarning (to_columns mismatch)."""
+    doc = {
+        "version": "0.3.0.dev0",
+        "name": "m",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "db.orders",
+                "fields": [{"name": "customer_id", "expression": {"sql": "customer_id"}}],
+            },
+            {
+                "name": "customers",
+                "source": "db.customers",
+                "primary_key": ["id"],
+                "fields": [{"name": "id", "expression": {"sql": "id"}}, {"name": "region", "expression": {"sql": "region"}}],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "ord_cust",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                # region is not a key \u2014 validator warns that to_columns does not cover a key
+                "to_columns": ["region"],
+            }
+        ],
+    }
+    path = tmp_path / "model.yaml"
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def test_warnings_as_errors_fails_a_file_with_warnings(tmp_path, core_schema, capsys):
+    path = _warning_document(tmp_path)
+    assert _VALIDATE.validate_file(path, core_schema) is True
+    assert _VALIDATE.validate_file(path, core_schema, warnings_as_errors=True) is False
+    out = capsys.readouterr().out
+    assert "treated as error" in out
+
+
+def test_warnings_as_errors_passes_a_clean_file(tmp_path, core_schema):
+    # Requires sqlglot so the "not installed" warning does not appear for a clean file.
+    pytest.importorskip("sqlglot")
+    doc = {"version": "0.3.0.dev0", "name": "m", "datasets": [{"name": "orders", "source": "db.orders"}]}
+    path = tmp_path / "model.yaml"
+    path.write_text(json.dumps(doc))
+    assert _VALIDATE.validate_file(path, core_schema, warnings_as_errors=True) is True
+
+
+def test_warnings_as_errors_still_fails_on_actual_errors(tmp_path, core_schema):
+    # A document with actual schema errors should fail regardless of warnings_as_errors.
+    path = tmp_path / "model.json"
+    path.write_text('{"name":"sales"}')
+    assert _VALIDATE.validate_file(path, core_schema, warnings_as_errors=True) is False
+
+
 @pytest.mark.parametrize(
     ("content", "error_path"),
     [
