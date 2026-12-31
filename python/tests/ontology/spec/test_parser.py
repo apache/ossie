@@ -1686,3 +1686,157 @@ def test_link_mapping_relationship_roundtrip(
 
     reparsed = OssieParser().parse(roundtrip_path)
     assert_link_identity(reparsed)
+
+
+def _item_metrics_spec(tmp_path: Path, *, store_sold_in_for: bool = False) -> Path:
+    """The three-level Item → Store → Amount tree from ontology.md."""
+    store_relationships = [
+        {
+            "name": "nr",
+            "roles": [{"concept": "Integer"}],
+            "verbalizes": ["{Store} is identified by {Integer}"],
+            "multiplicity": "OneToOne",
+        }
+    ]
+    if store_sold_in_for:
+        store_relationships.append(
+            {
+                "name": "sold_in_for",
+                "roles": [{"concept": "Amount"}],
+                "verbalizes": ["{Store} sold_in_for {Amount}"],
+                "multiplicity": "ManyToOne",
+            }
+        )
+    document = {
+        "version": "0.3.0.dev0",
+        "name": "Demo",
+        "concepts": [
+            {"name": "SkuNr", "type": "ValueType", "extends": ["String"]},
+            {"name": "Amount", "type": "ValueType", "extends": ["Decimal"]},
+            {
+                "name": "Store",
+                "type": "EntityType",
+                "identify_by": ["nr"],
+                "relationships": store_relationships,
+            },
+            {
+                "name": "Item",
+                "type": "EntityType",
+                "identify_by": ["nr"],
+                "relationships": [
+                    {
+                        "name": "nr",
+                        "roles": [{"concept": "SkuNr"}],
+                        "multiplicity": "OneToOne",
+                        "verbalizes": ["{Item} is identified by {SkuNr}"],
+                    },
+                    {"name": "active", "verbalizes": ["{Item} is actively sold"]},
+                    {
+                        "name": "active_in",
+                        "roles": [{"concept": "Store"}],
+                        "verbalizes": ["{Item} is actively sold in {Store}"],
+                    },
+                    {
+                        "name": "returned_in_for",
+                        "roles": [{"concept": "Store"}, {"concept": "Amount"}],
+                        "verbalizes": ["{Item} returned in {Store} for {Amount}"],
+                        "multiplicity": "ManyToOne",
+                    },
+                    {
+                        "name": "sold_in_for",
+                        "roles": [{"concept": "Store"}, {"concept": "Amount"}],
+                        "verbalizes": ["{Item} sells in {Store} for {Amount}"],
+                        "multiplicity": "ManyToOne",
+                    },
+                ],
+            },
+        ],
+        "ontology_mappings": [
+            {
+                "name": "m",
+                "semantic_model": {
+                    "version": "0.3.0.dev0",
+                    "name": "sm",
+                    "datasets": [
+                        {
+                            "name": "METRICS",
+                            "source": "metrics",
+                            "fields": [
+                                {"name": "SKU", "datatype": "String", "expression": {"sql": "sku"}},
+                                {"name": "STORE", "datatype": "Integer", "expression": {"sql": "store"}},
+                                {"name": "SALES", "datatype": "Decimal", "expression": {"sql": "sales"}},
+                                {"name": "RETURNS", "datatype": "Decimal", "expression": {"sql": "returns"}},
+                            ],
+                        }
+                    ],
+                },
+                "concept_mappings": [
+                    {
+                        "concept": "Item",
+                        "link_mappings": [
+                            {
+                                "object_mapping": {
+                                    "referent_mappings": [{"relationship": "Item.nr", "expression": "METRICS.SKU"}]
+                                },
+                                "relationship": "active",
+                                "children": [
+                                    {
+                                        "object_mapping": {"concept": "Store", "expression": "METRICS.STORE"},
+                                        "relationship": "active_in",
+                                        "children": [
+                                            {
+                                                "object_mapping": {
+                                                    "concept": "Amount",
+                                                    "expression": "METRICS.SALES",
+                                                },
+                                                "relationship": "sold_in_for",
+                                            },
+                                            {
+                                                "object_mapping": {
+                                                    "concept": "Amount",
+                                                    "expression": "METRICS.RETURNS",
+                                                },
+                                                "relationship": "returned_in_for",
+                                            },
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    path = tmp_path / "item_metrics.yaml"
+    path.write_text(yaml.safe_dump(document))
+    return path
+
+
+def _item_link_leaves(model):
+    root = model.ontology_mappings[0].concept_mappings[0].link_mappings[0]
+    return root.children[0].children
+
+
+@pytest.mark.parametrize("store_sold_in_for", [False, True])
+def test_three_level_link_mapping_binds_the_mapped_concepts_relationships(tmp_path: Path, store_sold_in_for: bool):
+    """Children of active_in name Item's ternary relationships, even if Store has the same name."""
+    path = _item_metrics_spec(tmp_path, store_sold_in_for=store_sold_in_for)
+    model = OssieParser().parse(path)
+    item = model.ontology.lookup_concept("Item")
+    sold, returned = _item_link_leaves(model)
+    assert sold.relationship is model.ontology.lookup_mapping_relationship(item, "sold_in_for")
+    assert returned.relationship is model.ontology.lookup_mapping_relationship(item, "returned_in_for")
+    assert sold.relationship.full_name == "Item.sold_in_for"
+    assert returned.relationship.full_name == "Item.returned_in_for"
+
+    exported = yaml.safe_load(OssieToSpecConverter.convert(model).to_ossie_yaml())
+    leaves = exported["ontology_mappings"][0]["concept_mappings"][0]["link_mappings"][0]["children"][0]["children"]
+    assert [leaf["relationship"] for leaf in leaves] == ["sold_in_for", "returned_in_for"]
+
+    roundtrip = tmp_path / "roundtrip.yaml"
+    roundtrip.write_text(yaml.safe_dump(exported))
+    reparsed = OssieParser().parse(roundtrip)
+    sold, returned = _item_link_leaves(reparsed)
+    assert sold.relationship.full_name == "Item.sold_in_for"
+    assert returned.relationship.full_name == "Item.returned_in_for"

@@ -34,8 +34,8 @@
 #     converter has to ask the reasoner which relationship identifies it before
 #     it can name the keyword argument of `Store.new(...)`.
 #   * Sale -> soldAt -> Store is a bare-expression link node that carries
-#     children, so the converter builds a child binding scoped to the Store the
-#     expression identifies, again via the ref scheme.
+#     children. The child names Sale.sold_at_in, a ternary of Sale, so the
+#     Store expression still has to identify Store for the nested object.
 #   * LargeSale is derived and extends nothing, so the formula emitter takes its
 #     ref-scheme branch rather than the subtype branch that CardPayment in
 #     retail.yaml covers.
@@ -85,6 +85,14 @@ concepts:
     - concept: Store
       name: s
     verbalizes: ['{Sale} was sold at {Store:s}']
+    multiplicity: ManyToOne
+  - name: sold_at_in
+    roles:
+    - concept: Store
+      name: s
+    - concept: Region
+      name: r
+    verbalizes: ['{Sale} was sold at {Store:s} in {Region:r}']
     multiplicity: ManyToOne
   - name: amount
     roles:
@@ -179,4 +187,4 @@ ontology_mappings:
         - object_mapping:
             concept: Region
             expression: SALES.storeRegion
-          relationship: region
+          relationship: sold_at_in

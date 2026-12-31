@@ -376,16 +376,15 @@ class SpecToOssieConverter:
                     f"LinkMapping references unknown relationship "
                     f"'{container.name}.{lm_spec.relationship}' in ontology '{model.name}'."
                 )
-        # Resolved first: the object_mapping below describes the *target* of the
-        # relationship, not the container it was looked up on, and it needs that
-        # target to know what a bare `expression:` holds.
+        # The object_mapping describes the last role of this relationship.
+        # Children name further relationships of the mapped concept, not of
+        # that target, so they keep ``container``.
         target = relationship.last_role.player if relationship is not None else container
         object_mapping = self._convert_object_mapping(model, ontology, semantic_model, target, lm_spec.object_mapping)
         children: list[LinkMapping] | None = None
         if lm_spec.children is not None:
-            child_container = target
             children = [
-                self._convert_link_mapping(model, ontology, semantic_model, child_container, child) for child in lm_spec.children
+                self._convert_link_mapping(model, ontology, semantic_model, container, child) for child in lm_spec.children
             ]
         return LinkMapping(object_mapping=object_mapping, relationship=relationship, children=children)
 
