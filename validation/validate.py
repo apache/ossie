@@ -2137,8 +2137,10 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
                 adjacent = "." in tokens[j].text
             elif kind == TokenType.NUMBER:
                 adjacent = previous == TokenType.NUMBER
-            else:
+            elif kind == TokenType.R_PAREN:
                 break
+            else:
+                return f"[SQL] {context}: cast type parameters must be numeric literals"
             if adjacent:
                 return f"[SQL] {context}: missing comma between numeric type parameters"
 
