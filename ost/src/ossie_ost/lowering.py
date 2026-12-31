@@ -722,7 +722,10 @@ class _Lowerer:
             if r is None or r.kind != "field" or r.dataset is None:
                 continue
             field = next((item for item in r.dataset.fields or [] if normalize_name(item.name) == normalize_name(r.name)), None)
-            if field is None or field.datatype != OssieDataType.BOOLEAN:
+            # Reject only when the datatype is declared and is not Boolean.
+            # An omitted datatype means the type is unknown (spec: "Opaque row");
+            # defer to the engine rather than rejecting a valid boolean column.
+            if field is not None and field.datatype is not None and field.datatype != OssieDataType.BOOLEAN:
                 raise _invalid(f"filter is not a boolean expression: {text}")
         if f.find(exp.Window):
             raise LoweringError("E_WINDOW_IN_WHERE", f"filter has a window function: {text}")

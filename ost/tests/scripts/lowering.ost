@@ -22,8 +22,8 @@
 create schema shop;
 create table shop.customers (customer_id varchar, region varchar, referrer_id varchar);
 insert into shop.customers values ('C1', 'EAST', null), ('C2', 'WEST', 'C1'), ('C3', 'NORTH', null);
-create table shop.orders (order_id varchar, customer_id varchar, amount integer, is_urgent boolean);
-insert into shop.orders values ('O1', 'C1', 100, true), ('O2', 'C1', 50, false), ('O3', 'C2', 30, true);
+create table shop.orders (order_id varchar, customer_id varchar, amount integer, units integer, is_urgent boolean);
+insert into shop.orders values ('O1', 'C1', 100, 1, true), ('O2', 'C1', 50, 2, false), ('O3', 'C2', 30, 3, true);
 create table shop.returns (return_id varchar, customer_id varchar, amount integer);
 insert into shop.returns values ('R1', 'C1', 10), ('R2', 'C3', 5);
 create table shop.tickets (ticket_id varchar);
@@ -58,6 +58,10 @@ datasets:
       - name: amount
         expression:
           sql: amount
+      - name: units
+        datatype: Integer
+        expression:
+          sql: units
       - name: is_urgent
         datatype: Boolean
         expression:
@@ -292,7 +296,7 @@ GROUP BY
 # customers. The first query does not join customers, so its total is
 # the one that the grouped query must preserve.
 begin transaction;
-insert into shop.orders values ('O4', 'C4', 500, false);
+insert into shop.orders values ('O4', 'C4', 500, 4, false);
 
 executeLower("shop_model", {"metrics": ["orders.total_revenue"]});
 > {_|
@@ -1033,13 +1037,25 @@ WHERE
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount"]});
-> error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  orders.amount
+|_} : string
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.amount - 100"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount - 100
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(orders.amount, 0)"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: COALESCE(orders.amount, 0)
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.amount, 0)"]});
-> error: E_INVALID_QUERY: filter is not a boolean expression: NULLIF(orders.amount, 0)
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  NULLIF(orders.amount, 0)
+|_} : string
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NULLIF(orders.is_urgent, orders.amount)"]});
 > {_|
 SELECT
@@ -1059,7 +1075,16 @@ WHERE
   orders.is_urgent
 |_} : string
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.flag"]});
-> error: E_INVALID_QUERY: filter is not a boolean expression: orders.flag
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  orders.flag
+|_} : string
+# A field with a declared non-Boolean datatype is still rejected.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.units"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: orders.units
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["NOT orders.is_urgent"]});
 > {_|
 SELECT
