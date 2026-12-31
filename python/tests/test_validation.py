@@ -203,11 +203,20 @@ def test_expression_whitespace_sql_is_rejected(blank: str) -> None:
         OssieExpression(sql=blank)
 
 
-@pytest.mark.parametrize("blank", [";", ";;", "-- comment only", "/* comment only */"])
+@pytest.mark.parametrize(
+    "blank",
+    [";", ";;", "-- comment only", "/* comment only */", "; -- comment", "/* only */;"],
+)
 def test_expression_comment_or_semicolon_sql_is_rejected(blank: str) -> None:
     pytest.importorskip("sqlglot")
     with pytest.raises(ValidationError, match="expression is empty"):
         OssieExpression(sql=blank)
+
+
+@pytest.mark.parametrize("sql", ["'-- value'", "/* only */ 1"])
+def test_expression_comment_lookalike_sql_is_kept(sql: str) -> None:
+    pytest.importorskip("sqlglot")
+    assert OssieExpression(sql=sql).sql == sql
 
 
 def test_dialect_expression_empty_dialect_is_rejected() -> None:

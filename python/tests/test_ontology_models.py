@@ -421,6 +421,8 @@ def test_whitespace_expressions_are_rejected(model: type, data: dict) -> None:
         (OssieObjectMapping, {"expression": "-- nothing"}),
         (OssieObjectMapping, {"expression": ";"}),
         (OssieObjectMapping, {"expression": "/* later */"}),
+        (OssieObjectMapping, {"expression": "; -- comment"}),
+        (OssieObjectMapping, {"expression": "/* only */;"}),
         (OssieReferentMapping, {"relationship": "at", "expression": "-- c"}),
         (OssieConceptComponent, {"name": "Event", "type": "EntityType", "requires": ["-- todo"]}),
         (
@@ -437,6 +439,8 @@ def test_whitespace_expressions_are_rejected(model: type, data: dict) -> None:
         "object-comment",
         "object-semicolon",
         "object-block",
+        "object-semicolon-comment",
+        "object-block-semicolon",
         "referent-comment",
         "concept-requires-comment",
         "ontology-requires-semicolon",
@@ -446,6 +450,12 @@ def test_comment_or_semicolon_expressions_are_rejected(model: type, data: dict) 
     pytest.importorskip("sqlglot")
     with pytest.raises(ValidationError, match="expression is empty"):
         model.model_validate(data)
+
+
+@pytest.mark.parametrize("expression", ["'-- value'", "/* only */ 1"])
+def test_comment_lookalike_mapping_expressions_are_kept(expression: str) -> None:
+    pytest.importorskip("sqlglot")
+    assert OssieObjectMapping(expression=expression).expression == expression
 
 
 def test_empty_ontology_name_and_prefix_are_rejected(ontology_data: dict) -> None:
@@ -562,6 +572,58 @@ def test_repeated_ontology_requires_is_rejected(ontology_data: dict) -> None:
 
     with pytest.raises(ValidationError, match="repeats"):
         OssieOntologyModel.model_validate(ontology_data)
+
+
+def test_duplicate_concept_names_are_rejected() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieOntologyModel.model_validate(
+            {
+                "name": "sales",
+                "concepts": [
+                    {"name": "Order", "type": "EntityType"},
+                    {"name": "Order", "type": "EntityType"},
+                ],
+            }
+        )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [(("concepts",), "Value error, repeats 'Order'")]
+
+
+def test_duplicate_relationship_names_within_a_concept_are_rejected() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieConceptComponent.model_validate(
+            {
+                "name": "Order",
+                "type": "EntityType",
+                "relationships": [
+                    {"name": "placed_by", "verbalizes": ["{Order} was placed by {Customer}"]},
+                    {"name": "placed_by", "verbalizes": ["{Order} placed by {Customer}"]},
+                ],
+            }
+        )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [
+        (("relationships",), "Value error, repeats 'placed_by'")
+    ]
+
+
+def test_case_variant_concept_and_relationship_names_are_still_accepted() -> None:
+    ontology = OssieOntologyModel.model_validate(
+        {
+            "name": "sales",
+            "concepts": [
+                {
+                    "name": "Order",
+                    "type": "EntityType",
+                    "relationships": [
+                        {"name": "at", "verbalizes": ["{Order} at {Date}"]},
+                        {"name": "At", "verbalizes": ["{Order} At {Date}"]},
+                    ],
+                },
+                {"name": "order", "type": "EntityType"},
+            ],
+        }
+    )
+    assert [concept.name for concept in ontology.concepts] == ["Order", "order"]
+    assert [rel.name for rel in ontology.concepts[0].relationships] == ["at", "At"]
 
 
 _ANNOTATED = """\
