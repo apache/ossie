@@ -24,7 +24,7 @@ import pytest
 
 from ossie import OssieSemanticModel
 from ossie_ost.expander import Catalog, expand
-from ossie_ost.lowering import lower
+from ossie_ost.lowering import Model, lower
 
 
 def model(*, reverse=False, key="STRASSE", extra=None, alias=False):
@@ -66,6 +66,16 @@ def model(*, reverse=False, key="STRASSE", extra=None, alias=False):
 
 
 QUERY = json.dumps({"dimensions": ["customers.zone"], "metrics": ["sales.n"]})
+
+
+@pytest.mark.parametrize("dimensions", [[], ["sales.site"]])
+def test_local_query_skips_path_enumeration(monkeypatch, dimensions):
+    def unexpected_paths(self, start):
+        pytest.fail(f"no join paths needed from {start.name}")
+
+    monkeypatch.setattr(Model, "paths", unexpected_paths)
+    query = json.dumps({"dimensions": dimensions, "metrics": ["sales.n"]})
+    assert "JOIN" not in lower(model(), query).sql
 
 
 @pytest.mark.parametrize("reverse", [False, True])

@@ -464,7 +464,7 @@ class Model:
         return self._paths[key]
 
     def reaches(self, source: OssieDataset, target: OssieDataset) -> bool:
-        return normalize_name(target.name) in self.paths(source)
+        return source is target or normalize_name(target.name) in self.paths(source)
 
 
 def _relationship_column(dataset: OssieDataset, key: str) -> exp.Column:
@@ -958,6 +958,8 @@ class _Lowerer:
         Raises E_AMBIGUOUS_PATH if two or more paths lead from the home
         dataset to a dataset that the branch joins.
         """
+        if all(target is home for target in targets):
+            return []
         paths = self.model.paths(home)
         steps: list[Step] = []
         joined = {normalize_name(home.name)}
