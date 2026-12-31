@@ -8039,6 +8039,52 @@ def test_field_drift_json_value_and_column_fallback(sql, variant, warn):
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "dialect", "variant", "warn"),
+    [
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "JSON_VALUE(CAST(payload AS JSON), '$.City')", False),
+        ("JSON_VALUE(CAST(payload AS JSON), '$.City')", "DUCKDB", "JSON_VALUE(CAST(payload AS JSON), '$.city')", True),
+        ("JSON_VALUE(payload, '$.City')", "POSTGRES", "(payload::jsonb)->>'City'", False),
+        ("JSON_VALUE(payload, '$.City')", "POSTGRES", "(other::jsonb)->>'City'", True),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "TRY_CAST((payload) AS JSON)['City']", False),
+        ("JSON_VALUE(payload, '$.City')", "BIGQUERY", "JSON_VALUE(SAFE_CAST(payload AS JSON), '$.City')", False),
+        ("payload.home.City", "DUCKDB", "JSON_VALUE(CAST(JSON_QUERY(payload, '$.home') AS JSON), '$.City')", False),
+        (
+            "payload.City + backup",
+            "ANSI_SQL",
+            "JSON_VALUE(CAST(payload AS JSON DEFAULT backup ON CONVERSION ERROR), '$.City')",
+            False,
+        ),
+        ("payload", "DUCKDB", "JSON_VALUE(CAST(payload AS VARCHAR), '$.City')", False),
+        ("payload", "DUCKDB", "JSON_VALUE(CAST(payload AS JSON), '$.a[0]')", False),
+        ("payload + key_name", "DUCKDB", "JSON_VALUE(CAST(payload AS JSON), key_name)", False),
+    ],
+)
+def test_field_drift_through_json_cast(sql, dialect, variant, warn):
+    document = _orders_with_field({"sql": sql, "nonportable_dialects": [{"dialect": dialect, "expression": variant}]})
+    assert bool(_VALIDATE.validate_field_agreement(document)) is warn
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("key", ["City", "city", "State"])
+def test_field_drift_json_cast_in_function(run_validator, key):
+    document = _orders_with_field(
+        {
+            "sql": "LOWER(JSON_VALUE(CAST(payload AS JSON), '$.City'))",
+            "nonportable_dialects": [{"dialect": "POSTGRES", "expression": f"LOWER((payload::jsonb)->>'{key}')"}],
+        }
+    )
+    code, output = run_validator(document)
+    assert code == 0
+    if key == "City":
+        assert "[Drift]" not in output
+    else:
+        assert "[Drift]" in output
+        assert "payload.City" in output
+        assert f"payload.{key}" in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_field_drift_json_value_with_dotted_access(run_validator):
     document = _orders_with_field(
         {

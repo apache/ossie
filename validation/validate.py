@@ -3683,7 +3683,10 @@ def _field_path(column) -> tuple[tuple[str, ...], int]:
     # wildcard or dynamic key falls back to the original column comparison.
     node = column
     while (parent := node.parent) is not None:
-        if isinstance(parent, exp.Paren):
+        # A JSON cast may sit between the source and its key access.
+        if isinstance(parent, exp.Paren) or (
+            isinstance(parent, exp.Cast) and parent.this is node and parent.to.is_type("JSON", "JSONB")
+        ):
             node = parent
             continue
         if isinstance(parent, exp.Dot) and parent.this is node and isinstance(parent.expression, exp.Identifier):
