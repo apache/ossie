@@ -2223,15 +2223,23 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         ):
             return f"[SQL] {context}: FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)"
 
-    # SQLGlot drops missing entries from lists, so inspect the original
-    # tokens. Only look before commas: a trailing comma is a separate case.
+    # SQLGlot drops missing entries from lists, so inspect the original tokens.
     for i, token in enumerate(tokens):
-        if token.token_type != TokenType.COMMA or i == 0:
+        if token.token_type != TokenType.COMMA:
             continue
-        previous = tokens[i - 1].token_type
-        after_distinct = previous == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN
-        if after_distinct or previous in (TokenType.L_PAREN, TokenType.COMMA, TokenType.PARTITION_BY, TokenType.ORDER_BY):
-            return f"[SQL] {context}: missing expression before a comma"
+        # Missing item before the comma.
+        if i > 0:
+            previous = tokens[i - 1].token_type
+            after_distinct = previous == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN
+            if after_distinct or previous in (TokenType.L_PAREN, TokenType.COMMA, TokenType.PARTITION_BY, TokenType.ORDER_BY):
+                return f"[SQL] {context}: missing expression before a comma"
+        # Trailing comma: a comma with no item after it inside a list.
+        # Covers SUM(x,), x IN (1,2,), CAST(x AS DECIMAL(10,)), and
+        # PARTITION BY y, ORDER BY x (comma before a clause keyword).
+        if i < len(tokens) - 1:
+            following = tokens[i + 1].token_type
+            if following in (TokenType.R_PAREN, TokenType.ORDER_BY, TokenType.PARTITION_BY):
+                return f"[SQL] {context}: trailing comma in expression list"
 
     alias_cls = getattr(exp, "Alias", None)
     if alias_cls is not None and next(tree.find_all(alias_cls), None) is not None:

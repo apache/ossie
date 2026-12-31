@@ -2264,6 +2264,45 @@ def test_missing_list_item_check_is_portable_only() -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x,)",
+        "x IN (1, 2,)",
+        "CAST(x AS DECIMAL(10,))",
+        "MAX(x) OVER (PARTITION BY y, ORDER BY x)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x,)",
+        "COALESCE(x, y,)",
+    ],
+)
+def test_portable_trailing_comma(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: trailing comma in expression list"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(x) OVER (PARTITION BY a, b ORDER BY x)",
+        "SUM(x) OVER (PARTITION BY partition, t.rows ORDER BY x)",
+        "CAST(x AS DECIMAL(10, 2))",
+        "x IN (1, 2, 3)",
+        "COALESCE(x, y, z)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY a, b)",
+    ],
+)
+def test_portable_trailing_comma_does_not_flag_valid_lists(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_trailing_comma_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("SUM(x,)", "DUCKDB", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_missing_list_item_keeps_field_and_metric_context() -> None:
     dataset = {
         **_ORDERS,
