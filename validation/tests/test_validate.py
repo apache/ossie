@@ -5141,6 +5141,22 @@ def test_cli_validates_every_file_and_summarises(tmp_path, monkeypatch, capsys, 
     assert "2 of 2 file(s) passed" in output
 
 
+def test_validate_file_counts_multiple_warnings_in_strict_mode(tmp_path, core_schema, capsys, offline):
+    region = _relationship(to_columns=["region"])
+    tenant = {**_relationship(to_columns=["tenant_id"]), "name": "orders_to_tenant"}
+    model = _document([_ORDERS, _CUSTOMERS], [region, tenant])
+    path = _write_document(tmp_path, "orders.json", model)
+
+    assert _VALIDATE.validate_file(path, core_schema)
+    assert "Validation PASSED: orders.json" in capsys.readouterr().out
+    assert not _VALIDATE.validate_file(path, core_schema, warnings_as_errors=True)
+    output = capsys.readouterr().out
+    assert output.count("[Reference] Warning:") == 2
+    # Skipping SQL validation adds one warning when sqlglot is unavailable.
+    expected = 2 if _VALIDATE.SQLGLOT_AVAILABLE else 3
+    assert f"Validation FAILED with {expected} warning(s): orders.json" in output
+
+
 def test_warnings_as_errors_fails_only_the_file_with_a_warning(tmp_path, monkeypatch, capsys, offline):
     model = _document([_ORDERS, _CUSTOMERS], [_relationship(to_columns=["region"])])
     first = _write_document(tmp_path, "first.json", model)
