@@ -281,7 +281,7 @@ if [ "$RUN_TESTS" = true ]; then
     # on the declared sqlglot minimum. Keep the two lists in sync.
     run uv run validation/test_validate.py
     run uv run --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/
-    run uv run --with pytest --with jsonschema --with ./python -m pytest python/tests/
+    run uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/
     run uv run --with pytest -m pytest scripts/tests/
     run uv run scripts/generate-spec-types.py --check
     run uv run validation/validate.py examples/tpcds_semantic_model.yaml

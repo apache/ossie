@@ -758,6 +758,104 @@ def _cross_check(tmp_path, mapping_schema, mapping) -> list[str]:
     return _VALIDATE.validate_document(mapping, mapping_schema, tmp_path)
 
 
+def _mapping_cli(monkeypatch, capsys, *args):
+    argv = [str(_VALIDATE_PATH), "--schema", str(_REPO / "ontology/mapping.json"), *map(str, args)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+    return caught.value.code, capsys.readouterr().out
+
+
+def test_local_mapping_files_check_both_references(offline, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    mapping = _mapping_document()
+    del mapping["ontology_ref"]["iri"]
+    del mapping["semantic_model_ref"]["iri"]
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    path = folder / "mapping.json"
+    path.write_text(json.dumps(mapping))
+    # An explicit path is a file name relative to the working directory, without URI decoding.
+    ontology = Path("sales #1%20.json")
+    ontology.write_text(json.dumps(_sales_ontology()))
+    model = Path("model.yaml")
+    model.write_text(yaml.safe_dump(_sales_model()))
+    args = ["--ontology-file", ontology, "--semantic-model-file", model, "--", path]
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 0 and "skipped" not in output
+    assert path.read_text() == json.dumps(mapping)
+
+    entry = mapping["concept_mappings"][0]
+    entry["concept"] = "RetiredOrder"
+    entry["object_mappings"][0]["expression"] = "orders.missing"
+    path.write_text(json.dumps(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1
+    assert "RetiredOrder" in output and "orders.missing" in output
+    code, output = _mapping_cli(monkeypatch, capsys, path)
+    assert code == 0 and output.count("cross-document checks for") == 2
+
+
+def test_local_mapping_files_leave_the_other_reference_alone(offline, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    mapping = _write_mapping_set(folder)
+    del mapping["ontology_ref"]["iri"]
+    mapping["concept_mappings"][0]["object_mappings"][0]["expression"] = "orders.missing"
+    path = folder / "mapping.yaml"
+    path.write_text(yaml.safe_dump(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, path, "--ontology-file", folder / "sales.ontology.yaml")
+    assert code == 1 and "orders.missing" in output and "skipped" not in output
+
+    del mapping["semantic_model_ref"]["iri"]
+    path.write_text(yaml.safe_dump(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, path, "--semantic-model-file", folder / "sales.semantic_model.yaml")
+    assert code == 1 and "orders.missing" in output
+    assert "cross-document checks for ontology_ref skipped" in output
+
+
+def test_local_mapping_files_validate_name_schema_and_file(offline, tmp_path, monkeypatch, capsys):
+    mapping = _mapping_document()
+    del mapping["ontology_ref"]["iri"]
+    path = tmp_path / "mapping.yaml"
+    _write_mapping_set(tmp_path, mapping=mapping)
+    path.write_text(yaml.safe_dump(mapping))
+    ontology = tmp_path / "local.json"
+    args = [path, "--ontology-file", ontology]
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1 and "does not resolve" in output
+    code, output = _mapping_cli(monkeypatch, capsys, path, "--ontology-file", tmp_path)
+    assert code == 1 and "regular file" in output
+    ontology.write_text(json.dumps({**_sales_ontology(), "name": "other"}))
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1 and "is named 'other'" in output
+    ontology.write_text('{"name":"sales"}')
+    code, output = _mapping_cli(monkeypatch, capsys, *args)
+    assert code == 1 and "does not validate against ontology/ontology.json" in output
+
+
+@pytest.mark.parametrize("flag", ["--ontology-file", "--semantic-model-file"])
+def test_local_mapping_files_reject_ambiguous_arguments(offline, tmp_path, monkeypatch, capsys, flag):
+    mapping = _write_mapping_set(tmp_path)
+    path = tmp_path / "mapping.json"
+    path.write_text(json.dumps(mapping))
+    code, output = _mapping_cli(monkeypatch, capsys, path, flag, "ignored.yaml")
+    assert code == 1 and "already has an iri" in output
+    for args in ([flag], [flag, ""], [flag, "--report"], [flag, "a", flag, "b"], [flag, "a", path]):
+        code, output = _mapping_cli(monkeypatch, capsys, path, *args)
+        assert code == 1 and output.strip() == _VALIDATE.USAGE
+
+
+def test_local_mapping_files_require_a_mapping(offline, tmp_path, monkeypatch, capsys):
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(_sales_model()))
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(model), "--ontology-file", "sales.yaml"])
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+    assert caught.value.code == 1
+    assert "standalone mapping" in capsys.readouterr().out
+
+
 def test_split_flights_mapping_cross_checks_against_its_documents(offline, mapping_schema):
     mapping = yaml.safe_load((_REPO / "examples/flights.mapping.yaml").read_text())
 
@@ -1117,7 +1215,7 @@ def test_warning_before_the_mapping_checks_does_not_skip_them(offline, mapping_s
     ]
 
 
-def test_mapping_datasets_that_differ_only_in_case_pool_their_fields(offline, mapping_schema, tmp_path):
+def test_mapping_qualifier_must_resolve_before_field_lookup(offline, mapping_schema, tmp_path):
     model = _sales_model()
     model["datasets"].append(
         {
@@ -1138,8 +1236,9 @@ def test_mapping_datasets_that_differ_only_in_case_pool_their_fields(offline, ma
     errors = _cross_check(tmp_path, mapping_schema, mapping)
 
     assert errors == [
-        "[Reference] concept_mappings -> 0 -> object_mappings -> 2: expression names "
-        "'Orders.order_nr' but dataset 'orders' declares no field 'order_nr'"
+        f"[Reference] concept_mappings -> 0 -> object_mappings -> {index}: expression names "
+        f"'{expr}' but dataset '{expr.split('.')[0]}' is ambiguous"
+        for index, expr in enumerate(["orders.order_id", "orders.status", "Orders.order_nr"])
     ]
 
 
@@ -1183,18 +1282,25 @@ def test_mapping_declared_names_normalize_like_references(offline, mapping_schem
     ]
 
 
-def test_mapping_dataset_without_a_fields_list_adds_no_fields_to_its_name(offline, mapping_schema, tmp_path):
+def test_mapping_dataset_without_fields_still_makes_a_qualifier_ambiguous(offline, mapping_schema, tmp_path):
     model = _sales_model()
     model["datasets"].append({"name": "ORDERS", "source": "sales.public.orders_v2"})
+    model["datasets"].append({"name": "empty_ds", "source": "sales.public.empty_ds"})
     mapping = _write_mapping_set(tmp_path, model=model)
     mapping["concept_mappings"][0]["object_mappings"] = [
         {"expression": "orders.order_id"},
         {"expression": "orders.order_nr"},
+        {"expression": "empty_ds.order_nr"},
+        {"expression": "order_id"},
     ]
 
     assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0: expression names "
+        "'orders.order_id' but dataset 'orders' is ambiguous",
         "[Reference] concept_mappings -> 0 -> object_mappings -> 1: expression names "
-        "'orders.order_nr' but dataset 'orders' declares no field 'order_nr'",
+        "'orders.order_nr' but dataset 'orders' is ambiguous",
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 2: expression names "
+        "'empty_ds.order_nr' but dataset 'empty_ds' declares no field 'order_nr'",
     ]
 
 
@@ -1295,7 +1401,9 @@ _ORDER_ID = _reference("orders", "order_id")
         ("/* orders.nope */ orders.order_id", [_ORDER_ID]),
         ("'it''s a.b' || orders.order_id", [_ORDER_ID]),
         ("'orders.nope' || orders.order_id", [_ORDER_ID]),
-        ("order_id", []),
+        ("order_id", [_VALIDATE.FieldReference(("order_id",), ("ORDER_ID",))]),
+        ("order_id + 1", []),
+        ("(SELECT order_id FROM orders)", []),
         ("cat.sch.orders.order_id", []),
         ("orders.*", []),
         ("COUNT(*)", []),
@@ -1390,7 +1498,7 @@ _ORDER_ID = _reference("orders", "order_id")
         ("orders.order_id; orders.customer_id", None),
     ],
 )
-def test_field_references_are_the_two_part_columns_of_the_parsed_expression(expression, expected):
+def test_mapping_field_references(expression, expected):
     assert _VALIDATE.field_references(expression) == expected
 
 
@@ -1849,6 +1957,38 @@ def test_mapping_link_child_extends_the_parent_tuple(offline, mapping_schema, tm
     ]
 
 
+def test_unnamed_link_constrains_each_child_role(offline, mapping_schema, tmp_path):
+    ontology = _sales_ontology()
+    order = next(c for c in ontology["concepts"] if c["name"] == "Order")
+    for name, player in [("sold_to_for", "Party"), ("returned_in_for", "Integer")]:
+        order["relationships"].append(
+            {
+                "name": name,
+                "roles": [{"concept": player}, {"concept": "Decimal"}],
+                "verbalizes": [f"{{Order}} sold to {{{player}}} for {{Decimal}}"],
+            }
+        )
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    intermediate = {
+        "object_mapping": {"concept": "Customer", "expression": "orders.customer_id"},
+        "children": [
+            {"relationship": name, "object_mapping": {"expression": "orders.order_id"}}
+            for name in ("sold_to_for", "returned_in_for")
+        ],
+    }
+    mapping["concept_mappings"][0]["link_mappings"] = [
+        {"object_mapping": {"expression": "orders.order_id"}, "children": [intermediate]}
+    ]
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 0 -> link_mappings -> 0 -> children -> 0 -> children -> 1: "
+        "concept 'Customer' from the unnamed link does not play role 'Integer' "
+        "at position 2 of relationship 'returned_in_for'"
+    ]
+    del intermediate["object_mapping"]["concept"]
+    assert _cross_check(tmp_path, mapping_schema, mapping) == []
+
+
 def test_mapping_link_object_accepts_a_subtype_of_the_role(offline, mapping_schema, tmp_path):
     ontology = _sales_ontology()
     order = next(component for component in ontology["concepts"] if component["name"] == "Order")
@@ -2262,3 +2402,62 @@ def test_every_yaml_example_in_ontology_md_validates(offline, line, body) -> Non
     errors = _VALIDATE.validate_schema(example, {**_schema(path), "required": []})
 
     assert not errors, f"ontology.md:{line}: " + "; ".join(errors)
+
+
+_LOOKUP_CASES = yaml.safe_load((Path(__file__).parent / "fixtures/mapping_lookup.yaml").read_text())["cases"]
+
+
+@pytest.mark.parametrize("case", _LOOKUP_CASES, ids=lambda case: case["expression"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["original", "reversed"])
+@pytest.mark.parametrize("referent", [False, True], ids=["direct", "referent"])
+def test_mapping_lookup_with_case_collisions(case, reverse, referent):
+    datasets = list(reversed(case["datasets"])) if reverse else case["datasets"]
+    model = {"version": "0.3.0.dev0", "name": "sm", "datasets": datasets}
+    obj = {"expression": case["expression"]}
+    if referent:
+        obj = {"referent_mappings": [{"relationship": "nr", **obj}]}
+    mappings = [{"concept": "Store", "object_mappings": [obj]}]
+
+    errors = _VALIDATE.validate_semantic_model(model)
+    assert errors == []
+    errors = _VALIDATE.validate_concept_mappings(mappings, None, model)
+    if case["target"] is None:
+        assert len(errors) == 1
+        assert "ambiguous" in errors[0].lower()
+    else:
+        assert errors == []
+
+
+def test_mapping_bare_field_checks_only_standalone_references():
+    model = _sales_model()
+    model["datasets"].append(dict(model["datasets"][0], name="archive"))
+    expressions = [
+        "order_id",
+        '"ORDER_ID"',
+        '"order_id"',
+        "orders.order_id",
+        "archive.order_id",
+        "order_id + 1",
+        "unknown",
+        "(SELECT order_id FROM orders)",
+        "'order_id'",
+    ]
+    objects = [{"expression": expression} for expression in expressions]
+    mappings = [{"concept": "Order", "object_mappings": objects}]
+    assert _VALIDATE.validate_concept_mappings(mappings, None, model) == [
+        "[Reference] concept_mappings -> 0 -> object_mappings -> 0: field 'order_id' is ambiguous across datasets",
+        """[Reference] concept_mappings -> 0 -> object_mappings -> 1: field '"ORDER_ID"' is ambiguous across datasets""",
+    ]
+
+
+@pytest.mark.parametrize("expression", ["(orders.order_id)", "StoreNr(orders.order_id)", 'StoreNr("ORDERS"."ORDER_ID")'])
+def test_mapping_qualifier_in_a_formula_must_identify_one_dataset(expression):
+    model = _sales_model()
+    model["datasets"].append({"name": "Orders", "source": "sales.archive.orders"})
+    mappings = [{"concept": "Store", "object_mappings": [{"expression": expression}]}]
+    errors = _VALIDATE.validate_concept_mappings(mappings, None, model)
+    assert len(errors) == 1
+    assert "is ambiguous" in errors[0]
+
+    model["datasets"][1]["name"] = "archive"
+    assert _VALIDATE.validate_concept_mappings(mappings, None, model) == []

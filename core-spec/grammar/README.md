@@ -56,5 +56,17 @@ parser can run them. They hold one expression per line (`#` starts a comment):
 `valid.txt` must parse, `invalid.txt` must be rejected. `test_example_models_parse` also
 parses every top-level `sql` in `examples/*.yaml`.
 
+`VALIDATOR_DIFFERENCES` in `test_expression_grammar.py` lists syntax that the Python validator
+(`validation/validate.py`) accepts and the grammar rejects, pending a decision on portable syntax.
+Each case has a control that both accept. `test_known_validator_differences_are_rejected` checks
+the grammar side. `differential.py` runs the fixtures, the examples and those cases through both
+the grammar and the validator. It needs the validator's dependencies, so it is not collected by
+default:
+
+```bash
+uv run --with pytest --with pyyaml --with antlr4-python3-runtime==4.13.2 \
+  --with jsonschema --with sqlglot -m pytest core-spec/grammar/tests/differential.py
+```
+
 Python style is checked with `uv run --with ruff ruff check core-spec/grammar/ && uv run --with ruff ruff format --check core-spec/grammar/`
 (settings in `ruff.toml`).

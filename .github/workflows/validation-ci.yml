@@ -26,17 +26,12 @@ on:
       - "validation/**"
       - "python/**"
       - "core-spec/**"
+      - "compliance/expressions/**"
       - "extensions/**"
       - "ontology/**"
-      - "examples/flights*.yaml"
-      - "examples/sap_business_partner*.yaml"
-      - "examples/people*.yaml"
-      - "examples/tpcds_semantic_model.yaml"
-      - "examples/renamed_fields.yaml"
-      - "examples/dataset_sources.yaml"
-      - "examples/minimal.yaml"
-      - "examples/minimal.json"
-      - "examples/foaf_owl_import.yaml"
+      # differential.py reads every example, not only the ones the tests name.
+      - "examples/*.yaml"
+      - "examples/*.json"
       - ".github/workflows/validation-ci.yml"
       - "scripts/generate-spec-types.py"
       - "scripts/audit-spec-changes.py"
@@ -70,6 +65,13 @@ jobs:
         with:
           version: "0.12.19"
 
+      # Run explicitly because differential.py needs both the grammar and
+      # validator dependencies. Like Grammar CI, this uses Java and the pinned ANTLR jar.
+      - name: Compare the reference grammar with the validator
+        run: >
+          uv run --with pytest --with pyyaml --with antlr4-python3-runtime==4.13.2
+          --with jsonschema --with sqlglot -m pytest core-spec/grammar/tests/differential.py
+
       # dev/release/verify-release.sh -t runs the steps below, except the run on
       # the declared sqlglot minimum, from a source release archive. Keep the
       # two lists in sync.
@@ -89,7 +91,7 @@ jobs:
           uv run --with pytest --with pyyaml --with jsonschema --with "sqlglot==$minimum" -m pytest validation/tests/
 
       - name: Run shared Python model tests
-        run: uv run --with pytest --with jsonschema --with ./python -m pytest python/tests/
+        run: uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/
 
       - name: Run spec change audit tests
         run: uv run --with pytest -m pytest scripts/tests/
