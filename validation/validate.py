@@ -2010,6 +2010,7 @@ _NON_PORTABLE_NODES = (
     ("Limit", "LIMIT inside a function call"),
     ("Placeholder", "a '?' or ':name' parameter"),
     ("Parameter", "an '@name' parameter"),
+    ("IntDiv", "the DIV operator"),
     ("Escape", "LIKE ... ESCAPE"),
 )
 
@@ -2145,6 +2146,16 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         node_cls = getattr(exp, name, None)
         if node_cls is not None and next(tree.find_all(node_cls), None) is not None:
             return f"[SQL] {context}: {construct} is not part of OSSIE_SQL_2026"
+
+    # SQLGlot also builds NullSafeEQ for IS NOT DISTINCT FROM. Read the
+    # original spelling since token names vary and quoted text loses its delimiters.
+    if text is not None and any(text[t.start : t.end + 1] == "<=>" for t in tokens):
+        return f"[SQL] {context}: <=> is not part of OSSIE_SQL_2026, use IS NOT DISTINCT FROM"
+
+    # COLLATE(x, y) is a regular call in the grammar. Only the call has
+    # a function name position, even when the operator has a parenthesized RHS.
+    if any("start" not in node.meta for node in tree.find_all(exp.Collate)):
+        return f"[SQL] {context}: the COLLATE operator is not part of OSSIE_SQL_2026"
 
     # The grammar's dataType allows at most precision and scale. SQLGlot
     # parses TRY_CAST, SAFE_CAST and CONVERT(x, type) into a Cast too, with

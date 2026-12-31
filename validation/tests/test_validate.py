@@ -1634,6 +1634,57 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    ("expression", "detail"),
+    [
+        ("x <=> y", "<=>"),
+        ("COALESCE(x /* gap */ <=> NULL, FALSE)", "<=>"),
+        ("x DIV y", "DIV"),
+        ("SUM(x dIv /* gap */ (y + 1))", "DIV"),
+        ("x COLLATE nocase", "COLLATE"),
+        ("LOWER(x) COLLATE (y)", "COLLATE"),
+        ("COLLATE(x, y) COLLATE z", "COLLATE"),
+        ('x COLLATE "C"', "COLLATE"),
+    ],
+)
+def test_portable_vendor_operators_rejected(expression: str, detail: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    assert error is not None and detail in error
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x IS NOT DISTINCT FROM y",
+        "x IS DISTINCT FROM y",
+        "x / y",
+        "x + div",
+        "x + collate",
+        "COLLATE(x, y)",
+        '"COLLATE"(x,y)',
+        "COLLATE(x, y) = z",
+        "x /* <=> DIV COLLATE */ + y",
+        "'<' || '<=>'",
+        '"<=>"',
+        '"x DIV y"',
+        "'x COLLATE nocase'",
+    ],
+)
+def test_portable_vendor_operators_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"), [("x <=> y", "DATABRICKS"), ("x DIV y", "DATABRICKS"), ("x COLLATE nocase", "DUCKDB")]
+)
+def test_portable_vendor_operators_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     "expression",
     [
         "FILTER(a, b)",
