@@ -1661,6 +1661,8 @@ lower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["PRO
 > error: E_AGGREGATE_IN_WHERE: filter has an aggregate: PRODUCT(orders.amount) FILTER (WHERE orders.amount > 0) > 0
 lower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["PRODUCT(orders.amount) FILTER (WHERE orders.amount > 0) OVER () > 0"]});
 > error: E_WINDOW_IN_WHERE: filter has a window function: PRODUCT(orders.amount) FILTER (WHERE orders.amount > 0) OVER () > 0
+lower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["COUNT_STAR() > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: COUNT_STAR() > 0
 
 # A quoted name is left alone, as for quoted_percentile above.
 lower("duckdb_agg_model", {"metrics": ["orders.quoted_product"]});
