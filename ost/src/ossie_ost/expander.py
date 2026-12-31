@@ -454,7 +454,7 @@ def _replace_table(table: exp.Table, replacement: exp.Expression) -> exp.Express
         if replacement.args.get("when") or replacement.args.get("version"):
             raise ValueError(f"dataset {table.name} already specifies a time travel clause")
         replacement.set(key, clause)
-    for key in ("pivots", "sample"):
+    for key in ("pivots", "sample", "joins"):
         replacement.set(key, table.args.get(key))
     return table.replace(replacement)
 
@@ -1300,18 +1300,20 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
     """If ``relation`` is a relation of a model, replaces it with the dataset's source.
 
     A query source becomes a derived table, as the Dataset schema allows (core-spec/spec.md).
+    Nested joins live on the inner table (``a LEFT JOIN b JOIN c ON … ON …``),
+    so they are copied in ``_replace_table`` and the inner tables are replaced
+    here. ``_expand_select`` only sees ``select.joins[].this``.
     """
-    if not isinstance(relation, exp.Table):
-        return relation
-    dataset = catalog.dataset(relation)
-    if dataset is None:
-        return relation
-    alias = relation.args.get("alias")
-    if _computes_fields(dataset):
-        replacement = _dataset_fields(dataset, relation)
-    else:
-        replacement = _dataset_source(dataset, alias)
-    return _replace_table(relation, replacement)
+    if isinstance(relation, exp.Table) and (dataset := catalog.dataset(relation)) is not None:
+        alias = relation.args.get("alias")
+        if _computes_fields(dataset):
+            replacement = _dataset_fields(dataset, relation)
+        else:
+            replacement = _dataset_source(dataset, alias)
+        relation = _replace_table(relation, replacement)
+    for join in relation.args.get("joins") or []:
+        _replace_dataset(join.this, catalog)
+    return relation
 
 
 def _computes_fields(dataset: OssieDataset) -> bool:

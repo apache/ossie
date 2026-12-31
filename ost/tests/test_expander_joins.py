@@ -78,6 +78,12 @@ def test_join_without_measures_executes(catalog, connection):
         "SELECT e.deptno, COUNT(*) AS emp_count FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno HAVING emp_count > 3",
         "SELECT d.* FROM scott_model.emp e JOIN scott.dept d ON e.deptno = d.deptno",
+        "SELECT d.dname, SUM(e.sal) FROM scott_model.dept d "
+        "LEFT JOIN scott_model.emp e JOIN scott_model.bonus b ON e.job = b.job AND b.comm = 200 "
+        "ON d.deptno = e.deptno GROUP BY d.dname",
+        "SELECT d.dname, SUM(e.sal) FROM scott_model.dept d "
+        "LEFT JOIN scott_model.emp e JOIN scott.bonus b ON e.job = b.job AND b.comm = 200 "
+        "ON d.deptno = e.deptno GROUP BY d.dname",
         'SELECT p.empno, p."10", d.dname FROM scott_model.emp PIVOT (SUM(sal) FOR deptno IN (10, 20)) AS p '
         "JOIN scott_model.dept d ON d.deptno = 10",
         "SELECT DISTINCT e.deptno, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
@@ -96,6 +102,18 @@ def test_field_only_joins_match_plain_sql(query, catalog, connection):
         assert actual == expected
     else:
         assert Counter(actual) == Counter(expected)
+
+
+def test_nested_join_on_a_view_keeps_the_inner_table(catalog, connection):
+    catalog.add_view("v_emp", "SELECT * FROM scott_model.emp")
+    query = (
+        "SELECT d.dname, SUM(e.sal) FROM scott_model.dept d "
+        "LEFT JOIN v_emp e JOIN scott_model.bonus b ON e.job = b.job AND b.comm = 200 "
+        "ON d.deptno = e.deptno GROUP BY d.dname HAVING d.dname = 'ACCOUNTING'"
+    )
+    sql = expand(query, catalog)
+    assert "JOIN scott.bonus" in sql
+    assert connection.execute(sql).fetchall() == [("ACCOUNTING", 2450)]
 
 
 def test_pivot_evaluates_its_measure_before_the_join(catalog, connection):
