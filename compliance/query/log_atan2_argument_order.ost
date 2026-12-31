@@ -85,28 +85,34 @@ WHERE
 
 # ----------------------------------------------------------------------------
 # ATAN2(y, x) takes y first.
-# Question: What are the arc tangents of y = 1, x = 0 and of y = 0, x = 1?
+# Question: What are the arc tangents of y = 1, x = 0, of y = 0, x = 1, and
+#   of y = 1, x = -1?
 # The spec: ATAN2(y, x) is "Arc tangent of y/x". ATAN2(1, 0) is pi/2, about
 # 1.57, and ATAN2(0, 1) is 0. Reading the arguments as ATAN2(x, y) gives
-# 0 for the first column and pi/2 for the second.
+# 0 for the first column and pi/2 for the second. ATAN2(1, -1) is 3pi/4, about
+# 2.36, in the second quadrant. ATAN(1 / -1) is -pi/4, about -0.79, so the
+# third column tells ATAN2 from ATAN(y/x), which ignores the quadrant. The
+# swapped order also gives -0.79 there, so the first two columns tell it apart.
 # ----------------------------------------------------------------------------
 executeExpand(
   SELECT ATAN2(1, 0) AS atan2_1_0,
-         ATAN2(0, 1) AS atan2_0_1
+         ATAN2(0, 1) AS atan2_0_1,
+         ATAN2(1, -1) AS atan2_1_m1
   FROM scott_model.dept
   WHERE deptno = 10);
 > {_|
 SELECT
   ATAN2(1, 0) AS atan2_1_0,
-  ATAN2(0, 1) AS atan2_0_1
+  ATAN2(0, 1) AS atan2_0_1,
+  ATAN2(1, -1) AS atan2_1_m1
 FROM scott.dept
 WHERE
   deptno = 10
 |_} : string
-+-----------+-----------+
-| atan2_1_0 | atan2_0_1 |
-+-----------+-----------+
-|      1.57 |      0.00 |
-+-----------+-----------+
++-----------+-----------+------------+
+| atan2_1_0 | atan2_0_1 | atan2_1_m1 |
++-----------+-----------+------------+
+|      1.57 |      0.00 |       2.36 |
++-----------+-----------+------------+
 
 # End log_atan2_argument_order.ost
