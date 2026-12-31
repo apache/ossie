@@ -67,7 +67,7 @@ datasets:
       - name: planned_delivery_date
         description: "Rule: recognise the initial date before converting, so conversion cannot fail first."
         expression:
-          sql: CASE WHEN planned_delivery_date_raw = '00000000' THEN NULL ELSE CAST(CONCAT(SUBSTRING(planned_delivery_date_raw, 1, 4), '-', SUBSTRING(planned_delivery_date_raw, 5, 2), '-', SUBSTRING(planned_delivery_date_raw, 7, 2)) AS DATE) END
+          sql: CASE WHEN planned_delivery_date_raw IS NULL OR planned_delivery_date_raw = '00000000' THEN NULL ELSE CAST(CONCAT(SUBSTRING(planned_delivery_date_raw, 1, 4), '-', SUBSTRING(planned_delivery_date_raw, 5, 2), '-', SUBSTRING(planned_delivery_date_raw, 7, 2)) AS DATE) END
         datatype: Date
       - name: is_open_ended
         description: "Rule: the open-ended marker is a business state, not a missing value."
