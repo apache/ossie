@@ -43,6 +43,7 @@ from ossie import (
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
+    OssieTableSource,
     OssieTimeGranularity,
     OssieVendor,
 )
@@ -60,7 +61,9 @@ def test_dialect_is_free_form_in_core_schema() -> None:
     dialect = schema["$defs"]["Dialect"]
     assert "enum" not in dialect
     assert dialect["type"] == "string"
-    assert "OSSIE_SQL_2026" in dialect["examples"]
+    assert "ANSI_SQL" in dialect["examples"]
+    # The portable form is the top-level `sql`, not a dialect token.
+    assert "OSSIE_SQL_2026" not in dialect["examples"]
 
 
 def _registered_tokens(registry: str) -> set[str]:
@@ -85,9 +88,9 @@ def _registry_mismatch(kind: str, code: str, in_code: set[str], in_registry: set
 
 
 def test_registry_mismatch_names_each_side() -> None:
-    assert _registry_mismatch("dialects", "code", {"A", "B"}, {"B", "C"}) == (
-        "code and extensions/dialects.md do not list the same dialects: "
-        "in extensions/dialects.md but not in code: C; in code but not in extensions/dialects.md: A"
+    assert _registry_mismatch("nonportable_dialects", "code", {"A", "B"}, {"B", "C"}) == (
+        "code and extensions/nonportable_dialects.md do not list the same nonportable_dialects: "
+        "in extensions/nonportable_dialects.md but not in code: C; in code but not in extensions/nonportable_dialects.md: A"
     )
     assert _registry_mismatch("vendors", "code", {"a"}, {"a", "b"}) == (
         "code and extensions/vendors.md do not list the same vendors: in extensions/vendors.md but not in code: b"
@@ -96,10 +99,10 @@ def test_registry_mismatch_names_each_side() -> None:
 
 def test_dialect_enum_matches_the_registry() -> None:
     # The field accepts any string; the enum is the well-known values, so it
-    # carries exactly what extensions/dialects.md registers.
+    # carries exactly what extensions/nonportable_dialects.md registers.
     listed = {member.value for member in OssieDialect}
-    registered = _registered_tokens("dialects")
-    assert listed == registered, _registry_mismatch("dialects", "OssieDialect", listed, registered)
+    registered = _registered_tokens("nonportable_dialects")
+    assert listed == registered, _registry_mismatch("nonportable_dialects", "OssieDialect", listed, registered)
 
 
 def test_vendor_enum_matches_the_registry() -> None:
@@ -486,6 +489,7 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
         "Field": OssieField,
         "FieldExtendedMetadata": OssieFieldExtendedMetadata,
         "Dataset": OssieDataset,
+        "TableSource": OssieTableSource,
         "Relationship": OssieRelationship,
         "Metric": OssieMetric,
         "MetricExtendedMetadata": OssieMetricExtendedMetadata,
@@ -574,6 +578,7 @@ def test_is_time_may_be_omitted() -> None:
 _CONSTRAINED_NODES = {
     "SemanticModel": OssieSemanticModel,
     "Dataset": OssieDataset,
+    "TableSource": OssieTableSource,
     "Field": OssieField,
     "Metric": OssieMetric,
     "Relationship": OssieRelationship,
@@ -701,6 +706,164 @@ def test_a_unique_key_definition_may_not_repeat_a_field() -> None:
     assert any(item["loc"] == ("unique_keys", 0) for item in error.value.errors())
 
 
+def _named_field(name: str) -> OssieField:
+    return OssieField(name=name, expression=_expression())
+
+
+def _named_metric(name: str) -> OssieMetric:
+    return OssieMetric(name=name, expression=_expression())
+
+
+@pytest.mark.parametrize(
+    ("build", "loc", "message"),
+    [
+        (
+            lambda: OssieDataset(
+                name="orders",
+                source="db.s.orders",
+                fields=[_named_field("amount"), _named_field("amount")],
+            ),
+            ("fields",),
+            "repeats 'amount'",
+        ),
+        (
+            lambda: OssieDataset(
+                name="orders",
+                source="db.s.orders",
+                fields=[_named_field("amount")],
+                metrics=[_named_metric("revenue"), _named_metric("revenue")],
+            ),
+            ("metrics",),
+            "repeats 'revenue'",
+        ),
+        (
+            lambda: OssieDataset(
+                name="orders",
+                source="db.s.orders",
+                fields=[_named_field("total")],
+                metrics=[_named_metric("total")],
+            ),
+            (),
+            "name 'total' is used by both a field and a dataset-scoped metric; "
+            "a dataset's fields and metrics share one namespace",
+        ),
+        (
+            lambda: OssieSemanticModel(
+                name="m",
+                datasets=[
+                    OssieDataset(name="orders", source="db.s.orders"),
+                    OssieDataset(name="orders", source="db.s.orders_v2"),
+                ],
+            ),
+            ("datasets",),
+            "repeats 'orders'",
+        ),
+        (
+            lambda: OssieSemanticModel(
+                name="m",
+                datasets=[OssieDataset(name="orders", source="db.s.orders")],
+                metrics=[_named_metric("revenue"), _named_metric("revenue")],
+            ),
+            ("metrics",),
+            "repeats 'revenue'",
+        ),
+        (
+            lambda: OssieSemanticModel(
+                name="m",
+                datasets=[
+                    OssieDataset(name="orders", source="db.s.orders"),
+                    OssieDataset(name="customers", source="db.s.customers"),
+                ],
+                relationships=[
+                    _relationship(name="orders_to_customers"),
+                    _relationship(name="orders_to_customers"),
+                ],
+            ),
+            ("relationships",),
+            "repeats 'orders_to_customers'",
+        ),
+    ],
+    ids=[
+        "duplicate-field",
+        "duplicate-dataset-metric",
+        "field-metric-namespace",
+        "duplicate-dataset",
+        "duplicate-model-metric",
+        "duplicate-relationship",
+    ],
+)
+def test_exact_duplicate_member_names_are_rejected(build: Callable[[], object], loc: tuple[str, ...], message: str) -> None:
+    """Each error names the list that holds the repeat, not only the model."""
+    with pytest.raises(ValidationError) as error:
+        build()
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [(loc, f"Value error, {message}")]
+
+
+def test_every_repeated_member_name_is_reported_once() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieSemanticModel(
+            name="m",
+            datasets=[
+                OssieDataset(name="orders", source="db.s.orders"),
+                OssieDataset(name="customers", source="db.s.customers"),
+                OssieDataset(name="orders", source="db.s.orders_v2"),
+                OssieDataset(name="customers", source="db.s.customers_v2"),
+                OssieDataset(name="orders", source="db.s.orders_v3"),
+            ],
+        )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [
+        (("datasets",), "Value error, repeats 'orders', 'customers'")
+    ]
+
+
+def test_a_repeated_field_does_not_hide_a_repeated_metric() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieDataset(
+            name="orders",
+            source="db.s.orders",
+            fields=[_named_field("amount"), _named_field("amount")],
+            metrics=[_named_metric("revenue"), _named_metric("revenue")],
+        )
+    assert [(item["loc"], item["msg"]) for item in error.value.errors()] == [
+        (("fields",), "Value error, repeats 'amount'"),
+        (("metrics",), "Value error, repeats 'revenue'"),
+    ]
+
+
+def test_every_name_shared_by_a_field_and_a_metric_is_reported() -> None:
+    with pytest.raises(ValidationError) as error:
+        OssieDataset(
+            name="orders",
+            source="db.s.orders",
+            fields=[_named_field("total"), _named_field("count"), _named_field("region")],
+            metrics=[_named_metric("total"), _named_metric("count")],
+        )
+    assert [item["msg"] for item in error.value.errors()] == [
+        "Value error, names 'count', 'total' are used by both a field and a dataset-scoped metric; "
+        "a dataset's fields and metrics share one namespace"
+    ]
+
+
+def test_case_variant_member_names_are_still_accepted() -> None:
+    dataset = OssieDataset(
+        name="orders",
+        source="db.s.orders",
+        fields=[_named_field("amount"), _named_field("Amount")],
+        metrics=[_named_metric("revenue"), _named_metric("Revenue")],
+    )
+    assert [field.name for field in dataset.fields] == ["amount", "Amount"]
+    assert [metric.name for metric in dataset.metrics] == ["revenue", "Revenue"]
+
+    model = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(name="orders", source="db.s.orders"),
+            OssieDataset(name="Orders", source="db.s.orders_v2"),
+        ],
+    )
+    assert [dataset.name for dataset in model.datasets] == ["orders", "Orders"]
+
+
 @pytest.mark.parametrize(
     ("build", "label"),
     [
@@ -810,6 +973,54 @@ def test_relationship_columns_equal_length() -> None:
 def test_semantic_model_datasets_min_length() -> None:
     with pytest.raises(ValidationError):
         OssieSemanticModel(name="model", datasets=[])
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("db.s.orders", str),
+        ("SELECT * FROM orders", str),
+        ({"kind": "table", "identifier": ["db", "s", "orders"]}, OssieTableSource),
+    ],
+)
+def test_dataset_source_forms_parse_by_kind(source: object, expected: type) -> None:
+    dataset = OssieDataset.model_validate({"name": "orders", "source": source})
+
+    assert isinstance(dataset.source, expected)
+
+
+@pytest.mark.parametrize("kind", ["view", "query", "file"])
+def test_dataset_source_rejects_unknown_kind(kind: str) -> None:
+    with pytest.raises(ValidationError, match="'table'"):
+        OssieDataset.model_validate({"name": "o", "source": {"kind": kind, "identifier": ["x"]}})
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [["orders"], ["prod", "sales", "eu.orders"], ["Sales", "my table", '"quoted"'], ["a", "a"]],
+)
+def test_table_identifier_parts_round_trip_unchanged(identifier: list[str]) -> None:
+    source = {"kind": "table", "identifier": identifier}
+
+    dataset = OssieDataset.model_validate({"name": "orders", "source": source})
+
+    assert dataset.source.identifier == identifier
+    assert dataset.model_dump(exclude_none=True)["source"] == source
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    ["db.s.orders", [], ["db", ""], ["db", 2024], ["db", None], [{"name": "orders", "level": "table"}]],
+)
+def test_table_identifier_must_be_a_list_of_non_empty_strings(identifier: object) -> None:
+    with pytest.raises(ValidationError):
+        OssieDataset.model_validate({"name": "o", "source": {"kind": "table", "identifier": identifier}})
+
+
+@pytest.mark.parametrize("extra", [{"connection": "prod"}, {"qualification": "relative"}])
+def test_table_source_rejects_extra_keys(extra: dict) -> None:
+    with pytest.raises(ValidationError):
+        OssieTableSource.model_validate({"kind": "table", "identifier": ["db", "orders"], **extra})
 
 
 # ---------------------------------------------------------------------------

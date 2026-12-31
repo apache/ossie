@@ -16,10 +16,12 @@
 # under the License.
 
 import io
+import math
 import re
 import stat
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -135,6 +137,18 @@ def test_verbose_stdin(cwd, capsys, monkeypatch):
     captured = capsys.readouterr()
     assert captured.out == PASS
     assert captured.err == "-: passed\nost: 1 script, 1 passed, 0 failed\n"
+
+
+@pytest.mark.parametrize("files", [("-", "a.ost"), ("a.ost", "-")])
+def test_verbose_stdin_with_file(cwd, capsys, monkeypatch, files):
+    (cwd / "a.ost").write_text(PASS)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(PASS.encode()), encoding="utf-8"))
+
+    assert run_main(["-v", *files]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == PASS
+    assert captured.err == "\n".join(f"{name}: passed" for name in files) + "\nost: 2 scripts, 2 passed, 0 failed\n"
 
 
 def test_directory_skips_output_dir(cwd):
@@ -283,6 +297,38 @@ def test_timeout(cwd, capsys):
     assert out.startswith("ost: there were failures\na.ost:1: timeout after 0.1 seconds\n")
 
 
+@pytest.mark.parametrize(
+    "timeout", ["nan", "inf", "-inf", "-0.1", "1e300", repr(math.nextafter(threading.TIMEOUT_MAX, math.inf))]
+)
+def test_invalid_timeout_is_a_usage_error(timeout, capsys):
+    with pytest.raises(SystemExit) as error:
+        run_main([f"--timeout={timeout}", "a.ost"])
+
+    assert error.value.code == 2
+    assert "within the supported timer range" in capsys.readouterr().err
+
+
+def test_non_numeric_timeout_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as error:
+        run_main(["--timeout=abc", "a.ost"])
+
+    assert error.value.code == 2
+    assert "must be a number of seconds" in capsys.readouterr().err
+
+
+def test_largest_timeout_is_accepted(cwd):
+    (cwd / "a.ost").write_text(PASS)
+
+    assert run_main([f"--timeout={threading.TIMEOUT_MAX!r}", "a.ost"]) == 0
+
+
+def test_negative_zero_timeout_is_reported_as_zero(cwd, capsys):
+    (cwd / "a.ost").write_text("select 1;\n")
+
+    assert run_main(["--timeout=-0.0", "a.ost"]) == 1
+    assert "timeout after 0 seconds" in capsys.readouterr().out
+
+
 def test_malformed(cwd, capsys):
     (cwd / "a.ost").write_text("plus(1, 2;\n")
     (cwd / "b.ost").write_text(FAIL)
@@ -331,3 +377,27 @@ def test_stdin_invalid_utf8(cwd, capsys, monkeypatch):
     )
     assert run_main(["-"]) == 2
     assert capsys.readouterr().err == "-:1:6: invalid UTF-8\n"
+
+
+def test_verbose_skipped_commands(cwd, capsys):
+    skipped = 'skip("later");\n# No output is checked.\n' + FAIL
+    (cwd / "a.ost").write_text(skipped * 2)
+    (cwd / "b.ost").write_text(skipped + FAIL)
+    assert run_main(["-v", "a.ost", "b.ost"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "a.ost: passed (2 skipped)"
+    assert lines[-2:] == [
+        "b.ost: failed (1 skipped)",
+        "ost: 2 scripts, 1 passed, 1 failed, 3 commands skipped",
+    ]
+
+
+def test_skipped_stdin(cwd, capsys, monkeypatch):
+    text = 'skip("later");\n' + FAIL
+    for flags in ([], ["-v"]):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(text.encode()), encoding="utf-8"))
+        assert run_main([*flags, "-"]) == 0
+        captured = capsys.readouterr()
+        assert captured.out == text
+        expected = "-: passed (1 skipped)\nost: 1 script, 1 passed, 0 failed, 1 command skipped\n"
+        assert captured.err == (expected if flags else "")

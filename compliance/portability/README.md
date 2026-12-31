@@ -54,9 +54,10 @@ grades the real fixtures all-PORTABLE. See `grader/README.md`.
 
 ## Design rules
 
-- **Portable dialect only.** Every fixture is authored in `ANSI_SQL` or
-  `OSSIE_SQL_2026`. A vendor-tagged input would only exercise one converter,
-  which defeats a cross-converter measurement.
+- **Portable form only.** Every fixture is authored in the top-level `sql`
+  (`OSSIE_SQL_2026`), the only portable form; every `nonportable_dialects` entry,
+  `ANSI_SQL` included, is opaque (#870). A vendor-tagged input would only exercise one
+  converter, which defeats a cross-converter measurement.
 - **Qualified reference form is primary.** Where a metric references a dataset
   field, the qualified `dataset.field` form is the primary fixture and the bare
   form is a sibling variant, pending the name-resolution decisions in #486 and

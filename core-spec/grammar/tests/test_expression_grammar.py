@@ -15,10 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Parse the fixture expressions and check operator precedence."""
+"""Parse the fixture expressions, check operator precedence and pin known validator differences."""
 
 from pathlib import Path
 
+import pytest
 import yaml
 from antlr4 import CommonTokenStream, InputStream
 from antlr4.error.ErrorListener import ErrorListener
@@ -26,7 +27,6 @@ from antlr4.error.ErrorListener import ErrorListener
 REPO = Path(__file__).resolve().parents[3]
 FIXTURES = REPO / "compliance" / "expressions"
 EXAMPLES = REPO / "examples"
-PORTABLE_DIALECTS = {"ANSI_SQL", "OSSIE_SQL_2026"}
 
 
 class Collect(ErrorListener):
@@ -73,12 +73,13 @@ def test_invalid_expressions_are_rejected(ossie):
 
 
 def portable_expressions(node):
-    """Yield every OSSIE_SQL_2026 / ANSI_SQL expression string in a loaded YAML document."""
+    """Yield every top-level ``sql`` expression string in a loaded YAML document.
+
+    Entries in ``nonportable_dialects`` are opaque, so they are not parsed.
+    """
     if isinstance(node, dict):
         if isinstance(node.get("sql"), str):
             yield node["sql"]
-        if node.get("dialect") in PORTABLE_DIALECTS and isinstance(node.get("expression"), str):
-            yield node["expression"]
         for value in node.values():
             yield from portable_expressions(value)
     elif isinstance(node, list):
@@ -87,7 +88,7 @@ def portable_expressions(node):
 
 
 def example_expressions():
-    for path in sorted(EXAMPLES.glob("*.yaml")):
+    for path in sorted([*EXAMPLES.glob("*.yaml"), *EXAMPLES.glob("*.json")]):
         for text in portable_expressions(yaml.safe_load(path.read_text(encoding="utf-8"))):
             yield f"{path.name}: {text}", text
 
@@ -98,6 +99,28 @@ def test_example_models_parse(ossie):
     assert found, "no expressions found in examples/"
     failures = {label: e for label, text in found if (e := parse(ossie, text)[1])}
     assert not failures
+
+
+# Syntax that validation/validate.py accepts in OSSIE_SQL_2026 and the grammar rejects, pending a
+# decision on portable syntax. Each control drops only that construct and must parse. Dropping a
+# modifier, an ordering clause or a qualifier can change the result: the controls isolate syntax.
+# differential.py checks the validator side. Once a case is settled, move it to the shared
+# fixtures in compliance/expressions/.
+VALIDATOR_DIFFERENCES = [
+    ("COUNT(source.*)", "COUNT(*)"),
+    ("FIRST_VALUE(x) IGNORE NULLS OVER (ORDER BY d)", "FIRST_VALUE(x) OVER (ORDER BY d)"),
+    ("LAST_VALUE(x) RESPECT NULLS OVER (ORDER BY d)", "LAST_VALUE(x) OVER (ORDER BY d)"),
+    ("STRING_AGG(x, ',' ORDER BY y)", "STRING_AGG(x, ',')"),
+    ("ARRAY_AGG(x ORDER BY y)", "ARRAY_AGG(x)"),
+    ("SUM(x);", "SUM(x)"),
+    ("udf.normalize(x)", "normalize(x)"),
+]
+
+
+@pytest.mark.parametrize(("text", "control"), VALIDATOR_DIFFERENCES)
+def test_known_validator_differences_are_rejected(ossie, text, control):
+    assert parse(ossie, text)[1], text
+    assert not parse(ossie, control)[1], control
 
 
 def kind(ctx):

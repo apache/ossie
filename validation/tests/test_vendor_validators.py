@@ -122,6 +122,16 @@ def core_schema() -> dict:
     return json.loads(schema_path.read_text())
 
 
+def test_json_vendor_receives_a_number_and_a_quoted_string(tmp_path, core_schema):
+    model = _model()
+    model["nonportable_extensions"] = [_ext("DEMO", {"threshold": 1e-7, "label": "1e-7"})]
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(model))
+    received = []
+    assert _VALIDATE.validate_file(path, core_schema, {"DEMO": lambda data, site: received.append(data)})
+    assert received == [{"threshold": 1e-7, "label": "1e-7"}]
+
+
 def _register(monkeypatch: pytest.MonkeyPatch, **validators: object) -> None:
     """Make one entry point per vendor visible under the vendor validator group."""
     points = []
@@ -298,20 +308,19 @@ def test_only_the_entries_the_schema_places_are_left_out_of_the_object(core_sche
     assert "nonportable_extensions" not in nodes[0]["datasets"][0]
 
 
-def test_an_object_that_holds_itself_through_an_alias_is_copied(core_schema: dict) -> None:
+def test_an_object_that_holds_itself_through_an_alias_is_rejected(core_schema: dict) -> None:
     model = _model()
     model["ai_context"] = {}
     model["ai_context"]["self"] = model["ai_context"]
-    nodes: list[dict] = []
+    seen: list[str] = []
 
     def check(payload: dict, site: object) -> None:
-        if site.kind == "model":
-            nodes.append(site.node)
+        seen.append(site.kind)
 
-    assert _VALIDATE.validate_document(model, core_schema, vendors={"ACME": check}) == []
-
-    assert nodes[0]["ai_context"]["self"] is nodes[0]["ai_context"]
-    assert nodes[0]["ai_context"] is not model["ai_context"]
+    assert _VALIDATE.validate_document(model, core_schema, vendors={"ACME": check}) == [
+        "[Schema] ai_context -> self: cyclic structure is not a JSON value"
+    ]
+    assert seen == []
 
 
 def test_two_sites_are_equal_whatever_their_objects_hold() -> None:
@@ -336,7 +345,7 @@ def _ontology_with_embedded_models(*models: dict) -> dict:
     return {
         "version": "0.3.0.dev0",
         "name": "sales_ont",
-        "ontology": [{"concept": "Order", "type": "EntityType"}],
+        "concepts": [{"name": "Order", "type": "EntityType"}],
         "ontology_mappings": [{"semantic_model": model, "concept_mappings": []} for model in models],
     }
 
@@ -466,7 +475,7 @@ def test_iter_nonportable_extensions_walks_an_embedded_model() -> None:
 
 @pytest.mark.parametrize("mappings", [None, "not-a-list", [None, "not-a-dict", {}, {"semantic_model": "not-a-dict"}]])
 def test_malformed_ontology_mappings_have_no_embedded_models(mappings: object) -> None:
-    document = {"ontology": [], "ontology_mappings": mappings}
+    document = {"concepts": [], "ontology_mappings": mappings}
 
     assert list(_VALIDATE.embedded_semantic_models(document)) == []
     assert _VALIDATE.validate_vendor_extensions(document, {"ACME": lambda p, s: ["always"]}) == []

@@ -1,0 +1,73 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Wide table compliance case a29
+#
+# A test case for core-spec/wide_table_semantics.md, the Wide Table Query
+# Interface (Layer 3), as an ost script (apache/ossie#501). The argument to
+# executeLower is the query under test, in the JSON query representation of
+# Section 3.7.
+# executeLower lowers it to a Layer 2 query (Section 5), expands that query
+# with the view expander (apache/ossie#502), and executes the expansion. The
+# table that follows is the expected result. README.md gives the rules for
+# cases.
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/wide_table/a29_cardinality_violated_by_group.ost
+# ============================================================================
+
+# The "history" fixture has the tables and values of history/history.sql.
+connect("history");
+set("doubleDigits", 2);
+
+# The model is history/history_model.ossie.yaml.
+modelFile("history_model", "history/history_model.ossie.yaml");
+
+# ----------------------------------------------------------------------------
+# a29. Data that violates the declared cardinality, with a dimension.
+# Question: What is the order amount by customer region?
+# orders_to_customers declares ManyToOne, but customers has two rows for C1
+# and for C2. An order counts once in each group it matches. Both rows of C1
+# are in EAST, so O1 and O2 count once there. The rows of C2 are in EAST and
+# WEST, so O3 counts in both. EAST is 100 + 100 + 50 and WEST is 50 + 300. A
+# join without de-duplication gives EAST 450. A join to one row of each
+# customer leaves O3 out of a region. Section 6, S2.
+# Spec: 4, 5.4, 6
+# ----------------------------------------------------------------------------
+executeLower("history_model", {
+  "dimensions": ["customers.region"],
+  "metrics": ["orders.total_revenue"]
+});
+> {_|
+SELECT
+  customers.region,
+  AGG(orders.total_revenue) AS total_revenue
+FROM history_model.orders
+LEFT JOIN history_model.customers
+  ON orders.customer_id = customers.customer_id
+GROUP BY
+  customers.region
+|_} : string
++--------+---------------+
+| region | total_revenue |
++--------+---------------+
+| EAST   |           250 |
+| WEST   |           350 |
++--------+---------------+
+
+# End a29_cardinality_violated_by_group.ost

@@ -22,7 +22,7 @@
 # (datasets[].metrics), where core-spec/spec.md (Metric Scoping) requires the
 # single-part field name. A bare name in a model-scoped metric is not valid
 # since #486; the qualified primary keeps the model-scoped form.
-# ANSI_SQL tag. This is the "SUM(amount)" variant from the runs.
+# Top-level sql. This is the "SUM(amount)" variant from the runs.
 version: "0.3.0.dev0"
 name: m0_sales
 description: M0 baseline -- single dataset, single field, single SUM metric.
@@ -32,14 +32,10 @@ datasets:
     fields:
       - name: amount
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
     metrics:
       - name: total_amount
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: SUM(amount)
+          sql: SUM(amount)
         datatype: Decimal

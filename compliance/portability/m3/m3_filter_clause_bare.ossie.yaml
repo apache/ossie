@@ -32,20 +32,14 @@ datasets:
     fields:
       - name: amount
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: amount
+          sql: amount
         datatype: Decimal
       - name: status
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: status
+          sql: status
         datatype: String
     metrics:
       - name: completed_amount
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: SUM(amount) FILTER (WHERE status = 'completed')
+          sql: SUM(amount) FILTER (WHERE status = 'completed')
         datatype: Decimal

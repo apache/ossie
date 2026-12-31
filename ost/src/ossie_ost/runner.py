@@ -36,14 +36,15 @@ import struct
 import threading
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
 import duckdb
 
+from ossie_ost import json_binding
 from ossie_ost.expander import Catalog, expand, references
-from ossie_ost.lowering import Lowering, lower
+from ossie_ost.lowering import Lowering, Model, lower, parse_query
 from ossie_ost.parser import (
     Command,
     Kind,
@@ -217,7 +218,7 @@ def round_double(x: float, digits: int) -> str:
     # Enough precision for the largest double, plus the digits.
     context = decimal.Context(prec=310 + digits, rounding=decimal.ROUND_HALF_UP)
     exponent = decimal.Decimal(1).scaleb(-digits)
-    s = str(decimal.Decimal(x).quantize(exponent, context=context))
+    s = format(decimal.Decimal(x).quantize(exponent, context=context), "f")
     # Rounding a small negative number gives "-0.00"; write "0.00".
     return s[1:] if s.startswith("-") and not s.strip("-0.") else s
 
@@ -322,11 +323,11 @@ def parts(output: Output) -> tuple[Part, ...]:
     return (output,)
 
 
-def render(output: Output) -> str:
+def render(output: Output, *, show_types: bool = False) -> str:
     if output is None:
         return ""
     if isinstance(output, tuple):
-        return "".join(render(part) for part in output)
+        return "".join(render(part, show_types=show_types) for part in output)
     if isinstance(output, Error):
         return f"> error: {output.message}\n"
     if isinstance(output, Value):
@@ -334,15 +335,21 @@ def render(output: Output) -> str:
         if output.type == "string":
             text = raw_string(text) if can_be_raw(text) else quote(text)
         return f"> {text} : {output.type}\n"
-    return render_table(output)
+    return render_table(output, show_types=show_types)
 
 
-def render_table(table: Table) -> str:
+def render_table(table: Table, *, show_types: bool = False) -> str:
     rows = [[_cell_text(c, f) for c, f in zip(row, table.families, strict=True)] for row in table.rows]
     headers = [_cell_text(h, "string") for h in table.columns]
     widths = [max([len(h)] + [len(r[i]) for r in rows]) for i, h in enumerate(headers)]
+    if show_types:
+        widths = [max(w, len(t)) for w, t in zip(widths, table.families, strict=True)]
     border = "+" + "+".join("-" * (w + 2) for w in widths) + "+\n"
-    lines = [border, _row_line(headers, widths, [False] * len(widths)), border]
+    left = [False] * len(widths)
+    lines = [border, _row_line(headers, widths, left)]
+    if show_types:
+        lines.append(_row_line(list(table.families), widths, left))
+    lines.append(border)
     right = [f in NUMERIC_FAMILIES for f in table.families]
     lines.extend(_row_line(r, widths, right) for r in rows)
     lines.append(border)
@@ -436,14 +443,25 @@ def _is_border(line: str) -> bool:
 
 
 def _parse_table(lines: list[str]) -> Table | None:
-    if len(lines) < 4 or not (_is_border(lines[0]) and _is_border(lines[2]) and _is_border(lines[-1])):
+    if len(lines) < 4 or not (_is_border(lines[0]) and _is_border(lines[-1])):
         return None
     header = _parse_row(lines[1])
-    rows = [_parse_row(line) for line in lines[3:-1]]
-    if header is None or any(r is None or len(r) != len(header) for r in rows):
+    if header is None:
+        return None
+    families = ()
+    border = 2
+    if not _is_border(lines[2]):
+        # An optional second header row gives one type family per column.
+        types = _parse_row(lines[2])
+        if len(lines) < 5 or not _is_border(lines[3]) or types is None or len(types) != len(header):
+            return None
+        families = tuple(t or "" for t in types)
+        border = 3
+    rows = [_parse_row(line) for line in lines[border + 1 : -1]]
+    if any(r is None or len(r) != len(header) for r in rows):
         return None
     columns = tuple(h or "" for h in header)
-    return Table(columns, (), tuple(tuple(r) for r in rows), False)
+    return Table(columns, families, tuple(tuple(r) for r in rows), False)
 
 
 def _parse_row(line: str) -> list[str | None] | None:
@@ -479,21 +497,23 @@ def _parse_row(line: str) -> list[str | None] | None:
 # Matching.
 
 
-def matches(command: Command, actual: Output, strict: bool) -> bool:
+def matches(command: Command, actual: Output, strict: bool, *, show_types: bool = False) -> bool:
     if any(isinstance(p, Error) and p.fatal for p in parts(actual)):
         return False
     if strict:
-        return command.expected == render(actual)
+        return command.expected == render(actual, show_types=show_types)
     actuals = parts(actual)
     return len(actuals) == len(command.blocks) and all(
-        _matches(block, part) for block, part in zip(command.blocks, actuals, strict=True)
+        _matches(block, part, show_types) for block, part in zip(command.blocks, actuals, strict=True)
     )
 
 
-def _matches(block: str, actual: Part) -> bool:
+def _matches(block: str, actual: Part, show_types: bool) -> bool:
     expected = parse_block(block)
     if isinstance(actual, Table) and isinstance(expected, Table):
         if [c.lower() for c in actual.columns] != [c.lower() for c in expected.columns]:
+            return False
+        if expected.families != (actual.families if show_types else ()):
             return False
         if actual.ordered:
             return actual.rows == expected.rows
@@ -555,7 +575,7 @@ class Function:
 
 def _connect(session: Session, name: str) -> None:
     session.connect(name)
-    session.catalog = Catalog()
+    session.catalog = replace(session.catalog, models={}, views={})
 
 
 def _set(session: Session, name: str, value: object) -> None:
@@ -572,7 +592,11 @@ def _model_inline(session: Session, name: str, yaml: str) -> None:
 
 
 def _model_file(session: Session, name: str, path: str) -> None:
-    session.catalog.add_model(name, session.read_file(path))
+    text = session.read_file(path)
+    if Path(path).suffix.lower() == ".json":
+        session.catalog.add_json_model(name, text)
+    else:
+        session.catalog.add_model(name, text)
 
 
 def _create_view(session: Session, name: str, sql: str) -> None:
@@ -580,6 +604,7 @@ def _create_view(session: Session, name: str, sql: str) -> None:
 
 
 def _expand(session: Session, sql: str) -> str:
+    session._refresh_catalog()
     return expand(sql, session.catalog) + "\n"
 
 
@@ -606,13 +631,23 @@ def _lower_sql(session: Session, model: str, query: str) -> str:
 def _execute_lower(session: Session, model: str, query: str) -> tuple[str, Table | Error | None]:
     lowering = _lower(session, model, query)
     # Expand over the model with the measures that the lowering added.
-    catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
+    session._refresh_catalog()
+    catalog = replace(session.catalog, models={**session.catalog.models, model.lower(): lowering.model})
     try:
-        expanded = expand(lowering.sql, catalog)
+        expanded = expand(lowering.sql, catalog, generated=True)
         table = session.query(expanded, False)
     except Exception as e:  # noqa: BLE001 - every failure is output
         table = _to_error(e)
     return lowering.sql + "\n", table
+
+
+def _execute_json(session: Session, model: str, query: str) -> str:
+    lowering = _lower(session, model, query)
+    # A binding's errors come after those of Section 8.
+    cols = json_binding.columns(parse_query(query), Model(session.catalog.models[model.lower()]))
+    catalog = Catalog({**session.catalog.models, model.lower(): lowering.model}, session.catalog.views)
+    table = session.query(expand(lowering.sql, catalog, generated=True), False)
+    return json_binding.render(cols, table.families, table.rows)
 
 
 def _skip(session: Session, reason: str) -> None:
@@ -634,6 +669,7 @@ def _ost(session: Session, script: str) -> str:
         )
         # A fatal error in the script fails the script that runs it.
         session._nested_errors.extend(m for _, m in result.fatal_errors)
+        session.skipped += result.skipped
         return result.output
     except ScriptError as e:
         p = e.problems[0]
@@ -641,10 +677,10 @@ def _ost(session: Session, script: str) -> str:
 
 
 # The fixtures that ``connect`` can load, other than "empty".
-FIXTURES = ("retail", "scott", "stores")
+FIXTURES = ("history", "retail", "scott", "stores")
 
 # The properties that ``set`` can change, and their default values.
-PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1}
+PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1, "showTypes": False}
 
 BUILTINS: dict[str, Function] = {
     "connect": Function((Kind.STRING,), _connect),
@@ -652,6 +688,7 @@ BUILTINS: dict[str, Function] = {
     "expand": Function((Kind.QUERY,), _expand),
     "executeExpand": Function((Kind.QUERY,), _execute_expand),
     "executeLower": Function((Kind.STRING, Kind.QUERY), _execute_lower),
+    "executeJson": Function((Kind.STRING, Kind.QUERY), _execute_json),
     "lower": Function((Kind.STRING, Kind.QUERY), _lower_sql),
     "modelFile": Function((Kind.STRING, Kind.STRING), _model_file),
     "modelInline": Function((Kind.STRING, Kind.STRING), _model_inline),
@@ -690,6 +727,7 @@ class Session:
         # Fatal errors of scripts that the current command ran with the
         # ost function.
         self._nested_errors: list[str] = []
+        self.skipped = 0
         # Whether the previous command was a successful call to skip.
         self.skip_next = False
         # Whether a command follows the one that is running.
@@ -713,6 +751,12 @@ class Session:
         self.close()
         self._connection = duckdb.connect(":memory:")
         self._connection.execute("set TimeZone = 'UTC'")
+        # An ORDER BY item that omits NULLS FIRST or NULLS LAST sorts NULL as
+        # the largest value: last for ASC and first for DESC (expression
+        # language, Window ORDER BY NULL Placement). DuckDB's default is
+        # NULLS_LAST either way, and a session can change it, so the
+        # placement is set here rather than left to the database.
+        self._connection.execute("set default_null_order = 'nulls_last_on_asc_first_on_desc'")
         # Once external access is disabled, a script cannot enable it or
         # change the allowed directories.
         root = _sql_string(str(self.root))
@@ -723,6 +767,13 @@ class Session:
             self._connection.execute(f"set file_search_path = {search}")
         if sql:
             self._connection.execute(sql)
+        self._refresh_catalog(force=True)
+
+    def _refresh_catalog(self, *, force: bool = False) -> duckdb.DuckDBPyConnection:
+        connection = self.connection
+        if force or self.catalog.current_catalog is None:
+            self.catalog.current_catalog = connection.execute("SELECT current_database()").fetchone()[0]
+        return connection
 
     def read_file(self, path: str) -> str:
         """Read a file, by the rules that the database applies.
@@ -758,11 +809,11 @@ class Session:
 
         If the SQL reads a model or a view, executes its expansion.
         """
+        con = self._refresh_catalog()
         if ordered is None:
             ordered = bool(ORDER_BY.search(sql))
         if references(sql, self.catalog):
             sql = expand(sql, self.catalog)
-        con = self.connection
         timed_out = threading.Event()
         finished = threading.Event()
         lock = threading.Lock()
@@ -783,6 +834,7 @@ class Session:
         timer.start()
         try:
             result = self._query(sql, ordered)
+            self._refresh_catalog(force=True)
         except duckdb.Error:
             if not timed_out.is_set():
                 raise
@@ -803,7 +855,13 @@ class Session:
         if cursor is None or cursor.description is None:
             return None
         columns = tuple(d[0] for d in cursor.description)
-        if statement.type not in ROW_STATEMENTS and not (statement.type in DML_STATEMENTS and columns != ("Count",)):
+        if statement.type in DML_STATEMENTS:
+            # DuckDB's implicit changed-row result is a one-column Count
+            # table. For statements with RETURNING, rowcount is -1, so a
+            # returned Count column can be distinguished from that result.
+            if columns == ("Count",) and con.rowcount != -1:
+                return None
+        elif statement.type not in ROW_STATEMENTS:
             return None
         type_names = [str(d[1]) for d in cursor.description]
         families = []
@@ -848,6 +906,7 @@ class Session:
         """
         if self.skip_next:
             # A skipped command keeps its expected output as written.
+            self.skipped += 1
             self.skip_next = False
             return command.expected
         self._nested_errors = []
@@ -858,13 +917,15 @@ class Session:
         for message in self._nested_errors:
             self.fatal_errors.append((command.line, message))
         strict = bool(self.properties["matchStrict"])
-        if matches(command, actual, strict):
+        show_types = bool(self.properties["showTypes"])
+        if matches(command, actual, strict, show_types=show_types):
             return command.expected
         actuals = parts(actual)
         # In strict mode, the order of rows is part of what is compared,
         # so reordering could make an unordered table match.
         blocks = command.blocks if not strict and len(command.blocks) == len(actuals) else ()
-        return render(tuple(reorder(part, blocks[i] if blocks else None) for i, part in enumerate(actuals)))
+        ordered = tuple(reorder(part, blocks[i] if blocks else None) for i, part in enumerate(actuals))
+        return render(ordered, show_types=show_types)
 
 
 def _to_error(e: Exception) -> Error:
@@ -902,6 +963,7 @@ class Result:
     input: str
     output: str
     fatal_errors: tuple[tuple[int, str], ...] = ()
+    skipped: int = 0
 
     @property
     def passed(self) -> bool:
@@ -925,7 +987,10 @@ def run(
     is generated. The script may read and write files only under
     ``root`` (default: the current directory); a relative path is looked
     up in the current directory, then in ``script_dir``, if given.
+    Raises :class:`ValueError` if ``timeout`` is non-finite, negative, or
+    greater than the platform's maximum supported timer interval.
     """
+    timeout = check_timeout(timeout)
     script = parse(text, path)
     session = Session(timeout, functions, root, script_dir)
     pieces = []
@@ -947,4 +1012,26 @@ def run(
                 echo(piece)
     finally:
         session.close()
-    return Result(path, text, "".join(pieces), tuple(session.fatal_errors))
+    return Result(path, text, "".join(pieces), tuple(session.fatal_errors), session.skipped)
+
+
+def check_timeout(timeout: object) -> float:
+    """Return ``timeout`` as a float that ``threading.Timer`` accepts.
+
+    Raises :class:`ValueError` if ``timeout`` is not a number, or is
+    non-finite, negative, or greater than ``threading.TIMEOUT_MAX``. A
+    negative zero becomes ``0.0``, so a timeout never reads "-0 seconds".
+    """
+    if not _valid_timeout(timeout):
+        raise ValueError("timeout must be finite, non-negative, and within the supported timer range")
+    return float(timeout) + 0.0
+
+
+def _valid_timeout(timeout: object) -> bool:
+    """Whether a timeout can be passed safely to ``threading.Timer``."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return False
+    try:
+        return math.isfinite(timeout) and 0 <= timeout <= threading.TIMEOUT_MAX
+    except OverflowError:
+        return False
