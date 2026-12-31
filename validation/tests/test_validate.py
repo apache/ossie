@@ -1687,6 +1687,49 @@ def test_portable_vendor_operators_other_dialects(expression: str, dialect: str)
 @pytest.mark.parametrize(
     "expression",
     [
+        "EXTRACT(DAY, d)",
+        "eXtRaCt /* FROM */ (MONTH /* FROM */, d)",
+        'EXTRACT("YEAR", COALESCE(d, fallback))',
+        "SUM(EXTRACT(DAY, orders.d))",
+        "EXTRACT(YEAR FROM d) + EXTRACT(MONTH, d)",
+        "EXTRACT(DAY FROM COALESCE(d, EXTRACT(YEAR, other_date)))",
+    ],
+)
+def test_portable_extract_rejects_comma_in_place_of_from(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: EXTRACT needs FROM after the date part, as in EXTRACT(DAY FROM d)"
+    )
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "EXTRACT(YEAR /* , */ FROM COALESCE(d, fallback))",
+        "EXTRACT(DAY FROM d) + EXTRACT(MONTH FROM d)",
+        "'EXTRACT(DAY, d)'",
+        '"EXTRACT"(x, y)',
+        "vendor.extract(x, y)",
+        "CAST(x AS EXTRACT(10, 2))",
+        "COALESCE(extract + d, x)",
+        "EXTRACT(DAY FROM CASE WHEN d IS NULL THEN fallback ELSE d END)",
+        "DATE_PART('day', d)",
+    ],
+)
+def test_portable_extract_preserves_other_commas(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_extract_separator_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("EXTRACT(DAY, d)", "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
         "FILTER(a, b)",
         "COALESCE(FILTER(a, b), 0)",
         "SUM(x) FILTER (/* predicate */ WHERE filter > 0)",
