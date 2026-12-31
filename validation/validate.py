@@ -2057,19 +2057,20 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
-    and `x[i]` subscripts, `{...}` literals, `x -> y` / `x ->> y` JSON
-    operators, postfix `ISNULL` / `NOTNULL`, `IS [NOT] UNKNOWN`, `LIKE ... ESCAPE`,
-    and a `*` or `t.*` outside a function call, so `COUNT(*)` stays valid while a
-    bare `*` or `t.*` expression does not. sqlglot parses `x::type` to the same
-    Cast as `CAST(x AS type)`, `ARRAY[1]` to the same Array as `ARRAY(1)` and
-    `{...}` to the same Struct as `STRUCT(...)`, and the grammar accepts the
-    function-call forms as `name(args)`, so `::`, `[` and `{` are found in
-    *text*'s tokens. Postfix `x ISNULL` / `x NOTNULL` and `x IS [NOT] UNKNOWN`
-    parse as `IS [NOT] NULL`, and `->` / `->>` as `JSON_EXTRACT` /
-    `JSON_EXTRACT_SCALAR`, so those are found in the tokens too: the tree alone
-    cannot tell them from the portable spellings. An unquoted `isnull`,
-    `notnull`, or `unknown` name, `t.isnull`, or `ISNULL(x, 0)` stays valid —
-    the grammar has no such keywords, so those are ordinary names or calls.
+    and `x[i]` subscripts, `{...}` literals, `x -> y` / `x ->> y` (JSON extract
+    or a lambda), postfix `ISNULL` / `NOTNULL`, `IS [NOT] UNKNOWN`,
+    `LIKE ... ESCAPE`, and a `*` or `t.*` outside a function call, so `COUNT(*)`
+    stays valid while a bare `*` or `t.*` expression does not. sqlglot parses
+    `x::type` to the same Cast as `CAST(x AS type)`, `ARRAY[1]` to the same Array
+    as `ARRAY(1)` and `{...}` to the same Struct as `STRUCT(...)`, and the
+    grammar accepts the function-call forms as `name(args)`, so `::`, `[` and
+    `{` are found in *text*'s tokens. Postfix `x ISNULL` / `x NOTNULL` and
+    `x IS [NOT] UNKNOWN` parse as `IS [NOT] NULL`, and `->` / `->>` as
+    `JSON_EXTRACT` / `JSON_EXTRACT_SCALAR` or a lambda, so those are found in
+    the tokens too: the tree alone cannot tell them from the portable spellings.
+    An unquoted `isnull`, `notnull`, or `unknown` name, `t.isnull`, or
+    `ISNULL(x, 0)` stays valid — the grammar has no such keywords, so those are
+    ordinary names or calls.
 
     A quoted identifier cannot be empty (expression_language.md, ANSI SQL
     naming). sqlglot parses ``""`` as an identifier whose name is the empty
@@ -2114,7 +2115,7 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         if TokenType.L_BRACE in token_types:
             return f"[SQL] {context}: '{{...}}' literals are not part of OSSIE_SQL_2026"
         if TokenType.ARROW in token_types or TokenType.DARROW in token_types:
-            return f"[SQL] {context}: '->' and '->>' JSON operators are not part of OSSIE_SQL_2026"
+            return f"[SQL] {context}: '->' and '->>' are not part of OSSIE_SQL_2026"
         ends_operand = {
             TokenType.VAR,
             TokenType.IDENTIFIER,
@@ -2124,6 +2125,11 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             TokenType.NULL,
             TokenType.TRUE,
             TokenType.FALSE,
+            TokenType.END,
+            TokenType.UNKNOWN,
+            TokenType.CURRENT_DATE,
+            TokenType.CURRENT_TIMESTAMP,
+            TokenType.CURRENT_TIME,
         }
         for i, token in enumerate(tokens):
             if token.token_type in (TokenType.ISNULL, TokenType.NOTNULL):
