@@ -26,6 +26,7 @@ on:
       - "validation/**"
       - "python/**"
       - "core-spec/**"
+      - "compliance/expressions/**"
       - "extensions/**"
       - "ontology/**"
       - "examples/flights*.yaml"
@@ -69,6 +70,13 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.19"
+
+      # Run explicitly because differential.py needs both the grammar and
+      # validator dependencies. Like Grammar CI, this uses Java and the pinned ANTLR jar.
+      - name: Compare the reference grammar with the validator
+        run: >
+          uv run --with pytest --with pyyaml --with antlr4-python3-runtime==4.13.2
+          --with jsonschema --with sqlglot -m pytest core-spec/grammar/tests/differential.py
 
       # dev/release/verify-release.sh -t runs the steps below, except the run on
       # the declared sqlglot minimum, from a source release archive. Keep the
