@@ -40,7 +40,8 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
 3. Valid relationship references
 4. Relationship column arity (from_columns and to_columns lengths match)
 5. SQL syntax (using sqlglot)
-6. Metric dialect agreement and expression purity (warnings; GitHub issue #279)
+6. Metric dialect agreement and expression purity (warnings; GitHub issue #279),
+   and differences in the columns a field reads across dialects (warnings)
 7. Portable expressions are expressions: an OSSIE_SQL_2026 field or metric
    expression that is a query (a subquery, a set operation, a VALUES list, a
    projection list, or a FROM, WHERE or other clause) is an error
@@ -165,7 +166,7 @@ else:
 
 try:
     import sqlglot
-    from sqlglot import exp
+    from sqlglot import exp, jsonpath
     from sqlglot.dialects.dialect import Dialect
     from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
     from sqlglot.tokens import TokenType
@@ -3554,6 +3555,10 @@ def _boolean_test_token(test) -> str:
     return token
 
 
+def _referenced_columns(tree, dialect: str) -> frozenset[str]:
+    return frozenset(_column_key(column) for column in iter_columns(tree, dialect))
+
+
 @_quiet_sqlglot()
 def _expression_signature(tree, dialect: str) -> tuple:
     """Aggregate class, columns, arithmetic constants, and filter predicates.
@@ -3601,7 +3606,7 @@ def _expression_signature(tree, dialect: str) -> tuple:
         if isinstance(first, exp.Distinct):
             name += "|DISTINCT"
         aggregates.append(name)
-    columns = frozenset(_column_key(column) for column in iter_columns(tree, dialect))
+    columns = _referenced_columns(tree, dialect)
     constants = set()
     for node in tree.find_all(exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Add, exp.Sub):
         for side in (node.this, node.args.get("expression")):
@@ -3630,13 +3635,136 @@ def _impure_calls(tree) -> list[str]:
     return sorted(found)
 
 
-def _axis_detail(parsed: list[tuple[str, tuple]], index: int) -> str:
+def _axis_detail(values: list[tuple[str, tuple | frozenset]]) -> str:
     parts = []
-    for dialect, signature in parsed:
-        value = signature[index]
+    for dialect, value in values:
         shown = list(value) if isinstance(value, tuple) else sorted(value)
         parts.append(f"{dialect}={shown}")
     return ", ".join(parts)
+
+
+def _static_json_keys(path) -> list[str] | None:
+    """Read one key-only path from a SQLGlot JSONPath or a literal JSON function argument."""
+    if isinstance(path, exp.Literal) and path.is_string and path.this.startswith("$"):
+        try:
+            path = jsonpath.parse(path.this)
+        except (ParseError, TokenError, IndexError, RecursionError):
+            # An unfinished subscript such as "$[(" can raise IndexError.
+            return None
+    if not isinstance(path, exp.JSONPath):
+        return None
+    keys = []
+    for step in path.expressions:
+        if isinstance(step, exp.JSONPathRoot):
+            continue
+        if not isinstance(step, exp.JSONPathKey) or not isinstance(step.this, str):
+            return None
+        keys.append(step.this)
+    return keys
+
+
+def _field_path(column) -> tuple[tuple[str, ...], int]:
+    """Return the path and the number of identifier parts before any explicit keys."""
+    parts = [part.name for part in column.parts]
+    identifiers = len(parts)
+    base = (tuple(parts), identifiers)
+    # Stop at the first operation that is not part of this access. An index,
+    # wildcard or dynamic key falls back to the original column comparison.
+    node = column
+    while (parent := node.parent) is not None:
+        if isinstance(parent, exp.Paren):
+            node = parent
+            continue
+        if isinstance(parent, exp.Dot) and parent.this is node and isinstance(parent.expression, exp.Identifier):
+            if identifiers == len(parts):
+                identifiers += 1
+            parts.append(parent.expression.name)
+            node = parent
+            continue
+        if isinstance(parent, exp.Bracket) and parent.this is node:
+            keys = parent.expressions
+            if len(keys) != 1 or not keys[0].is_string:
+                return base
+            parts.append(keys[0].this)
+            node = parent
+            continue
+        if isinstance(parent, (exp.JSONExtract, exp.JSONExtractScalar)) and parent.this is node:
+            if parent.expressions:  # Multiple paths.
+                return base
+            path = parent.expression
+        elif isinstance(parent, exp.JSONValue) and parent.this is node:
+            path = parent.args.get("path")
+        elif isinstance(parent, exp.Anonymous) and parent.name.upper() in ("JSON_VALUE", "JSON_QUERY"):
+            # The default reader keeps the path as a string argument.
+            args = parent.expressions
+            if isinstance(parent.parent, exp.Dot) or len(args) != 2 or args[0] is not node:
+                break
+            path = args[1]
+        else:
+            break
+        keys = _static_json_keys(path)
+        if keys is None:
+            return base
+        parts.extend(keys)
+        node = parent
+    return tuple(parts), identifiers
+
+
+def _field_columns(variants):
+    """Fold dotted identifiers unless a variant spells out a JSON key at that path.
+
+    SQLGlot can read both qualified columns and struct access as dotted names.
+    Use the same key boundary across variants, independent of dialect order.
+    """
+    boundaries = {}
+    for _, paths in variants:
+        for parts, identifiers in paths:
+            folded = tuple(part.casefold() for part in parts)
+            boundaries[folded] = min(identifiers, boundaries.get(folded, len(parts)))
+
+    def name(parts):
+        folded = tuple(part.casefold() for part in parts)
+        start = boundaries[folded]
+        # Preserve literal dots inside one identifier or key.
+        path = folded[:start] + parts[start:]
+        return ".".join('"' + p.replace('"', '""') + '"' if "." in p or '"' in p else p for p in path)
+
+    return [(dialect, frozenset(name(parts) for parts, _ in paths)) for dialect, paths in variants]
+
+
+def validate_field_agreement(data: dict) -> list[str]:
+    """Warn when parseable variants of one field read different source columns."""
+    if not isinstance(data, dict) or not SQLGLOT_AVAILABLE:
+        return []
+
+    model_name = data.get("name", "<unnamed>")
+    warnings = []
+    for dataset in as_list(data.get("datasets")):
+        if not isinstance(dataset, dict):
+            continue
+        dataset_name = dataset.get("name", "<unnamed>")
+        for field in as_list(dataset.get("fields")):
+            if not isinstance(field, dict):
+                continue
+            expressions = read_expressions(field, "field", dataset_name)
+            if len(expressions) < 2:
+                continue
+            variants = []
+            for expr in expressions:
+                tree = parse_tree(expr.text, expr.dialect, expr.context(model_name))
+                if tree is not None:
+                    paths = [_field_path(column) for column in iter_columns(tree, expr.dialect)]
+                    variants.append((expr.dialect, paths))
+            columns = _field_columns(variants)
+            if len({names for _, names in columns}) > 1:
+                label = f"{dataset_name}.{field.get('name', '<unnamed>')}"
+                warnings.append(
+                    ValidationWarning(
+                        f"[Drift] Warning: Field '{label}' in model '{model_name}': "
+                        f"referenced columns differ across dialects ({_axis_detail(columns)})"
+                    )
+                )
+    return warnings
 
 
 def validate_metric_agreement(data: dict) -> list[str]:
@@ -3696,12 +3824,12 @@ def validate_metric_agreement(data: dict) -> list[str]:
             (3, "filter predicates"),
         )
         for index, axis in axes:
-            values = [signature[index] for _, signature in parsed]
-            if len(set(values)) > 1:
+            values = [(dialect, signature[index]) for dialect, signature in parsed]
+            if len({value for _, value in values}) > 1:
                 warnings.append(
                     ValidationWarning(
                         f"[Drift] Warning: Metric '{label}' in model '{model_name}': "
-                        f"{axis} differ across dialects ({_axis_detail(parsed, index)})"
+                        f"{axis} differ across dialects ({_axis_detail(values)})"
                     )
                 )
     return warnings
@@ -4287,6 +4415,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_agg_placement(data))
     errors.extend(validate_field_aggregates(data))
     errors.extend(validate_sql(data))
+    errors.extend(validate_field_agreement(data))
     errors.extend(validate_metric_agreement(data))
     errors.extend(validate_dataset_sources(data))
     return errors

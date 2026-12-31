@@ -7822,6 +7822,232 @@ def _orders_with_field(expression: str | dict) -> dict:
     return document
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_column_drift_is_a_warning(run_validator):
+    document = _orders_with_field(
+        {
+            "sql": "price",
+            "nonportable_dialects": [
+                {"dialect": "TRINO", "expression": "price * (1 + tax)"},
+                {"dialect": "MDX", "expression": "[Measures].[Price]"},
+            ],
+        }
+    )
+
+    code, output = run_validator(document)
+
+    assert code == 0
+    assert output.count("[Drift]") == 1
+    assert "[Drift] Warning: Field 'orders.revenue' in model 'm': referenced columns differ across dialects" in output
+    assert "OSSIE_SQL_2026=['price'], TRINO=['price', 'tax']" in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_compares_parseable_variants_without_portable_sql():
+    document = _orders_with_field(
+        {
+            "nonportable_dialects": [
+                {"dialect": "TRINO", "expression": "price"},
+                {"dialect": "SNOWFLAKE", "expression": "net_price"},
+            ],
+        }
+    )
+
+    warnings = _VALIDATE.validate_field_agreement(document)
+
+    assert len(warnings) == 1
+    assert "TRINO=['price'], SNOWFLAKE=['net_price']" in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "dialect", "variant", "warn"),
+    [
+        ("orders.Amount", "SNOWFLAKE", "orders.amount", False),
+        ("Store.Orders.Amount", "TRINO", "store.orders.amount", False),
+        ("(payload).Price", "DUCKDB", "payload.price", False),
+        ("orders.Amount", "SNOWFLAKE", "returns.amount", True),
+        ("orders.Amount", "DUCKDB", "orders.cost", True),
+        ("orders.Amount", "DUCKDB", "orders.amount + orders.tax", True),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "payload.City", False),
+        ("JSON_VALUE(payload, '$.city')", "DUCKDB", "payload.City", True),
+        ("CONCAT(JSON_VALUE(payload, '$.City'), orders.Amount)", "DUCKDB", "CONCAT(payload.City, orders.amount)", False),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "(payload).city", True),
+        ("JSON_VALUE(payload, '$.City')", "POSTGRES", "payload->>'city'", True),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "payload['city']", True),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "payload['City']", False),
+        ("JSON_VALUE(orders.Payload, '$.City')", "POSTGRES", "orders.payload->>'City'", False),
+    ],
+)
+def test_field_drift_folds_identifiers_but_preserves_explicit_keys(sql, dialect, variant, warn):
+    document = _orders_with_field({"sql": sql, "nonportable_dialects": [{"dialect": dialect, "expression": variant}]})
+    assert bool(_VALIDATE.validate_field_agreement(document)) is warn
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_folds_dotted_names_without_portable_sql():
+    variants = [
+        {"dialect": "BIGQUERY", "expression": "payload.Price"},
+        {"dialect": "DUCKDB", "expression": "payload.price"},
+    ]
+    for pair in (variants, variants[::-1]):
+        assert _VALIDATE.validate_field_agreement(_orders_with_field({"nonportable_dialects": pair})) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("key", ["City", "city"])
+def test_field_drift_uses_the_same_key_boundary_in_either_order(key):
+    variants = [
+        {"dialect": "DUCKDB", "expression": "CONCAT(payload.City, orders.Amount)"},
+        {"dialect": "POSTGRES", "expression": f"CONCAT(payload->>'{key}', orders.amount)"},
+        {"dialect": "BIGQUERY", "expression": "CONCAT(payload.City, ORDERS.AMOUNT)"},
+    ]
+    for group in (variants, variants[1:] + variants[:1], variants[::-1]):
+        document = _orders_with_field({"nonportable_dialects": group})
+        assert bool(_VALIDATE.validate_field_agreement(document)) is (key != "City")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialect", "expression", "path"),
+    [
+        ("SNOWFLAKE", "payload:city::number", "payload.city"),
+        ("POSTGRES", "payload->>'city'", "payload.city"),
+        ("POSTGRES", "(payload->'home')->>'city'", "payload.home.city"),
+        ("DUCKDB", "payload['home']['city']", "payload.home.city"),
+        ("DUCKDB", "(payload).city", "payload.city"),
+        ("POSTGRES", "payload->>'a.b'", 'payload."a.b"'),
+        ("TRINO", "JSON_VALUE(payload, '$.city')", "payload.city"),
+        ("BIGQUERY", "JSON_VALUE(payload, '$.city')", "payload.city"),
+        ("ANSI_SQL", "json_value(PAYLOAD, '$.home.city')", "payload.home.city"),
+        ("ANSI_SQL", "JSON_QUERY(payload, '$.home')", "payload.home"),
+    ],
+)
+def test_field_drift_compares_static_paths(dialect, expression, path):
+    def findings(other):
+        return _VALIDATE.validate_field_agreement(
+            _orders_with_field(
+                {
+                    "nonportable_dialects": [
+                        {"dialect": dialect, "expression": expression},
+                        {"dialect": "DATABRICKS", "expression": other},
+                    ]
+                }
+            )
+        )
+
+    assert findings(path) == []
+    for other in ("payload.cost", f"{path} + payload.tax", path.replace("payload", "other")):
+        warnings = findings(other)
+        assert len(warnings) == 1
+        assert repr(path) in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "variant", "warn"),
+    [
+        ("JSON_VALUE(payload, '$.city')", "payload.city", False),
+        ("JSON_VALUE(payload, '$.city')", "payload.state", True),
+        ("JSON_VALUE(payload, '$.City')", "payload.city", True),
+        ("JSON_VALUE(payload, '$.\"a.b\"')", 'payload."a.b"', False),
+        ("JSON_VALUE(payload, '$.\"a.b\"')", "payload.a.b", True),
+        ('"payload.city"', "payload.city", True),
+        ("JSON_VALUE(payload, '$.a[0]')", "payload", False),
+        ("JSON_VALUE(payload, '$.*')", "payload", False),
+        ("JSON_VALUE(payload, '$.bad[')", "payload", False),
+        ("JSON_VALUE(payload, '$[(')", "payload", False),
+        ("JSON_VALUE(payload, 'city')", "payload", False),
+        ("custom.JSON_VALUE(payload, '$.city')", "payload", False),
+        ("JSON_VALUE('$.city', payload)", "payload", False),
+        ("JSON_VALUE(payload, '$.city', 'extra')", "payload", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), '$.city')", "payload.home.city", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), '$.cities[0]')", "payload", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), key_name)", "payload + key_name", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), key_name)", "payload", True),
+        ("JSON_VALUE(payload, '$.city')", "payload['city'][0]", True),
+        ("JSON_VALUE(payload, '$.a[0]')", "payload['a'][0]", False),
+        ("JSON_VALUE(payload, '$.city')", "payload['city']", False),
+        ("JSON_VALUE(payload, '$.city')", "payload['state']", True),
+        ("payload", "payload[0]", False),
+        ("payload", "payload[other_key]", True),
+        ("payload", "JSON_EXTRACT(payload, '$.home[0].city')", False),
+        ("payload", "JSON_VALUE(payload, '$..city')", False),
+        ("payload", "JSON_VALUE(payload, '$.city')", True),
+        ("JSON_VALUE(payload, '$.city')", "payload[other_key]", True),
+        ("JSON_VALUE(payload, JSON_VALUE(keys, '$.name'))", "payload + keys.name", False),
+        ("JSON_VALUE(payload, key_name)", "payload", True),
+        ("JSON_VALUE(payload, key_name)", "payload + key_name", False),
+        ("JSON_EXTRACT(payload, '$.a', '$.b')", "payload", False),
+        ("other_function(payload, '$.city')", "payload", False),
+    ],
+)
+def test_field_drift_json_value_and_column_fallback(sql, variant, warn):
+    document = _orders_with_field({"sql": sql, "nonportable_dialects": [{"dialect": "DUCKDB", "expression": variant}]})
+    assert bool(_VALIDATE.validate_field_agreement(document)) is warn
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_json_value_with_dotted_access(run_validator):
+    document = _orders_with_field(
+        {
+            "sql": "JSON_VALUE(payload, '$.city')",
+            "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "payload.city"}],
+        }
+    )
+    code, output = run_validator(document)
+    assert code == 0
+    assert "[Drift]" not in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("variant", ["PRICE * 2", "COALESCE(price, 0)", "price + ("])
+def test_field_drift_ignores_other_changes_and_parse_failures(variant):
+    document = _orders_with_field(
+        {
+            "sql": "price",
+            "nonportable_dialects": [{"dialect": "TRINO", "expression": variant}],
+        }
+    )
+
+    assert not any("[Drift]" in finding for finding in _VALIDATE.validate_semantic_model(document))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("end", "other"), [("q", "w"), ('"closed at"', '"due at"')])
+def test_field_drift_compares_datediff_end_columns(end, other):
+    def findings(dialect, variant):
+        doc = _orders_with_field(
+            {
+                "sql": f"DATEDIFF(day, opened, {end})",
+                "nonportable_dialects": [{"dialect": dialect, "expression": variant}],
+            }
+        )
+        return _VALIDATE.validate_field_agreement(doc)
+
+    assert findings("DUCKDB", f"date_diff('day', opened, {end})") == []
+    warnings = findings("ANSI_SQL", f"DATEDIFF(day, opened, {other})")
+    assert len(warnings) == 1
+    for name in (end, other):
+        assert repr(name.strip('"')) in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("sql", "variant"), [("price", "1"), ("1", "price")])
+def test_field_drift_compares_an_empty_column_set(sql, variant):
+    doc = _orders_with_field(
+        {
+            "sql": sql,
+            "nonportable_dialects": [{"dialect": "TRINO", "expression": variant}],
+        }
+    )
+
+    warnings = _VALIDATE.validate_field_agreement(doc)
+
+    assert len(warnings) == 1
+    assert "=[]" in warnings[0] and "=['price']" in warnings[0]
+
+
 @pytest.mark.parametrize(
     ("expression", "names"),
     [
