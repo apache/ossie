@@ -5174,6 +5174,25 @@ def test_prefix_iris_reject_values_without_absolute_iri_syntax(iri: str) -> None
     assert validate_ontology(document) == ["[Reference] Prefix 'ex' has an invalid IRI value"]
 
 
+@pytest.mark.parametrize(
+    "iri",
+    [
+        "Order",
+        "ex Order",
+        "http://example.com/has space",
+        "ex:Order ",
+    ],
+)
+def test_iris_reject_values_that_are_neither_full_iris_nor_qnames(iri: str) -> None:
+    relationships = [_ontology_relationship("nr", "Integer", iri=iri)]
+    document = _ontology([_concept("Order", iri=iri, relationships=relationships)], prefixes={"ex": "http://example.com/"})
+
+    assert validate_ontology(document) == [
+        "[Reference] Concept 'Order' iri is not a full IRI or a prefix:local QName",
+        "[Reference] Relationship 'Order.nr' iri is not a full IRI or a prefix:local QName",
+    ]
+
+
 def test_ontology_cli_rejects_invalid_prefix_iri(run_validator, offline) -> None:
     document = _ontology([_concept("Order")], prefixes={"foaf": "not a valid iri at all !!!"})
 
