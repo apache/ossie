@@ -111,15 +111,24 @@ double-quoted if it matches one of the following words, ignoring case.
 - `DISTINCT`, `ELSE`, `END`, `EXTRACT`, `FALSE`, `FROM`, `ILIKE`, `IN`, `IS`
 - `LIKE`, `NOT`, `NULL`, `OR`, `THEN`, `TRUE`, `TRY_CAST`, `WHEN`, `WHERE`
 
-For example, `"FROM".amount` and `sales."CASE"` are valid references.
-`from.amount` and `sales.Case` are invalid. Quoted identifiers keep their
-exact case, so `sales."CASE"` and `sales."case"` can name different fields.
+When this rule requires quotes, the quoted part MUST match the spelling
+in the model declaration exactly. A reserved word has no valid unquoted
+form as a reference, so there is no regular identifier to fold to upper
+case. For a dataset declared as `from`, use `"from".amount`. For a field
+declared as `Case`, use `sales."Case"`. Both `from.amount` and `sales.Case`
+are invalid. For a regular name such as `sales`, the equivalent quoted
+form remains `"SALES"`, as in the comparison table below.
 
 Words outside this list may be used unquoted if they otherwise meet the
 rules for regular identifiers. For example, `order.sales` and `sales.order`
 are valid. In `SUM(x) OVER (ORDER BY order)`, the first `ORDER` starts the
 sort clause and the second names a field. A target dialect may require
 additional quoting when a consumer renders SQL for that dialect.
+
+In a window frame, bare `UNBOUNDED` immediately before `PRECEDING` or
+`FOLLOWING` denotes the frame boundary. To use a field declared as
+`unbounded` as the offset there, write `"UNBOUNDED" PRECEDING` or
+`"UNBOUNDED" FOLLOWING`. Elsewhere, `unbounded.amount` remains valid.
 
 #### Comparison Table
 
