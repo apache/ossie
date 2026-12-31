@@ -1319,6 +1319,22 @@ if SQLGLOT_AVAILABLE:
     _EXPRESSION_DIALECT = Dialect()
     _EXPRESSION_DIALECT.parser_class = _ExpressionParser
 
+    class _PortableTokenizer(Dialect.tokenizer_class):
+        # OssieExpression.g4 has no FETCH token, so `fetch` is an ordinary
+        # name in OSSIE_SQL_2026. sqlglot's tokenizer reads it as the FETCH
+        # keyword, and its argument reader then takes the word for a FETCH
+        # FIRST clause and drops the argument before it: SUM(fetch) and
+        # SUM(x FETCH FIRST 2 ROWS ONLY) both lose their column, and
+        # SUM(fetch + 1) does not parse. Read as a name, the column parses
+        # where the grammar takes it, and a FETCH clause in a call is
+        # juxtaposition, which does not parse either.
+        KEYWORDS = {word: kind for word, kind in Dialect.tokenizer_class.KEYWORDS.items() if kind is not TokenType.FETCH}
+
+    # ANSI_SQL keeps FETCH, a reserved word of the standard.
+    _PORTABLE_EXPRESSION_DIALECT = Dialect()
+    _PORTABLE_EXPRESSION_DIALECT.parser_class = _ExpressionParser
+    _PORTABLE_EXPRESSION_DIALECT.tokenizer_class = _PortableTokenizer
+
 
 def uses_default_parser(dialect: str) -> bool:
     """Return whether sqlglot reads this dialect with its default parser.
@@ -1783,6 +1799,9 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
     `parse_tree` then see None and leave the error to the SQL check, so an
     alias identifier such as `no_such_field` is not treated as a column.
 
+    OSSIE_SQL_2026 is read with a tokenizer that takes `fetch` as a name, as
+    the grammar does (`_PortableTokenizer`). ANSI_SQL keeps sqlglot's reader.
+
     Returns `(None, None)` when there is nothing to parse: sqlglot is unavailable or
     the dialect is one sqlglot cannot parse.
     """
@@ -1790,7 +1809,9 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         return None, None
 
     sqlglot_dialect = SQLGLOT_DIALECTS[dialect]
-    if sqlglot_dialect is None:
+    if dialect == PORTABLE_DIALECT:
+        sqlglot_dialect = _PORTABLE_EXPRESSION_DIALECT
+    elif sqlglot_dialect is None:
         sqlglot_dialect = _EXPRESSION_DIALECT
 
     def statement_count_error(sql: str) -> str | None:
@@ -1901,8 +1922,8 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
         if kind_error:
             ident = _single_identifier_text(expr, sqlglot_dialect)
             if ident is not None:
-                # fetch wraps as FETCH FIRST ROWS ONLY, so the one-token
-                # column still has to bypass wrap.
+                # Under ANSI_SQL, fetch wraps as FETCH FIRST ROWS ONLY, so
+                # the one-token column still has to bypass wrap.
                 return accept(exp.column(ident))
             wrapped, _wrap_error = wrapped_select()
             if wrapped is not None and _is_bare_projection(wrapped):
@@ -2007,6 +2028,8 @@ def _is_windowed(call: object) -> bool:
 # construct each error names.
 _NON_PORTABLE_NODES = (
     ("Limit", "LIMIT inside a function call"),
+    # BigQuery's ANY_VALUE(x HAVING MAX y); sqlglot reads it in every call.
+    ("HavingMax", "HAVING inside a function call"),
     ("Placeholder", "a '?' or ':name' parameter"),
     ("Parameter", "an '@name' parameter"),
     ("Escape", "LIKE ... ESCAPE"),
@@ -2055,7 +2078,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
-    and `x[i]` subscripts, `{...}` literals, `LIKE ... ESCAPE`, and a `*` or
+    and `x[i]` subscripts, `{...}` literals, `LIKE ... ESCAPE`, a LIMIT or
+    HAVING MAX / MIN inside a function call (`ARRAY_AGG(x LIMIT 2)`), and a `*` or
     `t.*` outside a function call, so `COUNT(*)` stays valid while a bare `*` or
     `t.*` expression does not. sqlglot parses `x::type` to the same Cast as
     `CAST(x AS type)`, `ARRAY[1]` to the same Array as `ARRAY(1)` and `{...}` to
@@ -2783,8 +2807,8 @@ def validate_sql_expression(expr: str, dialect: str, context: str) -> str | None
     without its bounds (ROWS on its own) or with two bounds and no BETWEEN,
     a call to the reserved METRIC function, an unparenthesised chained
     comparison, boolean expression in an IN list or NOT in a value slot, an
-    empty quoted identifier, and vendor syntax the grammar has no rule for are
-    errors.
+    empty quoted identifier, and vendor syntax the grammar has no rule for, such
+    as a LIMIT or HAVING MAX / MIN inside a function call, are errors.
     """
     _tree, error = _parse_sql_expression(expr, dialect, context)
     return error

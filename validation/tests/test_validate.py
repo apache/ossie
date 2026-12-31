@@ -1927,22 +1927,68 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
-    ("expression", "detail"),
+    ("expression", "construct"),
     [
-        ("ARRAY_AGG(x ORDER BY y LIMIT 2)", "LIMIT inside"),
-        ("ARRAY_AGG(x LIMIT 2)", "LIMIT inside"),
-        ("ARRAY_AGG(DISTINCT x ORDER BY x DESC LIMIT 1)", "LIMIT inside"),
-        ("SUM(x LIMIT 0)", "LIMIT inside"),
-        ("SUM(limit LIMIT 1)", "LIMIT inside"),
-        ("STRING_AGG(x, ',' LIMIT 2)", "LIMIT inside"),
-        ("COALESCE(ARRAY_AGG(x /* gap */ LiMiT 2), NULL)", "LIMIT inside"),
-        ("f(x LIMIT 1, y)", "LIMIT inside"),
+        ("ARRAY_AGG(x ORDER BY y LIMIT 2)", "LIMIT inside a function call"),
+        ("ARRAY_AGG(x LIMIT 2)", "LIMIT inside a function call"),
+        ("ARRAY_AGG(DISTINCT x ORDER BY x DESC LIMIT 1)", "LIMIT inside a function call"),
+        ("SUM(x LIMIT 0)", "LIMIT inside a function call"),
+        ("SUM(limit LIMIT 1)", "LIMIT inside a function call"),
+        ("STRING_AGG(x, ',' LIMIT 2)", "LIMIT inside a function call"),
+        ("COALESCE(ARRAY_AGG(x /* gap */ LiMiT 2), NULL)", "LIMIT inside a function call"),
+        # MySQL's LIMIT offset, count: sqlglot reads one argument, not two.
+        ("f(x LIMIT 1, y)", "LIMIT inside a function call"),
+        ("ARRAY_AGG(x HAVING MAX y)", "HAVING inside a function call"),
+        ("ANY_VALUE(x HAVING MIN y)", "HAVING inside a function call"),
+        ("COALESCE(ANY_VALUE(x HAVING MAX y), 0)", "HAVING inside a function call"),
+        ("SUM(x HAVING y)", "HAVING inside a function call"),
     ],
 )
-def test_portable_inline_limit_rejected(expression: str, detail: str) -> None:
+def test_portable_inline_limit_rejected(expression: str, construct: str) -> None:
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
-    assert error is not None and detail in error
+    assert error == f"[SQL] ctx: {construct} is not part of OSSIE_SQL_2026"
     assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "ARRAY_AGG(x ORDER BY y FETCH FIRST 2 ROWS ONLY)",
+        "SUM(x FETCH FIRST 2 ROWS ONLY)",
+        "SUM(x FETCH NEXT 1 ROW ONLY)",
+        "SUM(x fetch 1)",
+        "SUM(x FETCH FIRST)",
+        "SUM(x FETCH)",
+        "SUM(fetch FETCH FIRST 1 ROWS ONLY)",
+        "COALESCE(ARRAY_AGG(x FETCH FIRST 2 ROWS ONLY), NULL)",
+    ],
+)
+def test_portable_inline_fetch_rejected(expression: str) -> None:
+    # fetch is a name in the grammar, so a FETCH clause is juxtaposition.
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is not None
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "fetch",
+        "fetch * 2",
+        '"FETCH"',
+        "SUM(fetch)",
+        "SUM(FETCH + 1)",
+        "COALESCE(fetch, 0)",
+        "CASE WHEN fetch THEN 1 END",
+        "SUM(fetch) OVER (PARTITION BY fetch)",
+        "SUM(x) OVER (ORDER BY fetch DESC)",
+    ],
+)
+def test_portable_fetch_is_a_column(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+    tree = _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx")
+    assert "FETCH" in {column.name.upper() for column in tree.find_all(_VALIDATE.exp.Column)}
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1963,7 +2009,10 @@ def test_portable_inline_limit_controls(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize(("expression", "dialect"), [("ARRAY_AGG(x ORDER BY y LIMIT 1)", "BIGQUERY")])
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [("ARRAY_AGG(x ORDER BY y LIMIT 1)", "BIGQUERY"), ("ANY_VALUE(x HAVING MAX y)", "BIGQUERY")],
+)
 def test_portable_inline_limit_other_dialects(expression: str, dialect: str) -> None:
     assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
 
@@ -5671,6 +5720,21 @@ def test_dataset_scoped_metric_rejects_an_undeclared_field() -> None:
     errors = _VALIDATE.validate_metric_scoping(doc)
 
     assert any(error.startswith("[Scope]") and "'quantity'" in error for error in errors)
+
+
+def test_dataset_scoped_metric_reads_a_field_named_fetch() -> None:
+    declared = _orders_with(
+        fields=[{"name": "fetch", "expression": _ds_expr("fetch")}],
+        metrics=[{"name": "total", "expression": _ds_expr("SUM(fetch + 1)")}],
+    )
+    undeclared = _orders_with(
+        fields=[{"name": "amount", "expression": _ds_expr("amount")}],
+        metrics=[{"name": "total", "expression": _ds_expr("SUM(fetch)")}],
+    )
+
+    assert _VALIDATE.validate_metric_scoping(declared) == []
+    errors = _VALIDATE.validate_metric_scoping(undeclared)
+    assert any(error.startswith("[Scope]") and "'fetch'" in error for error in errors)
 
 
 def test_dataset_scoped_metric_rejects_a_quoted_identifier_that_does_not_match() -> None:
