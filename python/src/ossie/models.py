@@ -542,15 +542,17 @@ _DOCUMENT_INPUT = "ossie.document_input"
 
 
 class OssieRelationship(BaseModel):
-    """Equality conditions between the fields of two datasets."""
+    """Join predicate between two datasets: equality conditions between their fields, or an expression."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
     name: str = Field(..., min_length=1)
     from_dataset: str = Field(..., alias="from", min_length=1)
     to: str = Field(..., min_length=1)
-    from_columns: list[str] = Field(..., min_length=1)
-    to_columns: list[str] = Field(..., min_length=1)
+    # A relationship declares from_columns with to_columns, or expression. None when omitted.
+    from_columns: list[str] | None = Field(default=None, min_length=1)
+    to_columns: list[str] | None = Field(default=None, min_length=1)
+    expression: OssieExpression | None = None
     # None when omitted, so a round trip does not add the key. None means MANY_TO_ONE.
     cardinality: OssieCardinality | None = None
     ai_context: OssieAIContext | None = None
@@ -573,7 +575,13 @@ class OssieRelationship(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def _require_equal_column_arity(self) -> Self:
+    def _require_one_predicate_form(self) -> Self:
+        if self.expression is not None:
+            if self.from_columns is not None or self.to_columns is not None:
+                raise ValueError(f"relationship {self.name!r}: expression excludes from_columns and to_columns")
+            return self
+        if self.from_columns is None or self.to_columns is None:
+            raise ValueError(f"relationship {self.name!r}: requires from_columns and to_columns, or expression")
         if len(self.from_columns) != len(self.to_columns):
             raise ValueError(
                 f"relationship {self.name!r}: from_columns ({len(self.from_columns)}) and "

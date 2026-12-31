@@ -37,8 +37,8 @@
 # implementation-defined (../README.md, "Result semantics").
 #
 # The emp-to-salgrade join (e.sal BETWEEN s.losal AND s.hisal) is a range join.
-# An Ossie relationship cannot express it, so a case that uses it writes the
-# join in the query (Section 11.3).
+# This model does not declare it as a relationship, so a case that uses it
+# writes the join in the query (Section 11.3).
 
 version: 0.3.0.dev0
 name: scott_model

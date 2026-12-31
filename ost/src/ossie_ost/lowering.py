@@ -36,11 +36,12 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.helper import find_new_name
+from sqlglot.tokens import TokenType
 
 from ossie.models import (
     OssieCardinality,
@@ -49,6 +50,7 @@ from ossie.models import (
     OssieDialectExpression,
     OssieExpression,
     OssieMetric,
+    OssieRelationship,
     OssieSemanticModel,
 )
 from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call, source_table_names
@@ -389,14 +391,17 @@ class Ref:
 class Step:
     """A relationship, crossed from ``source`` to ``target`` (Section 4).
 
-    ``source`` and ``target`` are normalized dataset names, and the
-    columns are the relationship's columns on each of them.
+    ``source`` and ``target`` are normalized dataset names. The columns
+    are the relationship's columns on each of them, and are empty if the
+    relationship has an ``expression`` instead; ``relationship`` is then
+    that relationship.
     """
 
     source: str
     target: str
     source_columns: tuple[str, ...]
     target_columns: tuple[str, ...]
+    relationship: OssieRelationship | None = field(default=None, compare=False)
 
 
 class Model:
@@ -416,10 +421,12 @@ class Model:
             if source == target:
                 continue
             cardinality = r.cardinality or OssieCardinality.MANY_TO_ONE
+            from_columns, to_columns = tuple(r.from_columns or ()), tuple(r.to_columns or ())
+            declared = r if r.expression is not None else None
             if cardinality in (OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_ONE):
-                self.edges.setdefault(source, []).append(Step(source, target, tuple(r.from_columns), tuple(r.to_columns)))
+                self.edges.setdefault(source, []).append(Step(source, target, from_columns, to_columns, declared))
             if cardinality in (OssieCardinality.ONE_TO_MANY, OssieCardinality.ONE_TO_ONE):
-                self.edges.setdefault(target, []).append(Step(target, source, tuple(r.to_columns), tuple(r.from_columns)))
+                self.edges.setdefault(target, []).append(Step(target, source, to_columns, from_columns, declared))
         self._paths: dict[str, dict[str, list[list[Step]]]] = {}
 
     def resolve(self, parts: tuple[str, ...]) -> Ref | None:
@@ -638,6 +645,44 @@ def _parse_expression(expression: OssieExpression) -> exp.Expression:
     except sqlglot.errors.SqlglotError as e:
         raise ValueError(str(e).splitlines()[0]) from None
     return _portable_aggregates(tree) if expression_dialect(expression) is None else tree
+
+
+def _relationship_predicate(relationship: OssieRelationship, datasets: dict[str, OssieDataset]) -> exp.Expression:
+    """Return the expression of a relationship, as a condition over its two datasets.
+
+    In the expression, ``from`` and ``to`` qualify the fields of the datasets
+    that the relationship declares, whatever the direction of the step (core
+    specification, Relationship Expression). The lowering names each dataset
+    in its query, so each qualifier becomes the name of its dataset. FROM is
+    a keyword, which sqlglot does not read as a qualifier, so it is first
+    written as the identifier "FROM". It is a qualifier only before
+    ``.field``: sqlglot reads the number ``.5`` as a dot and a number, and
+    the FROM of ``IS DISTINCT FROM .5`` stays the keyword.
+    """
+    text = relationship.expression.sql
+    if text is None:
+        raise ValueError(f"relationship {relationship.name} has no sql expression")
+    pieces, end = [], 0
+    try:
+        tokens = Sql().tokenize(text)
+        for token, dot, name in zip(tokens, tokens[1:], tokens[2:], strict=False):
+            is_qualifier = dot.token_type is TokenType.DOT and name.token_type is not TokenType.NUMBER
+            if token.token_type is TokenType.FROM and is_qualifier:
+                pieces += [text[end : token.start], '"FROM"']
+                end = token.end + 1
+        tree = sqlglot.parse_one("".join(pieces) + text[end:], read=Sql)
+    except sqlglot.errors.SqlglotError as e:
+        raise ValueError(str(e).splitlines()[0]) from None
+    ends = {"FROM": relationship.from_dataset, "TO": relationship.to}
+    for column in tree.find_all(exp.Column):
+        qualifier = column.args.get("table")
+        # A regular identifier is compared in upper case, a quoted one as written.
+        key = None if qualifier is None else qualifier.name if qualifier.quoted else qualifier.name.upper()
+        end_name = ends.get(key)
+        if end_name is None or column.args.get("db") is not None:
+            raise ValueError(f"relationship {relationship.name}: {column.sql(dialect=Sql)} is not from.field or to.field")
+        qualifier.replace(exp.to_identifier(datasets[normalize_name(end_name)].name))
+    return tree
 
 
 # Lowering.
@@ -991,13 +1036,35 @@ class _Lowerer:
         m = self.model
         dims = [self._output(d.sql(), name) for (_, d), name in zip(dimensions, names, strict=True)]
         select = exp.select(*dims, *items).from_(self._relation(home))
+        # A step from a dataset that has no row has no match (Section 5.4).
+        # Equalities give that result, because the fields of a missing row
+        # are NULL. An expression can be TRUE for NULL fields, so the
+        # dataset where such a step starts gets a column that is TRUE in
+        # each of its rows, and the step also tests that column. The
+        # column is next to the declared fields only, not next to `*`: the
+        # source can have a column of the same name that is not a field.
+        present: dict[str, exp.Identifier] = {}
+        for step in steps:
+            if step.relationship is not None and step.source != normalize_name(home.name):
+                fields = {f.name.lower() for f in m.datasets[step.source].fields or []}
+                present[step.source] = exp.to_identifier(find_new_name(fields, "present"))
         for step in steps:
             source, target = m.datasets[step.source], m.datasets[step.target]
             condition = None
+            if step.relationship is not None:
+                condition = _relationship_predicate(step.relationship, m.datasets)
+                if step.source in present:
+                    row = exp.column(present[step.source], exp.to_identifier(source.name))
+                    condition = exp.and_(row, condition)
             for a, b in zip(step.source_columns, step.target_columns, strict=True):
                 eq = exp.EQ(this=_relationship_column(source, a), expression=_relationship_column(target, b))
                 condition = eq if condition is None else exp.and_(condition, eq)
-            select = select.join(self._relation(target), on=condition, join_type="LEFT")
+            relation: exp.Expression = self._relation(target)
+            if step.target in present:
+                columns = [exp.column(exp.to_identifier(f.name)) for f in target.fields or []]
+                marked = exp.select(*columns, exp.alias_(exp.true(), present[step.target])).from_(relation)
+                relation = marked.subquery(exp.to_identifier(target.name))
+            select = select.join(relation, on=condition, join_type="LEFT")
         if self.query.filter is not None:
             select = select.where(self.query.filter.copy())
         if dimensions:

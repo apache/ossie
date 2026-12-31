@@ -191,20 +191,21 @@ datasets:
 ---
 # Relationship Schema
 # Defines how logical datasets within this model are connected
-# Represents equality relationships (many-to-one, one-to-many, or one-to-one)
+# Represents many-to-one, one-to-many, or one-to-one relationships
+# The join predicate is either from_columns with to_columns, or expression
 relationships:
   # Required: Unique identifier for the relationship
   - name: string
 
-    # Required: The logical dataset containing from_columns
+    # Required: The logical dataset on the "from" side of the relationship
     # References a logical dataset name
     from: string
 
-    # Required: The logical dataset containing to_columns
+    # Required: The logical dataset on the "to" side of the relationship
     # References a logical dataset name
     to: string
 
-    # Required: Array of field names in the "from" dataset
+    # Required unless expression is present: Array of field names in the "from" dataset
     # These are fields declared in the dataset, not columns of its source
     # For simple relationships, use a single field: [field1]
     # For composite relationships, use multiple fields: [field1, field2]
@@ -214,13 +215,20 @@ relationships:
     #   - [order_id, line_number]    # Composite key
     from_columns: []  # Array of field names
 
-    # Required: Array of field names in the "to" dataset
+    # Required unless expression is present: Array of field names in the "to" dataset
     # These are fields declared in the dataset, not columns of its source
     # Must have the same number of fields as from_columns in corresponding order
     # Examples:
     #   - [id]                       # Simple key
     #   - [order_id, line_number]    # Composite key
     to_columns: []  # Array of field names
+
+    # Optional: Boolean join predicate, in place of from_columns and to_columns
+    # Qualify each field with its end of the relationship, as from.field or to.field
+    # Example:
+    #   sql: from.account_id = to.id AND to.is_active
+    expression:
+      sql: string  # Primary, portable expression in OSSIE_SQL_2026
 
     # Optional: One of the 'cardinalities' enum above; omitted means ManyToOne
     cardinality: string

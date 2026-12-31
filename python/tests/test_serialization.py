@@ -371,6 +371,9 @@ def _fully_populated_document() -> dict:
                 "to": "orders",
                 "from_columns": ["id"],
                 "to_columns": ["id"],
+                # A relationship declares the column lists or an expression, not both.
+                # The null check runs before that rule, so the sample sets every property.
+                "expression": dict(expression),
                 "cardinality": "OneToOne",
                 "ai_context": dict(ai_context),
                 "nonportable_extensions": list(extensions),

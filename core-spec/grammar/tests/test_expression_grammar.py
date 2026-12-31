@@ -100,6 +100,15 @@ def test_example_models_parse(ossie):
     assert not failures
 
 
+def test_from_is_a_qualifier_before_a_dot(ossie):
+    """A relationship expression qualifies fields with from and to; FROM is a keyword elsewhere."""
+    assert not parse(ossie, "from.account_id = to.id AND to.is_active")[1]
+    assert not parse(ossie, "EXTRACT(YEAR FROM from.opened_at) = to.year")[1]
+    assert not parse(ossie, "from.a IS DISTINCT FROM to.a")[1]
+    assert not parse(ossie, "from.id = to.id AND to.discount IS DISTINCT FROM .5")[1]
+    assert parse(ossie, "from = to.id")[1]
+
+
 def kind(ctx):
     return type(ctx).__name__.removesuffix("Context")
 

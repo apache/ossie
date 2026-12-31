@@ -37,7 +37,7 @@ Validates Ossie YAML or JSON documents containing one semantic model against:
    ai_context holds no non-finite floats (the SDK rejects them; dates and
    other YAML types under free-form extras remain allowed)
 2. Unique names (datasets, fields, metrics, relationships) and key declarations
-3. Valid relationship references
+3. Valid relationship references, in from_columns, to_columns and expression
 4. Relationship column arity (from_columns and to_columns lengths match)
 5. SQL syntax (using sqlglot)
 6. Metric dialect agreement and expression purity (warnings; GitHub issue #279)
@@ -4185,6 +4185,87 @@ def validate_field_aggregates(data: dict) -> list[str]:
     return errors
 
 
+def _from_qualifier_quoted(sql: str) -> str:
+    """Return an expression with each `from` qualifier written as the identifier "FROM".
+
+    FROM is a keyword, and sqlglot does not read it as a qualifier. A regular
+    identifier compares upper-cased (expression_language.md), so "FROM" is the
+    same identifier. `to` is not a keyword and needs no change. FROM is a
+    qualifier only before `.field`: sqlglot reads the number `.5` as a dot and
+    a number, and the FROM of `IS DISTINCT FROM .5` stays the keyword.
+    """
+    try:
+        tokens = sqlglot.tokenize(sql, dialect=SQLGLOT_DIALECTS[PORTABLE_DIALECT])
+    except (TokenError, RecursionError):
+        return sql
+    pieces: list[str] = []
+    end = 0
+    for token, dot, name in zip(tokens, tokens[1:], tokens[2:], strict=False):
+        is_qualifier = dot.token_type is TokenType.DOT and name.token_type is not TokenType.NUMBER
+        if token.token_type is TokenType.FROM and is_qualifier:
+            pieces += [sql[end : token.start], '"FROM"']
+            end = token.end + 1
+    return "".join(pieces) + sql[end:]
+
+
+def validate_relationship_expressions(data: dict) -> list[str]:
+    """Validate the `expression` of each relationship (spec.md, Relationship Expression).
+
+    The top-level `sql` must parse as an OSSIE_SQL_2026 expression that has no
+    aggregate function, window function or AGG. Each column it names must be
+    written from.field or to.field, and be a declared field of the `from` or
+    the `to` dataset of the relationship. That a relationship declares one
+    predicate form is the schema's check, and entries of nonportable_dialects
+    are opaque and not read. That the expression is boolean is not checked:
+    the document does not hold the types that the check needs.
+    """
+    if not SQLGLOT_AVAILABLE or not isinstance(data, dict) or "datasets" not in data:
+        return []
+
+    model_name = data.get("name", "<unnamed>")
+    fields = declared_fields(data)
+    errors = []
+    for rel in as_list(data.get("relationships")):
+        expression = rel.get("expression") if isinstance(rel, dict) else None
+        sql = expression.get("sql") if isinstance(expression, dict) else None
+        if not isinstance(sql, str) or not sql:
+            continue
+        context = f"Relationship '{rel.get('name', '<unnamed>')}' in model '{model_name}' ({PORTABLE_DIALECT})"
+        tree, error = _parse_sql_expression(_from_qualifier_quoted(sql), PORTABLE_DIALECT, context)
+        if tree is None:
+            errors.append(error)
+            continue
+        calls = unwindowed_aggregates(tree, sql)
+        if tree.find(exp.Agg) is not None:
+            calls.append("AGG")
+        if tree.find(exp.Window) is not None:
+            calls.append("a window function")
+        if calls:
+            errors.append(
+                f"[Scope] {context} calls {', '.join(calls)}. A relationship expression is a "
+                f"boolean scalar expression, with no aggregate function, window function or AGG."
+            )
+        # The qualifiers, as identifiers compare, and the dataset that each names.
+        ends = {"FROM": rel.get("from"), "TO": rel.get("to")}
+        seen = set()
+        for column in iter_columns(tree, PORTABLE_DIALECT):
+            key = tuple(_sql_ident(part) for part in _column_idents(column))
+            if key in seen:
+                continue
+            seen.add(key)
+            written = _column_written(column).replace('"FROM".', "from.", 1)
+            if column.db or len(key) != 2 or key[0] not in ends:
+                errors.append(f"[Reference] {context}: '{written}' is not written as from.field or to.field")
+                continue
+            dataset = ends[key[0]]
+            declared = fields.get(_declared_key(dataset)) if isinstance(dataset, str) else None
+            if declared is not None and key[1] not in declared:
+                errors.append(
+                    f"[Reference] {context}: '{written}' is not a declared field of the {key[0].lower()} dataset '{dataset}'"
+                )
+    return errors
+
+
 def as_list(value: object) -> list:
     """Return the items of a list, or nothing for shapes that already failed the schema."""
     return value if isinstance(value, list) else []
@@ -4280,6 +4361,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_key_declarations(data))
     errors.extend(validate_references(data))
     errors.extend(validate_relationship_column_arity(data))
+    errors.extend(validate_relationship_expressions(data))
     errors.extend(validate_metric_references(data))
     errors.extend(validate_field_shadowing(data))
     errors.extend(validate_metric_scoping(data))

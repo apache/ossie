@@ -432,6 +432,37 @@ def test_relationship_cardinality_round_trips(document_data: dict, cardinality: 
     assert yaml.safe_load(document.to_ossie_yaml())["relationships"][0] == relationship
 
 
+def test_relationship_expression_round_trips(document_data: dict) -> None:
+    relationship = {
+        "name": "r",
+        "from": "events",
+        "to": "sessions",
+        "expression": {"sql": "from.occurred_at BETWEEN to.started_at AND to.ended_at"},
+    }
+    document_data["relationships"] = [relationship]
+    document = OssieSemanticModel.model_validate(document_data)
+
+    assert document.relationships[0].from_columns is None
+    assert json.loads(document.to_ossie_json())["relationships"][0] == relationship
+    assert yaml.safe_load(document.to_ossie_yaml())["relationships"][0] == relationship
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        {},
+        {"from_columns": ["occurred_at"]},
+        {"from_columns": ["occurred_at"], "expression": {"sql": "from.occurred_at = to.started_at"}},
+    ],
+    ids=["neither_form", "one_column_list", "expression_with_columns"],
+)
+def test_relationship_requires_one_predicate_form(document_data: dict, predicate: dict) -> None:
+    document_data["relationships"] = [{"name": "r", "from": "events", "to": "sessions", **predicate}]
+
+    with pytest.raises(ValidationError, match="relationship 'r'"):
+        OssieSemanticModel.model_validate(document_data)
+
+
 def test_unknown_cardinality_is_rejected(document_data: dict) -> None:
     document_data["relationships"] = [
         {

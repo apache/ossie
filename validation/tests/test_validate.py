@@ -683,6 +683,81 @@ def test_schema_rejects_empty_relationship_endpoints(core_schema: dict) -> None:
     assert _VALIDATE.validate_schema(document, core_schema) == ["[Schema] relationships -> 0 -> to: '' should be non-empty"]
 
 
+def _expression_relationship(sql: str, **overrides) -> dict:
+    return {"name": "r", "from": "orders", "to": "customers", "expression": {"sql": sql}, **overrides}
+
+
+def test_accepts_a_relationship_expression(core_schema: dict) -> None:
+    relationship = _expression_relationship("from.customer_id = to.id AND To.region <> 'WEST'")
+    document = _document([_ORDERS, _CUSTOMERS], [relationship])
+
+    assert _VALIDATE.validate_schema(document, core_schema) == []
+    assert _VALIDATE.validate_semantic_model(document) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"from_columns": ["customer_id"]}, "False schema does not allow ['customer_id']"),
+        ({"expression": None}, "'from_columns' is a required property"),
+    ],
+    ids=["expression_with_columns", "neither_form"],
+)
+def test_schema_requires_one_relationship_predicate_form(core_schema: dict, change: dict, expected: str) -> None:
+    relationship = _expression_relationship("from.customer_id = to.id", **change)
+    if relationship["expression"] is None:
+        del relationship["expression"]
+    document = _document([_ORDERS, _CUSTOMERS], [relationship])
+
+    assert any(expected in error for error in _VALIDATE.validate_schema(document, core_schema))
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("customer_id = to.id", "'customer_id' is not written as from.field or to.field"),
+        ("from.customer_id = customers.id", "'customers.id' is not written as from.field or to.field"),
+        ("from.customer_id = to.nope", "'to.nope' is not a declared field of the to dataset 'customers'"),
+        ("from.id = to.id", "'from.id' is not a declared field of the from dataset 'orders'"),
+        ("SUM(from.customer_id) = to.id", "calls SUM"),
+        ("SUM(from.customer_id) OVER () = to.id", "calls a window function"),
+        ("AGG(from.customer_id) = to.id", "calls AGG"),
+        ("from.customer_id = = to.id", "[SQL]"),
+    ],
+    ids=[
+        "unqualified",
+        "dataset_name",
+        "undeclared_to_field",
+        "undeclared_from_field",
+        "aggregate",
+        "window_function",
+        "agg",
+        "syntax",
+    ],
+)
+def test_rejects_an_invalid_relationship_expression(sql: str, expected: str) -> None:
+    document = _document([_ORDERS, _CUSTOMERS], [_expression_relationship(sql)])
+
+    errors = _VALIDATE.validate_relationship_expressions(document)
+
+    assert len(errors) == 1 and expected in errors[0]
+
+
+def test_from_before_a_number_is_not_a_relationship_qualifier() -> None:
+    """A dot follows this FROM too: sqlglot reads `.5` as a dot and a number."""
+    relationship = _expression_relationship("from.customer_id = to.id AND to.tenant_id IS DISTINCT FROM .5")
+    document = _document([_ORDERS, _CUSTOMERS], [relationship])
+
+    assert _VALIDATE.validate_relationship_expressions(document) == []
+
+
+def test_accepts_an_expression_on_a_self_relationship() -> None:
+    relationship = _expression_relationship("from.tenant_id = to.id AND to.region = 'EAST'", **{"from": "customers"})
+    document = _document([_CUSTOMERS], [relationship])
+
+    assert _VALIDATE.validate_relationship_expressions(document) == []
+
+
 @pytest.mark.parametrize(
     "data",
     [

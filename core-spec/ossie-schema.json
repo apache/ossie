@@ -391,7 +391,7 @@
     },
     "Relationship": {
       "type": "object",
-      "description": "Equality conditions between the fields of two datasets",
+      "description": "Join predicate between two datasets: equality conditions between their fields, or a boolean expression",
       "properties": {
         "name": {
           "type": "string",
@@ -401,12 +401,12 @@
         "from": {
           "type": "string",
           "minLength": 1,
-          "description": "Dataset containing from_columns"
+          "description": "Dataset on the 'from' side of the relationship"
         },
         "to": {
           "type": "string",
           "minLength": 1,
-          "description": "Dataset containing to_columns"
+          "description": "Dataset on the 'to' side of the relationship"
         },
         "from_columns": {
           "type": "array",
@@ -424,6 +424,10 @@
           "minItems": 1,
           "description": "Array of field names in the 'to' dataset"
         },
+        "expression": {
+          "$ref": "#/$defs/Expression",
+          "description": "Boolean join predicate over fields of the 'from' and 'to' datasets, written as from.field and to.field. An alternative to from_columns and to_columns"
+        },
         "cardinality": {
           "$ref": "#/$defs/Cardinality"
         },
@@ -437,7 +441,19 @@
           }
         }
       },
-      "required": ["name", "from", "to", "from_columns", "to_columns"],
+      "required": ["name", "from", "to"],
+      "if": {
+        "required": ["expression"]
+      },
+      "then": {
+        "properties": {
+          "from_columns": false,
+          "to_columns": false
+        }
+      },
+      "else": {
+        "required": ["from_columns", "to_columns"]
+      },
       "additionalProperties": false
     },
     "Metric": {

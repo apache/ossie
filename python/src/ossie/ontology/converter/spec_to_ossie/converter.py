@@ -612,6 +612,8 @@ def _convert_join_path(jp: OssieRelationship, lm: SemanticModel) -> JoinPath:
         raise ValueError(f"JoinPath '{jp.name}': unknown 'from' dataset '{jp.from_dataset}'.")
     if to_dataset is None:
         raise ValueError(f"JoinPath '{jp.name}': unknown 'to' dataset '{jp.to}'.")
+    if jp.expression is not None:
+        raise ValueError(f"JoinPath '{jp.name}': a relationship with an expression is not supported.")
     from_columns: list[DatasetField] = []
     for col in jp.from_columns:
         field = from_dataset.field(col)
