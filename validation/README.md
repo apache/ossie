@@ -84,6 +84,11 @@ uv run --with /path/to/ossie/python validate.py --schema /path/to/ossie-schema.j
 
 The validator checks all input files, even if one of them fails. It exits with status 0 when all files pass and 1 if validation fails or the arguments or schema are invalid. Warnings do not affect the exit status unless you pass `--warnings-as-errors`. The option preserves the warning messages and counts each affected file as failed.
 
+This includes warnings about checks the validator could not perform. For
+example, an ontology with `derived_by` or `requires` formulas or a mapping
+with a referent expression the SQL parser cannot read can fail under
+`--warnings-as-errors` even when the document is valid.
+
 ### Mapping references without an IRI
 
 A catalog can export a mapping that identifies documents by name alone. For example,

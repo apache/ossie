@@ -5210,6 +5210,31 @@ def test_mapping_warning_with_local_model(tmp_path, monkeypatch, capsys, offline
         assert "Validation PASSED" in output
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("ontology", "no parser for derived_by and requires"),
+        ("mapping", "the fields it names are not checked"),
+    ],
+)
+def test_warnings_as_errors_includes_skipped_checks(monkeypatch, capsys, offline, kind, message):
+    root = _VALIDATE_PATH.parents[1]
+    path = root / "examples" / f"flights.{kind}.yaml"
+    args = ("--schema", root / "ontology" / f"{kind}.json", path)
+
+    code, output = _run_cli(monkeypatch, capsys, *args)
+    assert code == 0
+    assert f"Validation PASSED: {path.name}" in output
+    warnings = [line for line in output.splitlines() if message in line]
+    assert warnings
+
+    code, output = _run_cli(monkeypatch, capsys, "--warnings-as-errors", *args)
+    assert code == 1
+    assert [line for line in output.splitlines() if message in line] == warnings
+    assert f"Validation FAILED with {len(warnings)} warning(s): {path.name}" in output
+
+
 def test_warnings_as_errors_accepts_a_clean_file(tmp_path, monkeypatch, capsys, offline):
     path = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
 
