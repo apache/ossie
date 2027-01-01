@@ -582,14 +582,65 @@ def _retrieve_local_schema(uri: str) -> str:
 _SCHEMA_REGISTRY = Registry(retrieve=_retrieve_local_schema)
 
 
+def _alias_cycle_error(data: object) -> str | None:
+    """Return the path of the first YAML alias cycle in data, or None when it has none.
+
+    A YAML anchor can make a container hold itself, and the loader keeps that
+    reference, so the document is a graph rather than a tree. JSON cannot
+    represent one. Finding the cycle here reports it once, instead of letting
+    jsonschema and the mapping walks below recurse until Python stops them.
+
+    A container already walked on another branch is skipped, so anchors that
+    are reused without forming a cycle stay linear.
+    """
+    active: set[int] = set()
+    walked: set[int] = set()
+
+    def walk(node: object, path: str) -> str | None:
+        if not isinstance(node, (dict, list)):
+            return None
+        identity = id(node)
+        if identity in active:
+            return f"[Schema] {path}: the document contains a cycle through a YAML alias, which JSON cannot represent"
+        if identity in walked:
+            return None
+        active.add(identity)
+        found = None
+        if isinstance(node, dict):
+            for key, value in node.items():
+                found = walk(value, f"{path} -> {key}")
+                if found:
+                    break
+        else:
+            for index, item in enumerate(node):
+                found = walk(item, f"{path} -> {index}")
+                if found:
+                    break
+        active.discard(identity)
+        if found is None:
+            walked.add(identity)
+        return found
+
+    return walk(data, "(root)")
+
+
 def validate_schema(data: object, schema: dict) -> list[str]:
-    """Validate against JSON Schema, resolving Ossie schema references locally."""
+    """Validate against JSON Schema, resolving Ossie schema references locally.
+
+    jsonschema follows a container that a YAML alias makes part of itself until
+    Python stops it, so a cycle becomes a reported error instead of a traceback.
+    """
     validator = Draft202012Validator(schema, registry=_SCHEMA_REGISTRY)
     errors = []
     try:
         for error in validator.iter_errors(data):
             path = " -> ".join(str(p) for p in error.absolute_path) if error.absolute_path else "(root)"
             errors.append(f"[Schema] {path}: {error.message}")
+    except RecursionError:
+        cycle = _alias_cycle_error(data)
+        if cycle is None:
+            raise
+        return [cycle]
     except Unresolvable as error:
         errors.append(f"[Schema] Cannot resolve schema reference: {error.ref}")
     return errors
@@ -5101,7 +5152,18 @@ def validate_concept_mappings(
             datasets.setdefault(key, []).append((dataset["name"], fields))
             owners.update(fields)
 
-    def visit(node: object, path: str) -> None:
+    def visit(node: object, path: str, active: tuple[int, ...] = (), walked: set[int] | None = None) -> None:
+        if walked is None:
+            walked = set()
+        if isinstance(node, (dict, list)):
+            identity = id(node)
+            if identity in active:
+                errors.append(f"[Reference] {path}: node contains itself through a YAML alias")
+                return
+            if identity in walked:
+                return
+            walked.add(identity)
+            active = (*active, identity)
         if isinstance(node, dict):
             concept = node.get("concept")
             if concepts is not None and isinstance(concept, str) and concept not in concepts:
@@ -5141,10 +5203,10 @@ def validate_concept_mappings(
                             f"dataset '{candidates[0][0]}' declares no field '{reference.written[1]}'"
                         )
             for key, value in node.items():
-                visit(value, f"{path} -> {key}")
+                visit(value, f"{path} -> {key}", active, walked)
         elif isinstance(node, list):
             for index, item in enumerate(node):
-                visit(item, f"{path} -> {index}")
+                visit(item, f"{path} -> {index}", active, walked)
 
     visit(concept_mappings, root)
     if relationships is not None:
