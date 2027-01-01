@@ -196,13 +196,3 @@ metrics:
     datatype: Integer
     expression:
       sql: SUM(SUM(orders.amount)) OVER ()
-  - name: order_less_return
-    description: Rejected, an aggregate whose arguments read two datasets
-    datatype: Integer
-    expression:
-      sql: SUM(orders.amount - returns.amount)
-  - name: row_count
-    description: Rejected, an aggregate whose arguments read no dataset
-    datatype: Integer
-    expression:
-      sql: COUNT(*)

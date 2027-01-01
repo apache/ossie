@@ -8943,6 +8943,60 @@ def test_field_shadowing_check_reads_the_end_date_of_datediff() -> None:
     ]
 
 
+def test_metric_grain_check_reports_aggregate_reading_no_dataset() -> None:
+    # COUNT(*) in a model-scoped metric has no column arguments; the grain check
+    # reports it because no dataset can be identified (spec Metric Scoping row 12).
+    document = _renamed_model(
+        metrics=[_metric("row_count", "COUNT(*)", dialect="OSSIE_SQL_2026")]
+    )
+
+    errors = _VALIDATE.validate_metric_references(document)
+
+    assert len(errors) == 1
+    assert "read no dataset" in errors[0]
+    assert "row_count" in errors[0]
+
+
+def test_metric_grain_check_reports_aggregate_reading_two_datasets() -> None:
+    # SUM(orders.total_usd - customers.id) reads two datasets; the grain check
+    # reports it (spec Metric Scoping row 12).
+    document = _renamed_model(
+        metrics=[
+            _metric(
+                "cross_metric",
+                "SUM(orders.total_usd - customers.id)",
+                dialect="OSSIE_SQL_2026",
+            )
+        ]
+    )
+
+    errors = _VALIDATE.validate_metric_references(document)
+
+    assert len(errors) == 1
+    assert "read datasets" in errors[0]
+    assert "cross_metric" in errors[0]
+
+
+def test_metric_grain_check_accepts_aggregate_reading_one_dataset() -> None:
+    # SUM(orders.total_usd) reads exactly one dataset; no grain error.
+    document = _renamed_model(
+        metrics=[_metric("total_revenue", "SUM(orders.total_usd)", dialect="OSSIE_SQL_2026")]
+    )
+
+    assert _VALIDATE.validate_metric_references(document) == []
+
+
+def test_metric_grain_check_skips_non_portable_dialects() -> None:
+    # COUNT(*) in an ANSI_SQL expression is not grain-checked; columns may be
+    # unqualified in non-portable dialects and cannot be resolved without full
+    # schema binding.
+    document = _renamed_model(
+        metrics=[_metric("row_count", "COUNT(*)", dialect="ANSI_SQL")]
+    )
+
+    assert _VALIDATE.validate_metric_references(document) == []
+
+
 def test_validate_module_imports_without_sqlglot(monkeypatch) -> None:
     # A None entry in sys.modules makes `import sqlglot` raise ImportError, the
     # way a missing install does; the module must still load and say so.

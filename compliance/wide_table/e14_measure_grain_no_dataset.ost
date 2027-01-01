@@ -34,8 +34,8 @@
 connect("retail");
 set("doubleDigits", 2);
 
-# The model is retail/retail_model.ossie.yaml.
-modelFile("retail_model", "retail/retail_model.ossie.yaml");
+# The model is retail/e13_e14/ambiguous_grain_model.ossie.yaml.
+modelFile("retail_model", "retail/e13_e14/ambiguous_grain_model.ossie.yaml");
 
 # ----------------------------------------------------------------------------
 # e14. An aggregate whose arguments read no dataset.
