@@ -235,6 +235,19 @@ source describes its physical file scan targets.
   same column names and types. A consumer MUST report an error if a location
   cannot be resolved as specified or a matched file is not compatible; it MUST
   NOT silently skip files (including marker files such as `_SUCCESS`).
+- Matching types include the parameters of the declared Parquet logical
+  types, not just the type names. For example, `DECIMAL(4,1)` and
+  `DECIMAL(5,2)` are incompatible: both precision and scale MUST match,
+  even if all values happen to fit both types. Different valid physical
+  representations of the same logical type do not by themselves make the
+  types incompatible.
+- Before returning rows from the relation, a consumer MUST establish schema
+  compatibility from the declared schema of every matched file, including
+  logical type parameters and the declared types of unannotated columns.
+  It MAY delegate this check to a reader that guarantees the same rules.
+  A successful multi-file scan alone does not establish compatibility:
+  a consumer MUST NOT implicitly promote or coerce mismatched types to
+  combine the files, including rounding or truncating decimal values.
 - Consumers MUST NOT infer columns from directory paths, including Hive-style
   partition directories such as `year=2026/month=01/`. Credentials and storage
   options such as region or endpoint belong to consumer configuration, not
@@ -242,6 +255,10 @@ source describes its physical file scan targets.
 
 A file source is not a measure relation. Dataset-scoped metrics on it MUST
 NOT call `AGG` (see [Metric Scoping](#metric-scoping), rule 7).
+
+The schema check is a responsibility of the consumer reading the files.
+Document validation does not require resolving locations or reading Parquet
+metadata.
 
 Ossie does not imply that every consumer can access these locations. A consumer
 that cannot represent a structured file source MUST reject the conversion with

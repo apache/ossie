@@ -1211,6 +1211,27 @@ class OntologyComponent:
             return concept
         return None
 
+    def lookup_unique_relationship(self, concept: Concept, name: str) -> Relationship | None:
+        """Return the declaration a local name selects under every parent ordering."""
+        match = None
+        pending = [concept]
+        seen: set[Concept] = set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            candidate = self._relationship_name_map.get(f"{current.name}.{name}")
+            if candidate is None:
+                pending.extend(current.extends)
+            elif match is not None and candidate is not match:
+                return None
+            else:
+                # A declaration hides its own ancestors. Two branches may
+                # still lead to this same declaration through a diamond.
+                match = candidate
+        return match
+
     def lookup_concept_relationship(self, concept: Concept, name: str) -> Relationship | None:
         # Preserve literal-name lookup across the entire hierarchy before
         # interpreting a name as a qualified relationship reference.
@@ -1223,6 +1244,20 @@ class OntologyComponent:
             return rel
 
         return None
+
+    def lookup_mapping_relationship(self, concept: Concept, name: str) -> Relationship | None:
+        """Resolve a link or referent mapping, preserving literal and direct matches."""
+        rel = self.lookup_concept_relationship(concept, name)
+        if rel is not None or name.count(".") != 1:
+            return rel
+
+        # A qualifier can name a concept that inherits the relationship.
+        # Start there so a descendant's override cannot change the binding.
+        qualifier, local_name = name.split(".")
+        owner = self.lookup_concept(qualifier)
+        if owner is None or not self._relationship_in_scope(concept, owner):
+            return None
+        return self._lookup_literal_relationship(owner, local_name)
 
     def _lookup_literal_relationship(self, concept: Concept, name: str) -> Relationship | None:
         rel = self._relationship_name_map.get(f"{concept.name}.{name}")

@@ -116,16 +116,6 @@ class OntologyReasoner(OntologyObserver):
                 stack.append((parent, iter(parent.extends)))
         return tuple(found)
 
-    @staticmethod
-    def ref_scheme(concept: Concept, shallow: bool = False) -> tuple[Relationship, ...] | None:
-        """`identifiers()` flattened into one tuple of relationships, each once,
-        or None when nothing identifies `concept`.
-        """
-        scheme: dict[Relationship, None] = {}
-        for identifier in OntologyReasoner.identifiers(concept, shallow):
-            scheme.update(dict.fromkeys(identifier.relationships))
-        return tuple(scheme) or None
-
     def is_constructing_role(self, role: Role) -> bool:
         return role in self._constructor_roles
 

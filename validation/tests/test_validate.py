@@ -1386,6 +1386,153 @@ def test_flags_an_invalid_ossie_sql_2026_expression() -> None:
     assert error.startswith("[SQL] ctx:")
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF('day', opened, missing)",
+        'DATEDIFF("month", opened, closed_at)',
+        "COALESCE(DATEDIFF(day, a, b), DaTeDiFf(/* part */ (('week')), a, b))",
+        "DATEDIFF('year', opened, CAST(closed_at AS DATE))",
+        "DATEDIFF(N'day', opened, missing)",
+        "DATEDIFF(n'day', opened, missing)",
+        "DATEDIFF(-'day', opened, missing)",
+        "DATEDIFF(+'day', opened, missing)",
+        "DATEDIFF(-('day'), opened, missing)",
+        "\"DATEDIFF\"('day', opened, missing)",
+        "\"datediff\"('day', opened, missing)",
+    ],
+)
+def test_portable_datediff_rejects_a_quoted_part(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: DATEDIFF requires an unquoted date part"
+    )
+
+
+# The default reader keeps the end field only when the first argument is a
+# bare date part, so any other first argument is rejected, quoted or not.
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF(CAST('day' AS VARCHAR), opened, missing)",
+        "DATEDIFF(COALESCE('day'), opened, missing)",
+        "DATEDIFF(1, opened, missing)",
+        "DATEDIFF(NULL, opened, missing)",
+        "DATEDIFF(DATE '2026-01-01', opened, missing)",
+        "DATEDIFF(opened, opened, missing)",
+        "DATEDIFF(fortnight, opened, missing)",
+        "DATEDIFF((day), opened, missing)",
+        "DATEDIFF(day + 0, opened, missing)",
+        "DATEDIFF(opened, missing)",
+    ],
+)
+def test_portable_datediff_requires_a_bare_date_part_first(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: DATEDIFF requires an unquoted date part"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF(WEEK, opened, missing)",
+        "DATEDIFF(\n  second /* part */,\n  opened, missing)",
+        '"DATEDIFF"(day, opened, missing)',
+        "DATEDIFF(dd, opened, missing)",
+    ],
+)
+def test_portable_datediff_accepts_a_bare_date_part(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        ('DATEDIFF(day, "opened", "closed")', "OSSIE_SQL_2026"),
+        ("DATEDIFF(month, DATE_TRUNC('month', opened), DATE '2026-02-01')", "OSSIE_SQL_2026"),
+        ("'DATEDIFF(''day'', a, b)'", "OSSIE_SQL_2026"),
+        ("x /* DATEDIFF('day', a, b) */ + 1", "OSSIE_SQL_2026"),
+        ("DATEDIFF", "OSSIE_SQL_2026"),
+        ("custom.DATEDIFF('day', a, b)", "OSSIE_SQL_2026"),
+        ("DATEDIFF('day', opened, closed_at)", "ANSI_SQL"),
+        ("DATEDIFF('day', opened, closed_at)", "SNOWFLAKE"),
+    ],
+)
+def test_datediff_quoted_part_check_is_limited_to_the_portable_call(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "MAX(DATEDIFF('day', opened, missing))",
+        "MAX(DATEDIFF(N'day', opened, missing))",
+        "MAX(DATEDIFF(-'day', opened, missing))",
+        "MAX(\"DATEDIFF\"('day', opened, missing))",
+        "MAX(DATEDIFF(CAST('day' AS VARCHAR), opened, missing))",
+        "MAX(DATEDIFF(opened, opened, missing))",
+    ],
+)
+def test_a_datediff_part_cannot_hide_an_undeclared_end_field(expression: str) -> None:
+    document = _orders_with(
+        fields=[_field("opened")],
+        metrics=[{"name": "duration", "expression": {"sql": expression}}],
+    )
+    assert _VALIDATE.validate_sql(document) == [
+        "[SQL] Metric 'orders.duration' in model 'm' (OSSIE_SQL_2026): DATEDIFF requires an unquoted date part"
+    ]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "DATEDIFF(day, opened)",
+        "DATEDIFF(day, opened, closed_at, cutoff)",
+        "DATEDIFF(day, opened, closed_at, NULL)",
+        "DATEDIFF(day, opened, closed_at, cutoff, 1)",
+        "DATEDIFF(day, opened, closed_at, cutoff, 1, 2)",
+        '"datediff"(week, opened, closed_at, 0)',
+        "COALESCE(DATEDIFF(day, opened, closed_at), DaTeDiFf(/* part */ day, opened))",
+        "DATEDIFF(day, opened, DATEDIFF(month, opened, closed_at, cutoff))",
+    ],
+)
+def test_portable_datediff_arity(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: DATEDIFF requires exactly three arguments"
+    )
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        ("DATEDIFF(day, COALESCE(opened, cutoff), closed_at)", "OSSIE_SQL_2026"),
+        ('DATEDIFF(day, opened, "Closed, At")', "OSSIE_SQL_2026"),
+        ("custom.DATEDIFF(opened, closed_at)", "OSSIE_SQL_2026"),
+        ("DATE_DIFF(opened, closed_at)", "OSSIE_SQL_2026"),
+        ("DATEDIFF(opened, closed_at)", "ANSI_SQL"),
+        ("DATEDIFF(opened, closed_at)", "DATABRICKS"),
+    ],
+)
+def test_datediff_arity_is_limited_to_the_portable_call(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("args", ["day, opened", "day, opened, closed_at, cutoff"])
+def test_datediff_arity_is_checked_even_when_all_fields_exist(args: str) -> None:
+    document = _orders_metric(f"MAX(DATEDIFF({args}))", fields=("day", "opened", "closed_at", "cutoff"))
+    assert _VALIDATE.validate_sql(document) == [
+        "[SQL] Metric 'orders.total' in model 'm' (OSSIE_SQL_2026): DATEDIFF requires exactly three arguments"
+    ]
+    assert not _VALIDATE.validate_metric_scoping(document)
+
+
 _COMPLIANCE_EXPRESSIONS = Path(__file__).parents[2] / "compliance" / "expressions"
 
 
@@ -1483,6 +1630,96 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
     # quoted name or a comment is no vendor syntax, and the grammar reads
     # ARRAY(...) and STRUCT(...) as ordinary calls.
     assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "detail"),
+    [
+        ("x <=> y", "<=>"),
+        ("COALESCE(x /* gap */ <=> NULL, FALSE)", "<=>"),
+        ("x DIV y", "DIV"),
+        ("SUM(x dIv /* gap */ (y + 1))", "DIV"),
+        ("x COLLATE nocase", "COLLATE"),
+        ("LOWER(x) COLLATE (y)", "COLLATE"),
+        ("COLLATE(x, y) COLLATE z", "COLLATE"),
+        ('x COLLATE "C"', "COLLATE"),
+    ],
+)
+def test_portable_vendor_operators_rejected(expression: str, detail: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    assert error is not None and detail in error
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("operator", ["==", "??", ":="])
+@pytest.mark.parametrize(
+    "template", ["x {} y", "x{}y", "COALESCE((x {} y), z)", "x /* here */ {} y", "CASE WHEN a = b THEN (x {} y) ELSE z END"]
+)
+def test_portable_operator_spelling(operator: str, template: str) -> None:
+    expression = template.format(operator)
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        f"[SQL] ctx: {operator} is not part of OSSIE_SQL_2026"
+    )
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+    assert _VALIDATE.validate_sql_expression(expression, "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_unparenthesized_assignment_is_already_invalid_in_case() -> None:
+    assert _VALIDATE.validate_sql_expression("CASE WHEN a = b THEN x := y ELSE z END", "OSSIE_SQL_2026", "ctx")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x = y",
+        "x != y",
+        "x <> y",
+        "COALESCE(x, y)",
+        "'=='",
+        '"??"',
+        "x /* := */ + y",
+        "x -- ==\n + y",
+        "x IS NOT DISTINCT FROM y",
+        "COALESCE('??', 'x')",
+    ],
+)
+def test_portable_operator_spelling_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x IS NOT DISTINCT FROM y",
+        "x IS DISTINCT FROM y",
+        "x / y",
+        "x + div",
+        "x + collate",
+        "COLLATE(x, y)",
+        '"COLLATE"(x,y)',
+        "COLLATE(x, y) = z",
+        "x /* <=> DIV COLLATE */ + y",
+        "'<' || '<=>'",
+        '"<=>"',
+        '"x DIV y"',
+        "'x COLLATE nocase'",
+    ],
+)
+def test_portable_vendor_operators_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "dialect"), [("x <=> y", "DATABRICKS"), ("x DIV y", "DATABRICKS"), ("x COLLATE nocase", "DUCKDB")]
+)
+def test_portable_vendor_operators_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1604,23 +1841,65 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         ),
         (
             "x IN (a = b)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x IN (c, a = b)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x NOT IN (a IS NULL)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x IN (NOT a = b)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x IN (a BETWEEN 1 AND 2)",
-            "an IN list holds values, not comparisons; parenthesize each comparison in the list, as in x IN ((a = b), c)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a AND b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a OR b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (a = b AND c = d)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (c, a AND b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x NOT IN (NOT a AND b)",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            'x IN ("AND"(a, b), c AND d)',
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "CASE WHEN x IN (a AND b) THEN 1 ELSE 0 END",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            # Parentheses that belong to an outer list or to a function call do
+            # not stand in for the inner list's own.
+            "x IN ((y IN (a OR b)))",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (COALESCE(y IN (a AND b), FALSE))",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
+        ),
+        (
+            "x IN (COALESCE(y IN (a = b), FALSE))",
+            "an IN list holds values, not boolean expressions; parenthesize each one in the list, as in x IN ((a = b), c)",
         ),
         (
             "x = NOT a",
@@ -1705,6 +1984,16 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
         "is-null-in-not-in-list",
         "not-eq-in-in-list",
         "between-in-in-list",
+        "and-in-in-list",
+        "or-in-in-list",
+        "eq-and-eq-in-in-list",
+        "and-later-in-in-list",
+        "not-and-in-not-in-list",
+        "and-beside-quoted-and-call-in-in-list",
+        "and-in-in-list-inside-case",
+        "or-in-nested-in-list",
+        "and-in-in-list-in-a-call-in-a-list",
+        "eq-in-in-list-in-a-call-in-a-list",
         "not-as-comparison-operand",
         "not-as-in-list-value",
         "not-as-between-bound",
@@ -1724,6 +2013,49 @@ def test_rejects_portable_sql_constructs_sqlglot_still_parses(expression: str, d
     error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
 
     assert error == f"[SQL] ctx: {detail}"
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("expression", "detail"),
+    [
+        ("ARRAY_AGG(x ORDER BY y LIMIT 2)", "LIMIT inside"),
+        ("ARRAY_AGG(x LIMIT 2)", "LIMIT inside"),
+        ("ARRAY_AGG(DISTINCT x ORDER BY x DESC LIMIT 1)", "LIMIT inside"),
+        ("SUM(x LIMIT 0)", "LIMIT inside"),
+        ("SUM(limit LIMIT 1)", "LIMIT inside"),
+        ("STRING_AGG(x, ',' LIMIT 2)", "LIMIT inside"),
+        ("COALESCE(ARRAY_AGG(x /* gap */ LiMiT 2), NULL)", "LIMIT inside"),
+        ("f(x LIMIT 1, y)", "LIMIT inside"),
+    ],
+)
+def test_portable_inline_limit_rejected(expression: str, detail: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+    assert error is not None and detail in error
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(limit)",
+        'SUM("LIMIT")',
+        "SUM(x /* LIMIT 1 */)",
+        "SUM(x) OVER (ORDER BY y)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY y)",
+        "COUNT(*) FILTER (WHERE x > 0)",
+        "'LIMIT 1'",
+    ],
+)
+def test_portable_inline_limit_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("expression", "dialect"), [("ARRAY_AGG(x ORDER BY y LIMIT 1)", "BIGQUERY")])
+def test_portable_inline_limit_other_dialects(expression: str, dialect: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, dialect, "ctx") is None
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -1821,6 +2153,29 @@ def test_parenthesis_check_skips_non_sql_dialects() -> None:
         "POSITION('a' IN (s)) > 0",
         "x = (NOT a)",
         "x IN ((NOT a))",
+        "x IN ((a AND b))",
+        "x IN ((a = b OR c), 1)",
+        'x IN ("AND"(a, b))',
+        'x IN ("OR"(a, b))',
+        'x IN ("LIKE"(a, b))',
+        'x IN ("AND"(a, b)) AND c = d',
+        'x IN ("AND"(a, b), COALESCE(p AND q, FALSE))',
+        'x IN ("AND"(a, b), CASE WHEN p AND q THEN 1 END)',
+        'x IN ("AND"(a, b), POSITION(x IN (c AND d)))',
+        'x IN ("and"(a, b))',
+        "CASE WHEN x IN ((a AND b)) THEN 1 ELSE 0 END",
+        # The inner list's own parentheses make it valid, whether the outer
+        # parentheses belong to a list or to a function call.
+        "x IN ((y IN ((a OR b))))",
+        "x IN (COALESCE(y IN ((a AND b)), FALSE))",
+        "x IN (COALESCE(y IN ((a = b)), FALSE))",
+        '"LIKE"(a, NOT b)',
+        '"MOD"(a, NOT b)',
+        "mod(NOT flag, 2)",
+        "x = a AND b",
+        "1 + (a AND b)",
+        "x BETWEEN a AND b OR c AND d",
+        "COALESCE(a AND b, FALSE)",
         "NOT a * 2",
         "COALESCE(NOT a, FALSE)",
         "CAST(NOT a AS BOOLEAN)",
@@ -2074,12 +2429,22 @@ def test_portable_current_row_bound_takes_no_direction(frame: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "||", "+ ~", "&", "|", "^"])
+@pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "||", "+ -"])
 def test_frame_direction_after_an_operator_is_an_operand(operator: str) -> None:
     for unit in ("rows", "range"):
         expression = f"SUM(x) OVER (ORDER BY a = {unit} BETWEEN b {operator} preceding AND c {operator} following)"
         error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
         assert error and "comparisons do not chain" in error, expression
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("operator", ["+ ~", "&", "|", "^"])
+def test_frame_direction_after_a_non_portable_operator_is_rejected(operator: str) -> None:
+    # OSSIE_SQL_2026 has none of these operators, so the error may name the operator instead of the chain.
+    for unit in ("rows", "range"):
+        expression = f"SUM(x) OVER (ORDER BY a = {unit} BETWEEN b {operator} preceding AND c {operator} following)"
+        error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+        assert error and error.startswith("[SQL] ctx:"), expression
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -5517,9 +5882,30 @@ def test_dataset_scoped_metric_reads_a_date_part_as_a_unit_not_a_field() -> None
     assert _VALIDATE.validate_metric_scoping(doc) == []
 
 
-def test_dataset_scoped_metric_reads_a_column_in_the_unit_slot_as_a_field() -> None:
-    # Under the default parser the last DATEDIFF argument lands in `unit`, so an
-    # undeclared field there must still be reported.
+@pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "ANSI_SQL"])
+@pytest.mark.parametrize(("end", "field"), [("q", "q"), ('"closed at"', "closed at")])
+def test_datediff_checks_the_last_field_even_when_day_is_declared(dialect, end, field):
+    metric = {"name": "duration", "expression": _ds_expr(f"MAX(DATEDIFF(day, opened, {end}))", dialect)}
+    valid = _orders_with(fields=[_field("opened"), _field(field, "closed_ts")], metrics=[metric])
+    missing = _orders_with(fields=[_field("opened"), _field("day")], metrics=[metric])
+
+    assert _VALIDATE.validate_metric_scoping(valid) == []
+    errors = _VALIDATE.validate_metric_scoping(missing)
+    assert len(errors) == 1
+    assert f"'{end}'" in errors[0]
+
+
+@pytest.mark.parametrize("end", ["'2026-01-01'", "CURRENT_DATE", "CAST(opened AS DATE)"])
+def test_datediff_does_not_invent_a_field_for_the_end_expression(end):
+    doc = _orders_with(
+        fields=[_field("opened")],
+        metrics=[{"name": "duration", "expression": _ds_expr(f"MAX(DATEDIFF(day, opened, {end}))")}],
+    )
+
+    assert _VALIDATE.validate_metric_scoping(doc) == []
+
+
+def test_dataset_scoped_metric_checks_the_end_date_of_datediff() -> None:
     doc = _orders_with(
         fields=[{"name": "opened_at", "expression": _ds_expr("opened_at")}],
         metrics=[{"name": "days_open", "expression": _ds_expr("MAX(DATEDIFF(day, opened_at, closed_at))")}],
@@ -5528,7 +5914,7 @@ def test_dataset_scoped_metric_reads_a_column_in_the_unit_slot_as_a_field() -> N
     errors = _VALIDATE.validate_metric_scoping(doc)
 
     assert len(errors) == 1
-    assert errors[0].startswith("[Scope]") and "'CLOSED_AT'" in errors[0] and "'day'" not in errors[0]
+    assert errors[0].startswith("[Scope]") and "'closed_at'" in errors[0] and "'day'" not in errors[0]
 
 
 def test_dataset_scoped_metric_still_reports_a_bare_field_named_like_a_unit() -> None:
@@ -5951,6 +6337,46 @@ def test_source_and_declared_fields_are_untouched_in_a_vendor_dialect() -> None:
 
 def _orders_field(sql: str, dialect: str = "OSSIE_SQL_2026") -> dict:
     return _orders_with(fields=[{"name": "flag", "expression": _ds_expr(sql, dialect)}])
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("value", ["NULL", "true", "False", "CURRENT_DATE", "current_time", "CURRENT_TIMESTAMP"])
+def test_scope_checks_a_value_used_as_a_qualifier(value: str) -> None:
+    sql = f'COALESCE({value}."missing", 0)'
+    for errors in (
+        _VALIDATE.validate_field_scoping(_orders_field(sql)),
+        _VALIDATE.validate_metric_scoping(_orders_metric(f"SUM({sql})")),
+    ):
+        assert len(errors) == 1
+        assert not isinstance(errors[0], _VALIDATE.ValidationWarning)
+        assert errors[0].startswith("[Scope]") and repr(value.upper()) in errors[0].upper()
+
+    assert _VALIDATE.validate_field_scoping(_orders_field(value)) == []
+    assert _VALIDATE.validate_metric_scoping(_orders_metric(f"COUNT({value})")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_scope_value_qualifiers_respect_existing_boundaries() -> None:
+    errors = _VALIDATE.validate_metric_scoping(_orders_metric("SUM(NULL.x + null.y + source.price + missing)"))
+    assert len(errors) == 2
+    assert "uses qualified reference(s) 'NULL'." in errors[0]
+    assert "undeclared field(s) 'missing'" in errors[1]
+    for sql in ("AGG(NULL.x)", "source.TRUE", "'NULL.x'", "NULL /* .x */", "NULL.*"):
+        assert _VALIDATE.validate_field_scoping(_orders_field(sql)) == []
+        assert _VALIDATE.validate_metric_scoping(_orders_metric(sql)) == []
+    assert _VALIDATE.validate_field_scoping(_orders_field("NULL.x", "ANSI_SQL")) == []
+    assert _VALIDATE.validate_metric_scoping(_orders_metric("SUM(NULL.x)", "ANSI_SQL")) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("sql", ["NULL.missing", "((NULL)).x", "null /* note */ .x", "NULL.x.y", '"NULL".x'])
+def test_scope_reports_the_qualifier_not_an_undeclared_field(sql: str) -> None:
+    for errors in (
+        _VALIDATE.validate_field_scoping(_orders_field(sql)),
+        _VALIDATE.validate_metric_scoping(_orders_metric(f"COUNT({sql})")),
+    ):
+        assert len(errors) == 1
+        assert "uses qualified reference(s)" in errors[0] and "NULL" in errors[0] and "note" not in errors[0]
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
@@ -7581,6 +8007,232 @@ def _orders_with_field(expression: str | dict) -> dict:
     return document
 
 
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_column_drift_is_a_warning(run_validator):
+    document = _orders_with_field(
+        {
+            "sql": "price",
+            "nonportable_dialects": [
+                {"dialect": "TRINO", "expression": "price * (1 + tax)"},
+                {"dialect": "MDX", "expression": "[Measures].[Price]"},
+            ],
+        }
+    )
+
+    code, output = run_validator(document)
+
+    assert code == 0
+    assert output.count("[Drift]") == 1
+    assert "[Drift] Warning: Field 'orders.revenue' in model 'm': referenced columns differ across dialects" in output
+    assert "OSSIE_SQL_2026=['price'], TRINO=['price', 'tax']" in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_compares_parseable_variants_without_portable_sql():
+    document = _orders_with_field(
+        {
+            "nonportable_dialects": [
+                {"dialect": "TRINO", "expression": "price"},
+                {"dialect": "SNOWFLAKE", "expression": "net_price"},
+            ],
+        }
+    )
+
+    warnings = _VALIDATE.validate_field_agreement(document)
+
+    assert len(warnings) == 1
+    assert "TRINO=['price'], SNOWFLAKE=['net_price']" in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "dialect", "variant", "warn"),
+    [
+        ("orders.Amount", "SNOWFLAKE", "orders.amount", False),
+        ("Store.Orders.Amount", "TRINO", "store.orders.amount", False),
+        ("(payload).Price", "DUCKDB", "payload.price", False),
+        ("orders.Amount", "SNOWFLAKE", "returns.amount", True),
+        ("orders.Amount", "DUCKDB", "orders.cost", True),
+        ("orders.Amount", "DUCKDB", "orders.amount + orders.tax", True),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "payload.City", False),
+        ("JSON_VALUE(payload, '$.city')", "DUCKDB", "payload.City", True),
+        ("CONCAT(JSON_VALUE(payload, '$.City'), orders.Amount)", "DUCKDB", "CONCAT(payload.City, orders.amount)", False),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "(payload).city", True),
+        ("JSON_VALUE(payload, '$.City')", "POSTGRES", "payload->>'city'", True),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "payload['city']", True),
+        ("JSON_VALUE(payload, '$.City')", "DUCKDB", "payload['City']", False),
+        ("JSON_VALUE(orders.Payload, '$.City')", "POSTGRES", "orders.payload->>'City'", False),
+    ],
+)
+def test_field_drift_folds_identifiers_but_preserves_explicit_keys(sql, dialect, variant, warn):
+    document = _orders_with_field({"sql": sql, "nonportable_dialects": [{"dialect": dialect, "expression": variant}]})
+    assert bool(_VALIDATE.validate_field_agreement(document)) is warn
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_folds_dotted_names_without_portable_sql():
+    variants = [
+        {"dialect": "BIGQUERY", "expression": "payload.Price"},
+        {"dialect": "DUCKDB", "expression": "payload.price"},
+    ]
+    for pair in (variants, variants[::-1]):
+        assert _VALIDATE.validate_field_agreement(_orders_with_field({"nonportable_dialects": pair})) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("key", ["City", "city"])
+def test_field_drift_uses_the_same_key_boundary_in_either_order(key):
+    variants = [
+        {"dialect": "DUCKDB", "expression": "CONCAT(payload.City, orders.Amount)"},
+        {"dialect": "POSTGRES", "expression": f"CONCAT(payload->>'{key}', orders.amount)"},
+        {"dialect": "BIGQUERY", "expression": "CONCAT(payload.City, ORDERS.AMOUNT)"},
+    ]
+    for group in (variants, variants[1:] + variants[:1], variants[::-1]):
+        document = _orders_with_field({"nonportable_dialects": group})
+        assert bool(_VALIDATE.validate_field_agreement(document)) is (key != "City")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialect", "expression", "path"),
+    [
+        ("SNOWFLAKE", "payload:city::number", "payload.city"),
+        ("POSTGRES", "payload->>'city'", "payload.city"),
+        ("POSTGRES", "(payload->'home')->>'city'", "payload.home.city"),
+        ("DUCKDB", "payload['home']['city']", "payload.home.city"),
+        ("DUCKDB", "(payload).city", "payload.city"),
+        ("POSTGRES", "payload->>'a.b'", 'payload."a.b"'),
+        ("TRINO", "JSON_VALUE(payload, '$.city')", "payload.city"),
+        ("BIGQUERY", "JSON_VALUE(payload, '$.city')", "payload.city"),
+        ("ANSI_SQL", "json_value(PAYLOAD, '$.home.city')", "payload.home.city"),
+        ("ANSI_SQL", "JSON_QUERY(payload, '$.home')", "payload.home"),
+    ],
+)
+def test_field_drift_compares_static_paths(dialect, expression, path):
+    def findings(other):
+        return _VALIDATE.validate_field_agreement(
+            _orders_with_field(
+                {
+                    "nonportable_dialects": [
+                        {"dialect": dialect, "expression": expression},
+                        {"dialect": "DATABRICKS", "expression": other},
+                    ]
+                }
+            )
+        )
+
+    assert findings(path) == []
+    for other in ("payload.cost", f"{path} + payload.tax", path.replace("payload", "other")):
+        warnings = findings(other)
+        assert len(warnings) == 1
+        assert repr(path) in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "variant", "warn"),
+    [
+        ("JSON_VALUE(payload, '$.city')", "payload.city", False),
+        ("JSON_VALUE(payload, '$.city')", "payload.state", True),
+        ("JSON_VALUE(payload, '$.City')", "payload.city", True),
+        ("JSON_VALUE(payload, '$.\"a.b\"')", 'payload."a.b"', False),
+        ("JSON_VALUE(payload, '$.\"a.b\"')", "payload.a.b", True),
+        ('"payload.city"', "payload.city", True),
+        ("JSON_VALUE(payload, '$.a[0]')", "payload", False),
+        ("JSON_VALUE(payload, '$.*')", "payload", False),
+        ("JSON_VALUE(payload, '$.bad[')", "payload", False),
+        ("JSON_VALUE(payload, '$[(')", "payload", False),
+        ("JSON_VALUE(payload, 'city')", "payload", False),
+        ("custom.JSON_VALUE(payload, '$.city')", "payload", False),
+        ("JSON_VALUE('$.city', payload)", "payload", False),
+        ("JSON_VALUE(payload, '$.city', 'extra')", "payload", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), '$.city')", "payload.home.city", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), '$.cities[0]')", "payload", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), key_name)", "payload + key_name", False),
+        ("JSON_VALUE(JSON_QUERY(payload, '$.home'), key_name)", "payload", True),
+        ("JSON_VALUE(payload, '$.city')", "payload['city'][0]", True),
+        ("JSON_VALUE(payload, '$.a[0]')", "payload['a'][0]", False),
+        ("JSON_VALUE(payload, '$.city')", "payload['city']", False),
+        ("JSON_VALUE(payload, '$.city')", "payload['state']", True),
+        ("payload", "payload[0]", False),
+        ("payload", "payload[other_key]", True),
+        ("payload", "JSON_EXTRACT(payload, '$.home[0].city')", False),
+        ("payload", "JSON_VALUE(payload, '$..city')", False),
+        ("payload", "JSON_VALUE(payload, '$.city')", True),
+        ("JSON_VALUE(payload, '$.city')", "payload[other_key]", True),
+        ("JSON_VALUE(payload, JSON_VALUE(keys, '$.name'))", "payload + keys.name", False),
+        ("JSON_VALUE(payload, key_name)", "payload", True),
+        ("JSON_VALUE(payload, key_name)", "payload + key_name", False),
+        ("JSON_EXTRACT(payload, '$.a', '$.b')", "payload", False),
+        ("other_function(payload, '$.city')", "payload", False),
+    ],
+)
+def test_field_drift_json_value_and_column_fallback(sql, variant, warn):
+    document = _orders_with_field({"sql": sql, "nonportable_dialects": [{"dialect": "DUCKDB", "expression": variant}]})
+    assert bool(_VALIDATE.validate_field_agreement(document)) is warn
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_json_value_with_dotted_access(run_validator):
+    document = _orders_with_field(
+        {
+            "sql": "JSON_VALUE(payload, '$.city')",
+            "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "payload.city"}],
+        }
+    )
+    code, output = run_validator(document)
+    assert code == 0
+    assert "[Drift]" not in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("variant", ["PRICE * 2", "COALESCE(price, 0)", "price + ("])
+def test_field_drift_ignores_other_changes_and_parse_failures(variant):
+    document = _orders_with_field(
+        {
+            "sql": "price",
+            "nonportable_dialects": [{"dialect": "TRINO", "expression": variant}],
+        }
+    )
+
+    assert not any("[Drift]" in finding for finding in _VALIDATE.validate_semantic_model(document))
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("end", "other"), [("q", "w"), ('"closed at"', '"due at"')])
+def test_field_drift_compares_datediff_end_columns(end, other):
+    def findings(dialect, variant):
+        doc = _orders_with_field(
+            {
+                "sql": f"DATEDIFF(day, opened, {end})",
+                "nonportable_dialects": [{"dialect": dialect, "expression": variant}],
+            }
+        )
+        return _VALIDATE.validate_field_agreement(doc)
+
+    assert findings("DUCKDB", f"date_diff('day', opened, {end})") == []
+    warnings = findings("ANSI_SQL", f"DATEDIFF(day, opened, {other})")
+    assert len(warnings) == 1
+    for name in (end, other):
+        assert repr(name.strip('"')) in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(("sql", "variant"), [("price", "1"), ("1", "price")])
+def test_field_drift_compares_an_empty_column_set(sql, variant):
+    doc = _orders_with_field(
+        {
+            "sql": sql,
+            "nonportable_dialects": [{"dialect": "TRINO", "expression": variant}],
+        }
+    )
+
+    warnings = _VALIDATE.validate_field_agreement(doc)
+
+    assert len(warnings) == 1
+    assert "=[]" in warnings[0] and "=['price']" in warnings[0]
+
+
 @pytest.mark.parametrize(
     ("expression", "names"),
     [
@@ -8358,9 +9010,7 @@ def test_field_shadowing_check_reads_the_portable_sql_form() -> None:
     ]
 
 
-def test_metric_check_reads_a_column_in_the_unit_slot_as_a_column() -> None:
-    # Under the default parser the last DATEDIFF argument lands in `unit` as a
-    # Var, so without this it would escape every check.
+def test_metric_check_reads_the_end_date_of_datediff() -> None:
     document = _renamed_model(
         metrics=[
             _metric("age", "SUM(DATEDIFF(day, orders.total_usd, closed_at))"),
@@ -8370,10 +9020,10 @@ def test_metric_check_reads_a_column_in_the_unit_slot_as_a_column() -> None:
     errors = _VALIDATE.validate_metric_references(document)
 
     assert len(errors) == 1
-    assert "'CLOSED_AT' is not qualified" in errors[0]
+    assert "'closed_at' is not qualified" in errors[0]
 
 
-def test_field_shadowing_check_reads_a_column_in_the_unit_slot_as_a_column() -> None:
+def test_field_shadowing_check_reads_the_end_date_of_datediff() -> None:
     document = _renamed_model()
     document["datasets"][0]["fields"] += [
         _field("closed_at", "closed_ts"),
@@ -8383,7 +9033,7 @@ def test_field_shadowing_check_reads_a_column_in_the_unit_slot_as_a_column() -> 
     errors = _VALIDATE.validate_field_shadowing(document)
 
     assert errors == [
-        "[Reference] Warning: Field 'orders.open_days' in model 'm' (ANSI_SQL): 'CLOSED_AT' is the "
+        "[Reference] Warning: Field 'orders.open_days' in model 'm' (ANSI_SQL): 'closed_at' is the "
         "source column, not the field 'closed_at' defined as 'closed_ts'"
     ]
 

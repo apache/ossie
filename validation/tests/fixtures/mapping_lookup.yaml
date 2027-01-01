@@ -1,0 +1,52 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+
+# A null target means the reference is ambiguous.
+distinct: &distinct
+  - &current
+    name: orders
+    source: db.current_orders
+    fields: [{name: id, expression: {sql: id}}]
+  - name: Orders
+    source: db.archived_orders
+    fields: [{name: code, expression: {sql: code}}]
+  - &other
+    name: unrelated
+    source: db.other
+    fields: [{name: v, expression: {sql: v}}]
+shared: &shared
+  - *current
+  - name: Orders
+    source: db.archived_orders
+    fields: [{name: id, expression: {sql: id}}]
+  - *other
+
+# The qualifier must select a dataset before the field is considered.
+cases:
+  - {datasets: *distinct, expression: orders.id, target: null}
+  - {datasets: *distinct, expression: Orders.code, target: null}
+  - {datasets: *distinct, expression: '"ORDERS"."ID"', target: null}
+  - {datasets: *distinct, expression: '"ORDERS"."CODE"', target: null}
+  - {datasets: *distinct, expression: '"ID"', target: [orders, id]}
+  - {datasets: *distinct, expression: '"CODE"', target: [Orders, code]}
+  - {datasets: *distinct, expression: '"UNRELATED"."V"', target: [unrelated, v]}
+  - {datasets: *shared, expression: '"ORDERS"."ID"', target: null}
+  - {datasets: *shared, expression: '"ID"', target: null}
+  - {datasets: *shared, expression: '"UNRELATED"."V"', target: [unrelated, v]}
+  - {datasets: *shared, expression: id, target: null}
+  - {datasets: *shared, expression: unrelated.v, target: [unrelated, v]}

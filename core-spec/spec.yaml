@@ -126,7 +126,9 @@ datasets:
     #     - s3://bucket/path/*.parquet
     # File locations are absolute URIs or single-segment * globs, not directory
     # prefixes. All matched files form one relation with matching column names
-    # and types. See spec.md, File-backed sources, for the full rules.
+    # and types (including logical type parameters such as decimal precision
+    # and scale). Consumers check each file's schema before returning rows.
+    # See spec.md, File-backed sources, for the full rules.
     source: string | table-source object | file-source object
 
     # Optional: Dataset fields that uniquely identify rows

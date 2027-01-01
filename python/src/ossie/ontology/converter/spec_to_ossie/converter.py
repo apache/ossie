@@ -334,7 +334,7 @@ class SpecToOssieConverter:
         container: Concept,
         rm_spec: OssieReferentMapping,
     ) -> ReferentMapping:
-        rel = ontology.lookup_concept_relationship(container, rm_spec.relationship)
+        rel = ontology.lookup_mapping_relationship(container, rm_spec.relationship)
         if rel is None:
             raise ValueError(
                 f"ReferentMapping references unknown relationship "
@@ -370,7 +370,7 @@ class SpecToOssieConverter:
     ) -> LinkMapping:
         relationship: Relationship | None = None
         if lm_spec.relationship is not None:
-            relationship = ontology.lookup_concept_relationship(container, lm_spec.relationship)
+            relationship = ontology.lookup_mapping_relationship(container, lm_spec.relationship)
             if relationship is None:
                 raise ValueError(
                     f"LinkMapping references unknown relationship "
@@ -397,15 +397,16 @@ class SpecToOssieConverter:
         is not the entity — it is what identifies it — so the type is the player
         of its identifying relationship, which is what
         `_convert_referent_mapping` already reads off `rel.last_role.player`.
-        A composite reference scheme cannot be keyed by one expression at all;
+        An entity with a compound identifier, or with several identifiers along
+        its `extends` chain, cannot be keyed by one expression at all;
         `_build_entity_binding` reports that, so check nothing and let it.
         """
-        scheme = OntologyReasoner.ref_scheme(target)
-        if scheme is None:
+        identifiers = OntologyReasoner.identifiers(target)
+        if not identifiers:
             return target
-        if len(scheme) != 1:
+        if len(identifiers) != 1 or identifiers[0].compound:
             return None
-        return scheme[0].last_role.player
+        return identifiers[0].relationships[0].last_role.player
 
     # ----- Formula helpers -----------------------------------------------
 
