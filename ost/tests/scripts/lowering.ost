@@ -1082,6 +1082,21 @@ FROM shop_model.orders
 WHERE
   orders.flag
 |_} : string
+# executeLower confirms the engine receives the filter and returns the correct
+# result: orders O1 (100) and O3 (30) have is_urgent = true.
+executeLower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.flag"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  orders.flag
+|_} : string
++---------------+
+| total_revenue |
++---------------+
+|           130 |
++---------------+
 # A field with a declared non-Boolean datatype is still rejected.
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["orders.units"]});
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.units
