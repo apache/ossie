@@ -308,6 +308,28 @@ select count(*) as c from scott.emp;
 | 14 |
 +----+
 
+# In department 30, two employees have NULL comm (mask 0). The subtotal
+# also has NULL comm but counts all six employees (mask 1).
+set("showTypes", true);
+select deptno, comm, grouping(deptno, comm) as mask, agg(ansi_count) as n
+from m.staff
+group by rollup(deptno, comm)
+having comm is null
+order by deptno, mask;
++---------+---------+---------+---------+
+| deptno  | comm    | mask    | n       |
+| integer | decimal | integer | integer |
++---------+---------+---------+---------+
+|      10 |         |       0 |       3 |
+|      10 |         |       1 |       3 |
+|      20 |         |       0 |       5 |
+|      20 |         |       1 |       5 |
+|      30 |         |       0 |       2 |
+|      30 |         |       1 |       6 |
+|         |         |       3 |      14 |
++---------+---------+---------+---------+
+set("showTypes", false);
+
 # expand returns the expansion of a query. A relation becomes its
 # dataset's source, aliased as the dataset unless the query gives an
 # alias, and AGG(m) or MEASURE(m) becomes the expression of metric m.
