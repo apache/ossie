@@ -2347,6 +2347,9 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         ):
             return f"[SQL] {context}: DATEDIFF requires an unquoted date part"
 
+    if any(between.args.get("symmetric") for between in tree.find_all(exp.Between)):
+        return f"[SQL] {context}: BETWEEN SYMMETRIC is not part of OSSIE_SQL_2026"
+
     # sqlglot supplies the separator in "x BETWEEN 1 5". Each predicate,
     # boolean AND and two-bound frame needs its own AND in the source.
     # Counting all three keeps a later conjunction from masking the omission.
