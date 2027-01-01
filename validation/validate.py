@@ -2133,6 +2133,9 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     for i, token in enumerate(tokens):
         if token.token_type != TokenType.ALIAS or i + 2 >= len(tokens) or tokens[i + 2].token_type != TokenType.L_PAREN:
             continue
+        # SQLGlot drops empty type parentheses, making DECIMAL() look like DECIMAL.
+        if i + 3 < len(tokens) and tokens[i + 3].token_type == TokenType.R_PAREN:
+            return f"[SQL] {context}: empty type parameter list, omit the parentheses or supply a number"
         for j in range(i + 3, len(tokens)):
             kind = tokens[j].token_type
             previous = tokens[j - 1].token_type
