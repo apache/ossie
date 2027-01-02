@@ -142,8 +142,10 @@ from urllib.parse import unquote, urlsplit
 
 try:
     import yaml
+    from attrs import evolve as attrs_evolve
     from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import SchemaError
+    from jsonschema.exceptions import SchemaError, ValidationError
+    from jsonschema.validators import extend
     from referencing import Registry
     from referencing.exceptions import NoSuchResource, Unresolvable
     from referencing.retrieval import to_cached_resource
@@ -520,7 +522,41 @@ class _ValidatingLoader(UniqueKeyLoader):
             raise yaml.constructor.ConstructorError(None, None, f"cannot build {node.value!r} as {tag}", node.start_mark) from e
 
 
-def load_yaml_named(text: str, name: str):
+class _SchemaDecimal(Decimal):
+    """Display exact numbers as numeric literals in jsonschema diagnostics."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
+def _parse_schema_decimal(text: str) -> _SchemaDecimal:
+    try:
+        value = _SchemaDecimal(text)
+    except InvalidOperation as exc:
+        raise ValueError("number outside the supported decimal range") from exc
+    if not value.is_finite():  # InvalidOperation may be untrapped in the caller's context.
+        raise ValueError("number outside the supported decimal range")
+    return value
+
+
+class _SchemaLoader(_ValidatingLoader):
+    """Read decimal YAML float tokens without first rounding them to binary floats."""
+
+    def construct_decimal(self, node):
+        text = self.construct_scalar(node).replace("_", "")
+        if ":" in text or text.lstrip("+-").lower() in (".inf", ".nan"):
+            number = self.construct_yaml_float(node)
+            return _SchemaDecimal(str(number)) if math.isfinite(number) else number
+        try:
+            return _parse_schema_decimal(text)
+        except ValueError as exc:
+            raise yaml.constructor.ConstructorError(None, None, str(exc), node.start_mark) from exc
+
+
+_SchemaLoader.add_constructor("tag:yaml.org,2002:float", _SchemaLoader.construct_decimal)
+
+
+def load_yaml_named(text: str, name: str, *, exact_numbers: bool = False):
     """Parse text with _ValidatingLoader, naming the source in any parser mark.
 
     yaml.load() names a str source "<unicode string>", which drops the path from
@@ -530,7 +566,7 @@ def load_yaml_named(text: str, name: str):
     a stream, so a named StringIO would name the file but lose the snippet.
     """
     try:
-        loader = _ValidatingLoader(text)
+        loader = (_SchemaLoader if exact_numbers else _ValidatingLoader)(text)
     except yaml.reader.ReaderError as e:
         # Reader.__init__ rejects an unprintable character (a NUL decodes as
         # valid UTF-8 and gets this far) before the name below can be set.
@@ -547,14 +583,17 @@ def _reject_json_constant(value: str):
     raise ValueError(f"{value} is not a JSON number")
 
 
-def _load_document(text: str, path: Path):
+def _load_document(text: str, path: Path, *, exact_numbers: bool = False):
     """Read .json files as JSON so exponent numbers reach schema and vendor checks as numbers.
 
     A leading byte order mark is skipped, as the YAML loader does and RFC 8259 allows.
     """
     if path.suffix.lower() == ".json":
-        return json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
-    return load_yaml_named(text, str(path))
+        options = {"object_pairs_hook": unique_json_object, "parse_constant": _reject_json_constant}
+        if exact_numbers:
+            options["parse_float"] = _parse_schema_decimal
+        return json.loads(text.removeprefix("\ufeff"), **options)
+    return load_yaml_named(text, str(path), exact_numbers=exact_numbers)
 
 
 # Ossie schemas reference one another by raw GitHub URL or canonical $id.
@@ -567,7 +606,7 @@ _SCHEMA_BASES = (
 )
 
 
-@to_cached_resource()
+@to_cached_resource(loads=lambda text: json.loads(text, parse_float=_parse_schema_decimal))
 def _retrieve_local_schema(uri: str) -> str:
     """Read a referenced Ossie schema from this checkout."""
     for base in _SCHEMA_BASES:
@@ -582,9 +621,122 @@ def _retrieve_local_schema(uri: str) -> str:
 _SCHEMA_REGISTRY = Registry(retrieve=_retrieve_local_schema)
 
 
+def _decimal_coefficient_and_exponent(value: Decimal) -> tuple[int, int]:
+    """Return a finite decimal's signless coefficient and base-ten exponent."""
+    parts = value.as_tuple()
+    coefficient = int(Decimal((0, parts.digits, 0)))
+    return coefficient, parts.exponent
+
+
+def _is_multiple_of(instance: Decimal, divisor: Decimal) -> bool:
+    """Decide exact decimal divisibility without constructing exponent-sized integers."""
+    if divisor.is_zero():
+        return False
+    if instance.is_zero():
+        return True
+    numerator, instance_exponent = _decimal_coefficient_and_exponent(instance.copy_abs())
+    denominator, divisor_exponent = _decimal_coefficient_and_exponent(divisor.copy_abs())
+    exponent = instance_exponent - divisor_exponent
+    if exponent >= 0:
+        return numerator * pow(10, exponent, denominator) % denominator == 0
+    if -exponent >= len(instance.as_tuple().digits):
+        return False
+    return numerator % (denominator * 10**-exponent) == 0
+
+
+def _decimal_number(value: object) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return Decimal(str(value))
+    return None
+
+
+def _convert_numbers(value: object, source: type, convert: Callable, seen: dict[int, object] | None = None) -> object:
+    """Copy only documents with numbers to convert, preserving shared and recursive YAML aliases."""
+    if seen is None and not _has_number(value, source):
+        return value
+    if isinstance(value, source):
+        return convert(value)
+    if not isinstance(value, (dict, list)):
+        return value
+    if seen is None:
+        seen = {}
+    identity = id(value)
+    if identity in seen:
+        return seen[identity]
+    if isinstance(value, dict):
+        copied: dict[object, object] = {}
+        seen[identity] = copied
+        copied.update((key, _convert_numbers(item, source, convert, seen)) for key, item in value.items())
+        return copied
+    copied_list: list[object] = []
+    seen[identity] = copied_list
+    copied_list.extend(_convert_numbers(item, source, convert, seen) for item in value)
+    return copied_list
+
+
+def _has_number(value: object, source: type, seen: set[int] | None = None) -> bool:
+    if isinstance(value, source):
+        return True
+    if not isinstance(value, (dict, list)):
+        return False
+    if seen is None:
+        seen = set()
+    identity = id(value)
+    if identity in seen:
+        return False
+    seen.add(identity)
+    values = value.values() if isinstance(value, dict) else value
+    return any(_has_number(item, source, seen) for item in values)
+
+
+def _exact_multiple_of(validator, divisor, instance, schema):
+    """Validate multipleOf without floating-point rounding or Decimal context limits."""
+    if not validator.is_type(instance, "number"):
+        return
+    decimal_instance = _decimal_number(instance)
+    decimal_divisor = _decimal_number(divisor)
+    if decimal_instance is None or decimal_divisor is None:
+        return
+    if not _is_multiple_of(decimal_instance, decimal_divisor):
+        yield ValidationError(f"{instance!r} is not a multiple of {divisor}")
+
+
+def _is_json_integer(checker, instance: object) -> bool:
+    if isinstance(instance, Decimal):
+        return instance.is_finite() and instance == instance.to_integral_value()
+    return Draft202012Validator.TYPE_CHECKER.is_type(instance, "integer")
+
+
+_SchemaValidator = extend(
+    Draft202012Validator,
+    {"multipleOf": _exact_multiple_of},
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", _is_json_integer),
+)
+
+_SCHEMA_DIALECT = Draft202012Validator.META_SCHEMA["$id"]
+_evolve_original_schema_validator = _SchemaValidator.evolve
+
+
+def _evolve_schema_validator(self, **changes):
+    """Keep exact numeric validators active across schemas that declare $schema."""
+    schema = changes.get("schema", self.schema)
+    if schema is True or schema is False or schema.get("$schema", _SCHEMA_DIALECT) == _SCHEMA_DIALECT:
+        return attrs_evolve(self, **changes)
+    return _evolve_original_schema_validator(self, **changes)
+
+
+_SchemaValidator.evolve = _evolve_schema_validator
+
+
 def validate_schema(data: object, schema: dict) -> list[str]:
     """Validate against JSON Schema, resolving Ossie schema references locally."""
-    validator = Draft202012Validator(schema, registry=_SCHEMA_REGISTRY)
+    validator = _SchemaValidator(schema, registry=_SCHEMA_REGISTRY)
     errors = []
     try:
         for error in validator.iter_errors(data):
@@ -593,6 +745,13 @@ def validate_schema(data: object, schema: dict) -> list[str]:
     except Unresolvable as error:
         errors.append(f"[Schema] Cannot resolve schema reference: {error.ref}")
     return errors
+
+
+def _check_schema(schema: object) -> None:
+    """Check a custom schema using the same exact-integer rules as validation."""
+    validator = _SchemaValidator(_SchemaValidator.META_SCHEMA, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    for error in validator.iter_errors(schema):
+        raise SchemaError.create_from(error)
 
 
 # Lists the core schema uses to nest objects that carry nonportable_extensions.
@@ -762,6 +921,10 @@ def _non_json_value_errors(
         return []
     if isinstance(value, int):
         return []
+    if isinstance(value, Decimal):
+        if value.is_finite():
+            return []
+        return [f"[Schema] {path}: non-finite decimal is not a JSON value"]
     if isinstance(value, float):
         if math.isfinite(value):
             return []
@@ -4900,7 +5063,7 @@ def _read_referenced_document(path: Path, label: str, name: str, source: str) ->
 def _schema_at(path: Path) -> dict | None:
     """Return the schema in a file, or None where the script runs without one."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"), parse_float=_parse_schema_decimal)
     except (OSError, ValueError):
         return None
 
@@ -5786,7 +5949,12 @@ def load_schema_or_report(schema_path: Path) -> dict | None:
     if schema_text is None:
         return None
     try:
-        schema = json.loads(schema_text, object_pairs_hook=unique_json_object, parse_constant=_reject_json_constant)
+        schema = json.loads(
+            schema_text,
+            object_pairs_hook=unique_json_object,
+            parse_constant=_reject_json_constant,
+            parse_float=_parse_schema_decimal,
+        )
     except ValueError as e:
         print(f"Error: Invalid JSON in schema {schema_path}: {e}")
         return None
@@ -5798,7 +5966,7 @@ def load_schema_or_report(schema_path: Path) -> dict | None:
     # shape, such as a string "required", which otherwise validates the model against
     # nonsense without complaint.
     try:
-        Draft202012Validator.check_schema(schema)
+        _check_schema(schema)
     except SchemaError as e:
         location = " -> ".join(str(part) for part in e.absolute_path) if e.absolute_path else "(root)"
         print(f"Error: Invalid schema {schema_path}: {location}: {e.message}")
@@ -5833,10 +6001,12 @@ def validate_document(
                 f"Upgrade with: pip install -U 'sqlglot>={SQLGLOT_MIN_VERSION}'"
             )
         )
-    errors.extend(validate_schema(data, schema))
-    # Same severity as a schema type error. The schema does not describe keys
-    # under data, so dates and non-finite floats are caught here. Portable
-    # checks below still do not read the payload.
+    # The CLI reads decimal tokens exactly. Direct callers may supply Python floats.
+    schema_data = _convert_numbers(data, float, lambda n: _SchemaDecimal(str(n)) if math.isfinite(n) else n)
+    errors.extend(validate_schema(schema_data, schema))
+    # Check the payload a vendor would receive. A finite decimal such as
+    # 1e400 in the schema copy can overflow to infinity in the runtime data.
+    data = _convert_numbers(data, _SchemaDecimal, float)
     errors.extend(validate_extension_data(data))
     errors.extend(validate_ai_context_data(data))
 
@@ -5884,7 +6054,7 @@ def validate_file(
     if model_text is None:
         return False
     try:
-        data = _load_document(model_text, yaml_path)
+        data = _load_document(model_text, yaml_path, exact_numbers=True)
     except ValueError as e:
         print(f"Error: Invalid JSON: {yaml_path}: {e}")
         return False
@@ -5935,7 +6105,8 @@ def validate_file(
 
     if report and not schema_failed and isinstance(data, dict) and "datasets" in data:
         try:
-            lines = format_portability_report(portability_report(data))
+            runtime_data = _convert_numbers(data, _SchemaDecimal, float)
+            lines = format_portability_report(portability_report(runtime_data))
         except Exception as e:
             # As above: a report that raises is a bug here, and must neither end the
             # run nor change the result of a document the checks have judged.

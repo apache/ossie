@@ -132,6 +132,18 @@ def test_json_vendor_receives_a_number_and_a_quoted_string(tmp_path, core_schema
     assert received == [{"threshold": 1e-7, "label": "1e-7"}]
 
 
+@pytest.mark.parametrize("ratio", ["1e400", "-1e400"])
+def test_overflowing_json_number_is_rejected_before_vendor_validation(tmp_path, core_schema, capsys, ratio):
+    model = _model()
+    model["nonportable_extensions"] = [_ext("DEMO", {"ratio": ratio})]
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(model).replace(json.dumps(ratio), ratio), encoding="utf-8")
+    received = []
+    assert not _VALIDATE.validate_file(path, core_schema, {"DEMO": lambda data, site: received.append(data)})
+    assert "data -> ratio: non-finite float is not a JSON value" in capsys.readouterr().out
+    assert received == []
+
+
 def _register(monkeypatch: pytest.MonkeyPatch, **validators: object) -> None:
     """Make one entry point per vendor visible under the vendor validator group."""
     points = []
