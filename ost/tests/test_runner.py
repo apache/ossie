@@ -29,7 +29,9 @@ import pytest
 import ossie_ost
 from ossie_ost import Function, Kind, ScriptError, run
 from ossie_ost.runner import (
+    Session,
     Table,
+    _execute_lower,
     format_real,
     parse_block,
     quote,
@@ -51,6 +53,36 @@ def test_script(path):
 def output(text: str) -> str:
     """Run a script, and return the regenerated script."""
     return run(text).output
+
+
+def test_execute_lower_preserves_date_and_string_families():
+    # The rendered cells are identical, so a script alone cannot tell the types apart.
+    session = Session(30, None)
+    try:
+        session.connection.execute("CREATE TABLE events AS SELECT DATE '1995-01-02' AS event_date")
+        session.catalog.add_model(
+            "m",
+            """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: events
+    source: events
+    fields:
+      - name: event_date
+        datatype: Date
+        expression: {sql: event_date}
+      - name: label
+        datatype: String
+        expression: {sql: CAST(event_date AS VARCHAR)}
+""",
+        )
+        _, table = _execute_lower(session, "m", '{"dimensions":["events.event_date","events.label"]}')
+        assert isinstance(table, Table)
+        assert table.rows == (("1995-01-02", "1995-01-02"),)
+        assert table.families == ("date", "string")
+    finally:
+        session.close()
 
 
 def test_ordered_rows_must_be_in_order():
