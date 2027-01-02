@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -42,6 +41,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.helper import find_new_name
 
+import ossie_ost.identifiers as identifiers
 from ossie.models import (
     OssieCardinality,
     OssieDataset,
@@ -59,25 +59,11 @@ QUOTED = re.compile(r'"(?:[^"]|"")+"')
 # unquoted name that is not regular, which _split rejects.
 PART = rf'(?:{QUOTED.pattern}|[^".]+)'
 REFERENCE = re.compile(rf"{PART}(?:\.{PART})*")
-# The general categories of OssieExpression.g4 IDENTIFIER: letters can
-# start a regular identifier, and combining marks and decimal digits
-# can follow.
-LETTERS = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo"})
-FOLLOWING = LETTERS | {"Mn", "Mc", "Nd"}
 
 
-def is_regular(name: str) -> bool:
-    """Return whether a name is a regular identifier, valid without quotes.
-
-    It is a letter or _, then letters, combining marks, decimal digits,
-    _ or $, as in OssieExpression.g4: ``région`` and ``total_payé`` are
-    regular, ``٣a`` and ``a b`` are not.
-    """
-    return (
-        name != ""
-        and (name[0] == "_" or unicodedata.category(name[0]) in LETTERS)
-        and all(c in "_$" or unicodedata.category(c) in FOLLOWING for c in name[1:])
-    )
+# Keep these helpers available to readers of the JSON binding.
+is_regular = identifiers.is_regular
+normalize_name = identifiers.normalize_name
 
 
 def _is_identifier(text: str) -> bool:
@@ -477,15 +463,6 @@ def _relationship_column(dataset: OssieDataset, key: str) -> exp.Column:
         reason = "ambiguous" if matches else "unknown"
         raise ValueError(f"{reason} relationship key {dataset.name}.{key}")
     return exp.column(exp.to_identifier(matches[0]), exp.to_identifier(dataset.name))
-
-
-def normalize_name(name: str) -> str:
-    """Return the normalized form of a name in the model.
-
-    A name in the model is an identifier without quotes; it is regular
-    if it would be valid unquoted.
-    """
-    return name.upper() if is_regular(name) else name
 
 
 # Components (Section 5.2).

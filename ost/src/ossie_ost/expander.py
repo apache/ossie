@@ -46,6 +46,7 @@ from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieField, OssieSemanticModel
+from ossie_ost.identifiers import normalize_name
 
 # The dialects of nonportable_dialects entries the expander can read when an
 # expression has no sql, in order of preference.
@@ -1290,7 +1291,11 @@ def _measures(
         return {}
     dataset = catalog.dataset(relation)
     if dataset is not None:
-        return {m.name.lower(): _metric(m.expression, m.name, relation) for m in dataset.metrics or []}
+        fields: dict[str, str | None] = {}
+        for f in dataset.fields or []:
+            key = normalize_name(f.name)
+            fields[key] = f.name if key not in fields else None
+        return {m.name.lower(): _metric(m.expression, m.name, relation, fields) for m in dataset.metrics or []}
     if not relation.db and (cte := ctes.get(relation.name.lower())) is not None:
         return output.measures if (output := outputs.get(id(cte))) is not None else {}
     return {}
@@ -1698,7 +1703,9 @@ def _is_operator(node: exp.Expression | None) -> bool:
     return isinstance(node, (exp.Binary, exp.Unary)) and not isinstance(node, exp.Paren)
 
 
-def _metric(expression: OssieExpression, name: str, relation: exp.Table) -> exp.Expression | ValueError:
+def _metric(
+    expression: OssieExpression, name: str, relation: exp.Table, fields: dict[str, str | None]
+) -> exp.Expression | ValueError:
     """Parse the expression of a metric.
 
     Removes the qualifier of each column, so that the expression is
@@ -1728,6 +1735,20 @@ def _metric(expression: OssieExpression, name: str, relation: exp.Table) -> exp.
         if column.table.lower() == "source":
             column.replace(exp.column(_source_column(relation, column.name)))
         else:
+            # A quoted local operand names an Ossie field, not a physical
+            # column. Use its declared spelling, just as for dimensions.
+            if (
+                portable
+                and not column.table
+                and isinstance(column.this, exp.Identifier)
+                and column.this.quoted
+                and (field_name := fields.get(column.name)) is not None
+                and not column.find_ancestor(exp.Query, exp.Lambda)
+            ):
+                # Keep the quotes if the name cannot stand as a bare identifier.
+                token = Sql.Tokenizer.KEYWORDS.get(field_name.upper())
+                quoted = True if token is not None and token not in Sql.Parser.ID_VAR_TOKENS else None
+                column.set("this", exp.to_identifier(field_name, quoted=quoted))
             column.set("table", None)
     return tree
 
