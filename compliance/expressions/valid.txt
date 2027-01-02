@@ -125,6 +125,7 @@ date
 first
 a -- trailing comment
 a + 1 /* inline */ + 2
+COALESCE('x,)', "a,b", NULL)
 
 # Keywords are case-insensitive
 sum(amount) filter (where status = 'completed')
@@ -139,6 +140,9 @@ SUM(x) OVER (ORDER BY x ROWS 2 PRECEDING)
 SUM(x) OVER (ORDER BY x RANGE BETWEEN t.preceding PRECEDING AND t.following FOLLOWING)
 SUM(amount) OVER (PARTITION BY region)
 AVG(amount) OVER (ORDER BY order_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)
+SUM(x) OVER (PARTITION BY y, rows ORDER BY x, range)
+SUM(x) OVER (ORDER BY y, rows BETWEEN 1 AND 2)
+SUM(x) OVER (ORDER BY y, range ROWS CURRENT ROW)
 SUM(x) OVER (ORDER BY rows BETWEEN 1 AND 2)
 SUM(x) OVER (ORDER BY rows BETWEEN t.preceding AND t.following)
 SUM(x) OVER (ORDER BY rows BETWEEN b + preceding AND c + following)

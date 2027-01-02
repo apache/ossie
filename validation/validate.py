@@ -2224,7 +2224,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: FILTER needs WHERE before the predicate, as in SUM(x) FILTER (WHERE x > 0)"
 
     # SQLGlot drops missing entries from lists, so inspect the original
-    # tokens. Only look before commas: a trailing comma is a separate case.
+    # tokens. ORDER BY can end a partition list before the closing ')'.
+    # ROWS and RANGE can be column names, so leave frame parsing to SQLGlot.
     for i, token in enumerate(tokens):
         if token.token_type != TokenType.COMMA or i == 0:
             continue
@@ -2232,6 +2233,8 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
         after_distinct = previous == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN
         if after_distinct or previous in (TokenType.L_PAREN, TokenType.COMMA, TokenType.PARTITION_BY, TokenType.ORDER_BY):
             return f"[SQL] {context}: missing expression before a comma"
+        if i + 1 == len(tokens) or tokens[i + 1].token_type in (TokenType.R_PAREN, TokenType.ORDER_BY, TokenType.SEMICOLON):
+            return f"[SQL] {context}: missing expression after a comma"
 
     alias_cls = getattr(exp, "Alias", None)
     if alias_cls is not None and next(tree.find_all(alias_cls), None) is not None:
