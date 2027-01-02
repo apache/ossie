@@ -122,6 +122,7 @@ query, rather than a rule of the Relational Query Interface:
 [`decimal_division.ost`](decimal_division.ost),
 [`distinct_join.ost`](distinct_join.ost),
 [`greatest_least_null.ost`](greatest_least_null.ost),
+[`hyperbolic_functions.ost`](hyperbolic_functions.ost),
 [`integer_true_division.ost`](integer_true_division.ost),
 [`is_distinct_from.ost`](is_distinct_from.ost),
 [`lag_lead.ost`](lag_lead.ost),
