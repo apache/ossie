@@ -33,7 +33,7 @@ from pathlib import Path
 
 import yaml
 
-from validate import UniqueKeyLoader
+from validate import UniqueKeyLoader, _retrieve_local_schema
 
 # chmod(0o000) makes a file unreadable only under POSIX permissions, and not
 # for root, which bypasses them. Elsewhere (notably Windows) chmod only toggles
@@ -718,6 +718,39 @@ class ValidatorIntegrationTest(unittest.TestCase):
                 self.assertEqual(result.returncode, expected_code)
                 self.assertNotIn("Error: Invalid schema", result.stdout)
                 self.assertNotIn("Traceback", result.stderr)
+
+
+class SchemaReferenceResolutionTest(unittest.TestCase):
+    def test_resolves_any_git_ref_not_only_main(self):
+        for ref in (
+            "main",
+            "apache-ossie-0.3.0-incubating",
+            "apache-ossie-0.3.0-incubating-rc1",
+        ):
+            uri = f"https://raw.githubusercontent.com/apache/ossie/{ref}/core-spec/ossie-schema.json"
+            with self.subTest(ref=ref):
+                _retrieve_local_schema(uri)
+
+    def test_canonical_id_form_still_resolves(self):
+        _retrieve_local_schema("https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json")
+
+    def test_still_rejects_a_foreign_repository(self):
+        from referencing.exceptions import NoSuchResource
+
+        with self.assertRaises(NoSuchResource):
+            _retrieve_local_schema("https://raw.githubusercontent.com/apache/airflow/main/core-spec/ossie-schema.json")
+
+    def test_still_rejects_a_ref_containing_a_slash(self):
+        """A branch like "release/0.3" is out of scope for this resolver.
+
+        The first path segment is misread as the whole ref, leaving a dummy
+        leading component in the path. This must fail closed with
+        NoSuchResource, not crash with FileNotFoundError.
+        """
+        from referencing.exceptions import NoSuchResource
+
+        with self.assertRaises(NoSuchResource):
+            _retrieve_local_schema("https://raw.githubusercontent.com/apache/ossie/release/0.3/core-spec/ossie-schema.json")
 
 
 if __name__ == "__main__":

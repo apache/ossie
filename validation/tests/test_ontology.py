@@ -28,30 +28,26 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
 
 _REPO = Path(__file__).parents[2]
+
+_VALIDATE_PATH = Path(__file__).parents[1] / "validate.py"
+_SPEC = spec_from_file_location("ossie_validate_for_ontology", _VALIDATE_PATH)
+assert _SPEC is not None and _SPEC.loader is not None
+_VALIDATE = module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_VALIDATE)
 
 
 @pytest.fixture
 def ontology_validator() -> Draft202012Validator:
-    core = json.loads((_REPO / "core-spec/ossie-schema.json").read_text())
     ontology = json.loads((_REPO / "ontology/ontology.json").read_text())
-    Draft202012Validator.check_schema(core)
     Draft202012Validator.check_schema(ontology)
-    resource = Resource.from_contents(core)
-    # Resolve both the core schema's canonical ID and the retrieval URL used by
-    # ontology references locally. Registry never fetches over HTTP.
-    registry = Registry().with_resources(
-        [
-            (core["$id"], resource),
-            (
-                "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json",
-                resource,
-            ),
-        ]
-    )
-    return Draft202012Validator(ontology, registry=registry)
+    # Reuse valiadate.py's own registry instead of a second, hardcoded one: it
+    # resolves any ref (a branch or a release tag) through _retrieve_local_schema,
+    # so this fixture does not fo stale the moment ontology.jsn's refs are
+    # pinned to a release tag instead of "main" (#1057).
+
+    return Draft202012Validator(ontology, registry=_VALIDATE._SCHEMA_REGISTRY)
 
 
 def _ontology(semantic_model: object) -> dict:
@@ -130,12 +126,6 @@ def test_flights_embedded_models_validate_as_core_documents(ontology_validator):
 
 
 # --- Standalone mapping documents -------------------------------------------
-
-_VALIDATE_PATH = Path(__file__).parents[1] / "validate.py"
-_SPEC = spec_from_file_location("ossie_validate_for_ontology", _VALIDATE_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-_VALIDATE = module_from_spec(_SPEC)
-_SPEC.loader.exec_module(_VALIDATE)
 
 _ONTOLOGY_RAW_URL = "https://raw.githubusercontent.com/apache/ossie/main/ontology/ontology.json"
 
@@ -217,7 +207,8 @@ def test_unavailable_referenced_ontology_is_validation_error(offline, mapping_sc
     monkeypatch.setattr(Path, "read_text", fail_ontology_read)
 
     errors = _VALIDATE.validate_schema(_mapping_document(), mapping_schema)
-    expected_ref = f"{_ONTOLOGY_RAW_URL}#/$defs/ConceptMapping"
+
+    expected_ref = mapping_schema["properties"]["concept_mappings"]["items"]["$ref"]
 
     assert errors == [f"[Schema] Cannot resolve schema reference: {expected_ref}"]
 

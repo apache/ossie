@@ -146,6 +146,8 @@ refuses to package a commit where any of these machine-readable versions differs
 - `core-spec/ossie-schema.json`
 - `ontology/ontology.json` and `ontology/mapping.json`
 
+Also replace `main` with this release's tag (apache-ossie-<version>-incubating) in the four `$ref` URLs in `ontology/ontology.json` (lines near `AIContext` and the top-level schema ref) and `ontology/mapping.json` (the `ConceptMapping` and `nonportable_extensions` refs), so a released copy of these files keeps pointing at the commit it shipped with instead of a moving branch.
+
 It also refuses to sign a development or pre-release version such as `0.3.0.dev0`. Only an
 unsigned dry run (`-s`) accepts one.
 
@@ -269,7 +271,14 @@ problem, tag `rc2`, rebuild, replace the files in ATR and start again from round
 ### 9. After the release
 
 1. On `main`, move to the next development version (for example `0.4.0.dev0`) in the files
-   listed in step 2.
+   listed in step 2, **and in the same pull request** put `main` back in the four `$ref`
+   URLs in `ontology/ontology.json` and `ontology/mapping.json` that step 2 pinned to this
+   release's tag. Otherwise `main` keeps referencing the released schema after the version
+   moves on, and any tool that fetches those refs (for example an editor using the
+   `yaml-language-server` headers in `examples/`) rejects every embedded `semantic_model`
+   on `main` with a message like `'0.3.0' was expected`, since the released core schema's
+   `version` is `const: "0.3.0"`. `validate.py` would not catch this: it resolves any ref
+   to the local checkout regardless of what the URL says, so CI stays green either way.
 2. Record the release in `core-spec/spec.md` (version history) and `docs/index.md` (latest
    released version).
 3. Once a newer release supersedes this one, archive it in ATR (*Archive release* on its
