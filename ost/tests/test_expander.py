@@ -707,6 +707,10 @@ def test_other_date_parts_are_unchanged(expression: str) -> None:
             "DATEDIFF(WEEK, hiredate, DATE '1981-02-23')",
             "DATE_DIFF('WEEK', DATE_TRUNC('WEEK', hiredate), DATE_TRUNC('WEEK', CAST('1981-02-23' AS DATE)))",
         ),
+        (
+            "DATEDIFF(isoweek, hiredate, DATE '1981-02-23')",
+            "DATE_DIFF('WEEK', DATE_TRUNC('WEEK', hiredate), DATE_TRUNC('WEEK', CAST('1981-02-23' AS DATE)))",
+        ),
     ],
 )
 def test_datediff_week_counts_monday_boundaries(expression: str, expected: str) -> None:
@@ -759,6 +763,47 @@ datasets:
     result = expand("SELECT AGG(weeks_to_monday) AS weeks_to_monday FROM m.staff", catalog)
     assert "DATE_TRUNC('WEEK', hiredate)" in result
     assert "DATE_TRUNC('WEEK', CAST('1981-02-23' AS DATE))" in result
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("DATE_DIFF('week', hiredate, DATE '1981-02-23')", "DATE_DIFF('WEEK', hiredate, CAST('1981-02-23' AS DATE))"),
+        ("DATEDIFF('week', hiredate, DATE '1981-02-23')", "DATE_DIFF('WEEK', hiredate, CAST('1981-02-23' AS DATE))"),
+        ("DATEDIFF(\"week\", hiredate, DATE '1981-02-23')", "DATE_DIFF('WEEK', hiredate, CAST('1981-02-23' AS DATE))"),
+        ("DATEDIFF(w, hiredate, DATE '1981-02-23')", "DATE_DIFF('W', hiredate, CAST('1981-02-23' AS DATE))"),
+        ("DATEDIFF(W, hiredate, DATE '1981-02-23')", "DATE_DIFF('WEEK', hiredate, CAST('1981-02-23' AS DATE))"),
+    ],
+)
+def test_duckdb_week_spellings_count_whole_weeks(expression: str, expected: str) -> None:
+    # DuckDB's own spellings keep DuckDB's count of whole 7-day spans, as
+    # its spellings of DAYOFWEEK keep DuckDB's numbering, also when the
+    # expansion is expanded again.
+    result = expand(f"SELECT {expression} AS x FROM m.staff", staff_catalog())
+    assert f"  {expected} AS x\n" in result
+    assert "DATE_TRUNC" not in expand(result, staff_catalog())
+
+
+@pytest.mark.parametrize(
+    "part, arguments, truncated",
+    [
+        ("week", "NULL, hiredate", False),
+        ("week", "hiredate, NULL", False),
+        ("week", "(NULL), hiredate", False),
+        ("isoweek", "NULL, hiredate", False),
+        ("week", "CAST(NULL AS DATE), hiredate", True),
+    ],
+)
+def test_datediff_week_with_a_null_argument_is_null(part: str, arguments: str, truncated: bool) -> None:
+    # DuckDB cannot choose a DATE_TRUNC for an untyped NULL, and the
+    # result is NULL whether or not the arguments are truncated.
+    sql = expand(f"SELECT DATEDIFF({part}, {arguments}) AS x FROM m.staff", staff_catalog())
+    assert ("DATE_TRUNC" in sql) == truncated
+    assert expand(sql, staff_catalog()) == sql
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA scott")
+        db.execute("CREATE TABLE scott.emp AS SELECT DATE '1981-02-22' AS hiredate")
+        assert db.execute(sql).fetchall() == [(None,)]
 
 
 def test_dayofweek_in_a_metric_is_the_iso_day_number() -> None:
