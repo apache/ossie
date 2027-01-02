@@ -559,6 +559,7 @@ def test_join_that_evaluates_measures_keeps_its_results(catalog, connection):
         ("SUM(COALESCE(AGG(e.sum_comm), 100)) OVER ()", 2400),
         ("SUM(COALESCE(MEASURE(e.sum_comm), 100)) OVER ()", 2400),
         ("SUM((AGG(e.sum_sal))) FILTER (WHERE e.deptno <> 30) OVER ()", 19625),
+        ("SUM(AGG(e.sum_sal) FILTER (WHERE e.job = 'CLERK')) OVER ()", 4150),
     ],
 )
 def test_window_over_evaluated_measure_in_join(window, total, catalog, connection):
@@ -1150,3 +1151,90 @@ def test_measure_join_keeps_valid_group_by_positions(select, position, expected,
     )
 
     assert connection.execute(expand(query, catalog)).fetchall() == expected
+
+
+DEPT_JOIN = "JOIN scott_model.dept d ON e.deptno = d.deptno"
+
+
+@pytest.mark.parametrize(
+    ("measure", "predicate", "empty"),
+    [
+        ("e.sum_sal", "d.loc = 'DALLAS'", None),
+        ("e.avg_sal", "e.job = 'CLERK' OR d.loc = 'CHICAGO'", None),
+        # The join repeats each department. It counts once if any of its rows passes.
+        ("d.dept_count", "e.sal > 2900", 0),
+    ],
+)
+def test_filter_on_agg_in_join_is_where_that_keeps_every_group(measure, predicate, empty, catalog, connection):
+    # For each group that WHERE p keeps, AGG(m) FILTER (WHERE p) has the
+    # value of AGG(m) under WHERE p. A group in which no row satisfies p
+    # has the empty-input value of m's aggregate (Section 8.1).
+    query = f"SELECT e.job, AGG({measure}){{}} FROM scott_model.emp e {DEPT_JOIN} {{}} GROUP BY e.job"
+    filtered = dict(connection.execute(expand(query.format(f" FILTER (WHERE {predicate})", ""), catalog)).fetchall())
+    where = dict(connection.execute(expand(query.format("", f"WHERE {predicate}"), catalog)).fetchall())
+    jobs = ["ANALYST", "CLERK", "MANAGER", "PRESIDENT", "SALESMAN"]
+    assert 0 < len(where) < len(jobs)
+    assert filtered == dict.fromkeys(jobs, empty) | where
+
+
+@pytest.mark.parametrize("join", ["", DEPT_JOIN])
+def test_filter_on_agg_applies_to_each_aggregate_of_the_measure(join, catalog, connection):
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: emp
+    source: scott.emp
+    primary_key: [empno]
+    metrics:
+      - name: mean_sal
+        expression:
+          sql: SUM(sal) / COUNT(*)
+      - name: clerk_sal
+        expression:
+          sql: SUM(sal) FILTER (WHERE job = 'CLERK')
+""",
+    )
+    query = (
+        "SELECT e.deptno, AGG(e.mean_sal) FILTER (WHERE e.sal > 1000), AGG(e.clerk_sal) FILTER (WHERE e.sal > 1000) "
+        f"FROM m.emp e {join} GROUP BY e.deptno ORDER BY e.deptno"
+    )
+    reference = (
+        "SELECT deptno, SUM(sal) FILTER (WHERE sal > 1000) / COUNT(*) FILTER (WHERE sal > 1000), "
+        "SUM(sal) FILTER (WHERE job = 'CLERK' AND sal > 1000) FROM scott.emp GROUP BY deptno ORDER BY deptno"
+    )
+    assert connection.execute(expand(query, catalog)).fetchall() == connection.execute(reference).fetchall()
+
+
+def test_filter_on_agg_leaves_a_window_function_of_the_measure_unchanged(catalog, connection):
+    # The window function sums the filtered payrolls of departments 10 and
+    # 20. Its own FILTER reads a grouping key, not the rows.
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: emp
+    source: scott.emp
+    metrics:
+      - name: other_sal
+        expression:
+          sql: SUM(SUM(sal)) FILTER (WHERE deptno <> 30) OVER ()
+""",
+    )
+    query = "SELECT deptno, AGG(other_sal) FILTER (WHERE job = 'CLERK') FROM m.emp GROUP BY deptno ORDER BY deptno"
+    assert connection.execute(expand(query, catalog)).fetchall() == [(10, 3200), (20, 3200), (30, 3200)]
+
+
+@pytest.mark.parametrize("join", ["", DEPT_JOIN])
+@pytest.mark.parametrize(
+    "predicate",
+    ["AGG(e.emp_count) > 1", "MAX(e.sal) > 1000", "ROW_NUMBER() OVER (ORDER BY e.empno) = 1"],
+)
+def test_filter_on_agg_rejects_an_aggregate_or_window_function(predicate, join, catalog):
+    query = f"SELECT AGG(e.sum_sal) FILTER (WHERE {predicate}) FROM scott_model.emp e {join}"
+    with pytest.raises(ValueError, match="aggregate or window function in the FILTER of AGG"):
+        expand(query, catalog)

@@ -826,7 +826,7 @@ def _measure_calls(select: exp.Select) -> Iterator[tuple[exp.Expression, exp.Exp
 
 
 def _evaluate_measure(node: exp.Expression, ref: exp.Expression, alias: str, measures: Measures) -> exp.Expression:
-    """Replace AGG(m) with its expression on a single relation."""
+    """Replace AGG(m), with its FILTER clause if it has one, with its expression on a single relation."""
     expression = None
     if isinstance(ref, exp.Column) and ref.table.lower() in ("", alias):
         expression = measures.get(ref.name.lower())
@@ -834,7 +834,54 @@ def _evaluate_measure(node: exp.Expression, ref: exp.Expression, alias: str, mea
         raise ValueError(f"unknown measure {ref.sql(dialect=Sql)}")
     if isinstance(expression, ValueError):
         raise expression
-    return node.replace(_substitute(node, expression))
+    predicate = _filter_predicate(node)
+    if predicate is None:
+        return node.replace(_substitute(node, expression))
+    return node.parent.replace(_substitute(node.parent, _with_filter(expression, predicate)))
+
+
+def _filter_predicate(node: exp.Expression) -> exp.Expression | None:
+    """Return ``p`` if ``node``, an ``AGG(m)``, is the aggregate of ``AGG(m) FILTER (WHERE p)``."""
+    clause = node.parent
+    if not isinstance(clause, exp.Filter) or node.arg_key != "this":
+        return None
+    predicate = clause.expression.this
+    # As in WHERE, the predicate reads rows: it has no aggregate and no
+    # window function. In a join, "joined" projects the predicate, and a
+    # SELECT list would accept a window function.
+    if any(isinstance(n, (exp.AggFunc, exp.Window)) or _measure_ref(n) is not None for n in walk_in_scope(predicate)):
+        raise ValueError(f"aggregate or window function in the FILTER of {node.sql(dialect=Sql)}")
+    return predicate
+
+
+def _with_filter(expression: exp.Expression, predicate: exp.Expression) -> exp.Expression:
+    """Return a copy of a measure's expression whose aggregates also require ``predicate``.
+
+    ``AGG(m) FILTER (WHERE p)`` removes the rows that fail ``p`` from the
+    input of ``m`` (spec Section 8.1), so each aggregate of ``m`` gets
+    ``FILTER (WHERE p)``, or ``p`` in addition to its own FILTER. A
+    window function, with or without a FILTER of its own, is unchanged:
+    it reads the results of the aggregates, not the rows.
+    """
+    expression = expression.copy()
+    for aggregate in [n for n in walk_in_scope(expression) if isinstance(n, exp.AggFunc)]:
+        while isinstance(aggregate.parent, (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)) and aggregate.arg_key == "this":
+            aggregate = aggregate.parent
+        clause = aggregate.parent if isinstance(aggregate.parent, exp.Filter) and aggregate.arg_key == "this" else None
+        function = clause or aggregate
+        if isinstance(function.parent, exp.Window) and function.arg_key == "this":
+            continue
+        if clause is not None:
+            where = clause.expression
+            where.set("this", exp.and_(where.this, predicate.copy()))
+        else:
+            filtered = exp.Filter(expression=exp.Where(this=predicate.copy()))
+            if aggregate is expression:
+                expression = filtered
+            else:
+                aggregate.replace(filtered)
+            filtered.set("this", aggregate)
+    return expression
 
 
 def _pivot_columns(pivot: exp.Pivot) -> Iterator[exp.Column]:
@@ -927,8 +974,11 @@ def _is_measure_aggregate(node: exp.AggFunc, keys: list[exp.Expression], key_nam
     if not any(_measure_ref(operand) is not None for operand in walk_in_scope(node)):
         return False
 
-    # A measure or a complete grouping expression already has a value per group.
+    # A measure, with its FILTER clause if it has one, or a complete
+    # grouping expression already has a value per group.
     def grouped_value(operand: exp.Expression) -> bool:
+        if isinstance(operand, exp.Filter):
+            operand = operand.this
         return _measure_ref(operand) is not None or operand in keys
 
     for operand in walk_in_scope(function, prune=grouped_value):
@@ -1004,7 +1054,7 @@ def _expand_join(
             raise ValueError("view expander does not support a join of a subquery with measures yet")
         if not dataset.primary_key:
             raise ValueError(f"dataset {dataset.name} has no primary key")
-        calls.append((node, alias, dataset, expression))
+        calls.append((node, alias, dataset, expression, _filter_predicate(node)))
 
     # The grouping keys, and their names in "joined".
     group = select.args.get("group")
@@ -1082,8 +1132,10 @@ def _expand_join(
             joined_items.append(exp.alias_(exp.column(column, alias), name))
         return projected[key]
 
+    # The name in "joined" of the predicate of each FILTER clause.
+    filters: dict[exp.Expression, str] = {}
     subqueries = []
-    for node, alias, dataset, expression in calls:
+    for node, alias, dataset, expression, predicate in calls:
         primary_key = [_primary_key_field(dataset, key) for key in dataset.primary_key]
         if len(primary_key) == 1:
             k = [project(alias, primary_key[0], f"{alias}_k")]
@@ -1102,6 +1154,15 @@ def _expand_join(
                 condition,
                 exp.NullSafeEQ(this=exp.column(name, "j"), expression=exp.column(name, spine_alias)),
             )
+        if predicate is not None:
+            # "joined" evaluates the predicate on each row of the query, so
+            # the subquery keeps only the rows that satisfy it.
+            if predicate not in filters:
+                filters[predicate] = name = find_new_name(taken, f"f{len(filters) + 1}")
+                taken.add(name)
+                joined_items.append(exp.alias_(predicate.copy(), name))
+            condition = exp.And(this=condition, expression=exp.column(filters[predicate], "j"))
+            node = node.parent
         inner = (
             exp.select(*inner_items)
             .from_(exp.alias_(exp.to_table(joined_name), "j", table=True))

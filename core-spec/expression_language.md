@@ -258,7 +258,7 @@ Every aggregate function except `AGG` must support a postfix `FILTER (WHERE <pre
 <aggregate_function>(<args>) FILTER (WHERE <predicate>)
 ```
 
-In this version, `AGG` takes no `FILTER` clause (see [Measure Evaluation: `AGG`](#measure-evaluation-agg)).
+In `OSSIE_SQL_2026` metric expressions, `AGG` takes no `FILTER` clause (see [Measure Evaluation: `AGG`](#measure-evaluation-agg)). The use of `FILTER` with `AGG` in Layer 2 queries is defined in the [Relational Query Interface](relational_semantics.md), Section 6.
 
 The clause has the semantics of the SQL:2003 `<filter clause>` (optional feature T612): the aggregate considers only the rows for which `<predicate>` succeeds. `FILTER` is applied to the aggregate's input, not as a query `WHERE`, so it never removes output groups. A converter or engine MUST NOT rewrite an intrinsic `FILTER` predicate into a query-level `WHERE` clause when doing so would change group membership.
 
