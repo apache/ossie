@@ -367,6 +367,8 @@ class SpecToOssieConverter:
         semantic_model: SemanticModel,
         container: Concept,
         lm_spec: OssieLinkMapping,
+        level: int = 1,
+        prefix: tuple[Concept, ...] = (),
     ) -> LinkMapping:
         relationship: Relationship | None = None
         if lm_spec.relationship is not None:
@@ -376,6 +378,22 @@ class SpecToOssieConverter:
                     f"LinkMapping references unknown relationship "
                     f"'{container.name}.{lm_spec.relationship}' in ontology '{model.name}'."
                 )
+            # A link mapping names a relationship whose arity is its level, and whose
+            # tuple extends its parent's. An unnamed node passes its parent's tuple on,
+            # as in validate.py.
+            if relationship.arity != level:
+                raise ValueError(
+                    f"LinkMapping names relationship '{relationship.full_name}' of arity "
+                    f"{relationship.arity} at level {level} in ontology '{model.name}'."
+                )
+            # The mapped concept fills the first role, even of an inherited relationship.
+            signature = (container, *relationship.signature[1:])
+            if any(not _related_through_extends(have, role) for have, role in zip(prefix, signature[: len(prefix)], strict=True)):
+                raise ValueError(
+                    f"LinkMapping relationship '{relationship.full_name}' does not extend the parent tuple "
+                    f"({', '.join(c.name for c in prefix)}) in ontology '{model.name}'."
+                )
+            prefix = signature
         # The object_mapping describes the last role of this relationship.
         # Children name further relationships of the mapped concept, not of
         # that target, so they keep ``container``.
@@ -384,7 +402,8 @@ class SpecToOssieConverter:
         children: list[LinkMapping] | None = None
         if lm_spec.children is not None:
             children = [
-                self._convert_link_mapping(model, ontology, semantic_model, container, child) for child in lm_spec.children
+                self._convert_link_mapping(model, ontology, semantic_model, container, child, level + 1, prefix)
+                for child in lm_spec.children
             ]
         return LinkMapping(object_mapping=object_mapping, relationship=relationship, children=children)
 
@@ -646,3 +665,11 @@ def _convert_metric(m: OssieMetric) -> Metric:
         nonportable_extensions=[_convert_custom_extension(ce) for ce in m.nonportable_extensions or []],
         datatype=DataType(m.datatype.value) if m.datatype is not None else None,
     )
+
+
+def _related_through_extends(left: Concept, right: Concept) -> bool:
+    """The same concept, or one extends the other. Any relates to every entity type (ontology.md, Extends)."""
+    if "Any" in (left.name, right.name):
+        other = right if left.name == "Any" else left
+        return other.name == "Any" or other.is_entity_type
+    return left is right or OntologyReasoner.in_subtype_closure(left, right) or OntologyReasoner.in_subtype_closure(right, left)

@@ -1840,3 +1840,74 @@ def test_three_level_link_mapping_binds_the_mapped_concepts_relationships(tmp_pa
     sold, returned = _item_link_leaves(reparsed)
     assert sold.relationship.full_name == "Item.sold_in_for"
     assert returned.relationship.full_name == "Item.returned_in_for"
+
+
+def _item_metrics_document(tmp_path: Path) -> dict:
+    return yaml.safe_load(_item_metrics_spec(tmp_path).read_text())
+
+
+def _item_link_root(document: dict) -> dict:
+    return document["ontology_mappings"][0]["concept_mappings"][0]["link_mappings"][0]
+
+
+def _add_item_relationship(document: dict, name: str, players: list[str]) -> None:
+    item = next(concept for concept in document["concepts"] if concept["name"] == "Item")
+    verbalization = " ".join(f"{{{player}}}" for player in players)
+    item["relationships"].append(
+        {"name": name, "roles": [{"concept": player} for player in players], "verbalizes": [f"{{Item}} {name} {verbalization}"]}
+    )
+
+
+def _parse_document(tmp_path: Path, document: dict):
+    path = tmp_path / "changed.yaml"
+    path.write_text(yaml.safe_dump(document))
+    return OssieParser().parse(path)
+
+
+@pytest.mark.parametrize(
+    ("depth", "relationship", "arity"),
+    [(1, "active_in", 2), (2, "sold_in_for", 3), (3, "active_in", 2)],
+)
+def test_link_mapping_rejects_a_relationship_named_at_another_level(tmp_path: Path, depth: int, relationship: str, arity: int):
+    """The level of a link mapping must coincide with the arity of its relationship (ontology.md)."""
+    document = _item_metrics_document(tmp_path)
+    node = _item_link_root(document)
+    for _ in range(depth - 1):
+        node = node["children"][0]
+    node["relationship"] = relationship
+
+    with pytest.raises(ValueError, match=rf"'Item\.{relationship}' of arity {arity} at level {depth}"):
+        _parse_document(tmp_path, document)
+
+
+def test_link_mapping_rejects_a_child_that_does_not_extend_its_parent(tmp_path: Path):
+    """Below active_in, a child names a longer tuple that starts with (Item, Store)."""
+    document = _item_metrics_document(tmp_path)
+    _add_item_relationship(document, "sold_for_in", ["Amount", "Store"])
+    _item_link_root(document)["children"][0]["children"][0]["relationship"] = "sold_for_in"
+
+    with pytest.raises(ValueError, match=r"'Item\.sold_for_in' does not extend the parent tuple \(Item, Store\)"):
+        _parse_document(tmp_path, document)
+
+
+@pytest.mark.parametrize(
+    ("parent_player", "child_player"),
+    [("Store", "Any"), ("Store", "Outlet"), ("Outlet", "Store")],
+)
+def test_link_mapping_child_may_name_a_related_concept_in_the_parent_position(
+    tmp_path: Path, parent_player: str, child_player: str
+):
+    """As in validate.py, a role related to the parent's object through extends, or Any, extends the tuple."""
+    document = _item_metrics_document(tmp_path)
+    document["concepts"].append({"name": "Outlet", "type": "EntityType", "extends": ["Store"]})
+    _add_item_relationship(document, "active_at", [parent_player])
+    _add_item_relationship(document, "sold_via_for", [child_player, "Amount"])
+    parent = _item_link_root(document)["children"][0]
+    parent["relationship"] = "active_at"
+    parent["object_mapping"]["concept"] = parent_player
+    parent["children"][0]["relationship"] = "sold_via_for"
+
+    model = _parse_document(tmp_path, document)
+
+    sold, _returned = _item_link_leaves(model)
+    assert sold.relationship.full_name == "Item.sold_via_for"
