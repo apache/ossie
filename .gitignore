@@ -37,3 +37,9 @@ core-spec/grammar/**/OssieExpression*.py
 core-spec/grammar/**/*.java
 core-spec/grammar/**/*.interp
 core-spec/grammar/**/*.tokens
+
+# IntelliJ IDEA
+.idea/*
+!.idea/icon.svg
+*.iml
+*.iws
