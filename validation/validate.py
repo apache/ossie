@@ -2057,9 +2057,10 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
 
     Vendor syntax the grammar has no token or rule for is rejected as well:
     `x::type` casts, `?` / `:name` / `@name` parameters, `ARRAY[...]`, `[...]`
-    and `x[i]` subscripts, `{...}` literals, `LIKE ... ESCAPE`, and a `*` or
-    `t.*` outside a function call, so `COUNT(*)` stays valid while a bare `*` or
-    `t.*` expression does not. sqlglot parses `x::type` to the same Cast as
+    and `x[i]` subscripts, `{...}` literals, `LIKE ... ESCAPE`, the `<=>` and
+    `DIV` operators, `COLLATE` as an operator or in a cast target type, and a
+    `*` or `t.*` outside a function call, so `COUNT(*)` stays valid while a bare
+    `*` or `t.*` expression does not. sqlglot parses `x::type` to the same Cast as
     `CAST(x AS type)`, `ARRAY[1]` to the same Array as `ARRAY(1)` and `{...}` to
     the same Struct as `STRUCT(...)`, and the grammar accepts the function-call
     forms as `name(args)`, so `::`, `[` and `{` are found in *text*'s tokens.
@@ -2157,12 +2158,17 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
     # SQLGlot also builds NullSafeEQ for IS NOT DISTINCT FROM. Read the
     # original spelling since token names vary and quoted text loses its delimiters.
     if text is not None and any(text[t.start : t.end + 1] == "<=>" for t in tokens):
-        return f"[SQL] {context}: <=> is not part of OSSIE_SQL_2026, use IS NOT DISTINCT FROM"
+        return f"[SQL] {context}: <=> is not part of OSSIE_SQL_2026; write IS NOT DISTINCT FROM"
 
     # COLLATE(x, y) is a regular call in the grammar. Only the call has
     # a function name position, even when the operator has a parenthesized RHS.
     if any("start" not in node.meta for node in tree.find_all(exp.Collate)):
         return f"[SQL] {context}: the COLLATE operator is not part of OSSIE_SQL_2026"
+
+    # SQLGlot reads CAST(x AS VARCHAR COLLATE c) as a type with a collation,
+    # so no Collate node is built. The grammar's dataType has no COLLATE.
+    if any(node.args.get("collate") is not None for node in tree.find_all(exp.DataType)):
+        return f"[SQL] {context}: COLLATE in a cast target type is not part of OSSIE_SQL_2026"
 
     # The grammar's dataType allows at most precision and scale. SQLGlot
     # parses TRY_CAST, SAFE_CAST and CONVERT(x, type) into a Cast too, with

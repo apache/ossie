@@ -1636,7 +1636,7 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
 @pytest.mark.parametrize(
     ("expression", "detail"),
     [
-        ("x <=> y", "<=>"),
+        ("x <=> y", "<=> is not part of OSSIE_SQL_2026; write IS NOT DISTINCT FROM"),
         ("COALESCE(x /* gap */ <=> NULL, FALSE)", "<=>"),
         ("x DIV y", "DIV"),
         ("SUM(x dIv /* gap */ (y + 1))", "DIV"),
@@ -1644,6 +1644,10 @@ def test_star_arguments_and_quoted_double_colons_stay_portable(expression: str) 
         ("LOWER(x) COLLATE (y)", "COLLATE"),
         ("COLLATE(x, y) COLLATE z", "COLLATE"),
         ('x COLLATE "C"', "COLLATE"),
+        ("CAST(x AS VARCHAR COLLATE nocase)", "COLLATE in a cast target type"),
+        ('CAST(x AS VARCHAR(10) COLLATE "C")', "COLLATE in a cast target type"),
+        ("UPPER(CAST(x AS TEXT COLLATE nocase)) = 'A'", "COLLATE in a cast target type"),
+        ("CAST(x AS VARCHAR) COLLATE nocase", "the COLLATE operator"),
     ],
 )
 def test_portable_vendor_operators_rejected(expression: str, detail: str) -> None:
@@ -1703,6 +1707,9 @@ def test_portable_operator_spelling_controls(expression: str) -> None:
         "COLLATE(x, y)",
         '"COLLATE"(x,y)',
         "COLLATE(x, y) = z",
+        "CAST(x AS VARCHAR)",
+        "CAST(COLLATE(x, y) AS VARCHAR)",
+        "CAST(collate AS VARCHAR(10))",
         "x /* <=> DIV COLLATE */ + y",
         "'<' || '<=>'",
         '"<=>"',
