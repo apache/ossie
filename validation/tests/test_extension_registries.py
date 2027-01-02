@@ -17,8 +17,8 @@
 
 """Pin the token order of the registries in extensions/.
 
-dialects.md and vendors.md list their tokens alphabetically (ASCII order) so a
-new entry has one obvious place to go and merges do not conflict on a shared
+nonportable_dialects.md, spatial_indexes.md and vendors.md list their tokens alphabetically
+(ASCII order) so a new entry has one obvious place to go and merges do not conflict on a shared
 append position. These tests fail when a row is added out of order.
 """
 
@@ -32,6 +32,7 @@ _EXTENSIONS = Path(__file__).parents[2] / "extensions"
 # (file, heading of the section whose table is the registry)
 _REGISTRIES = [
     ("nonportable_dialects.md", "## Known dialects"),
+    ("spatial_indexes.md", "## Known spatial indexes"),
     ("vendors.md", "## Known vendors"),
 ]
 

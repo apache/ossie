@@ -28,6 +28,7 @@ Semantic models are standalone documents. `version` and the model properties are
 - [`minimal.yaml`](minimal.yaml) and [`minimal.json`](minimal.json) contain the same small semantic model in YAML and JSON. The model has one dataset, one field, one primary key, and one model-scoped metric.
 - [`tpcds_semantic_model.yaml`](tpcds_semantic_model.yaml) is a complete semantic model for TPC-DS.
 - [`renamed_fields.yaml`](renamed_fields.yaml) shows a field whose semantic name differs from its source column name. Keys, relationships, and metric expressions use the field name.
+- [`spatial.yaml`](spatial.yaml) shows spatial fields: a geography of polygons with an SRID, a geometry of points with a named CRS, and an H3 cell.
 
 ## Ontology and mappings
 
