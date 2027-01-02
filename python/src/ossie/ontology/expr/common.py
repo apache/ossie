@@ -41,11 +41,12 @@ class AggMethod(str, Enum):  # noqa: UP042
 
 
 class ScalarFunction(str, Enum):  # noqa: UP042
-    """The core spec's Basic Math functions (expression_language.md), by their canonical names."""
+    """Scalar functions (expression_language.md), by their canonical names."""
 
     ABS = "ABS"
     CEIL = "CEIL"
     FLOOR = "FLOOR"
+    LENGTH = "LENGTH"
     MOD = "MOD"
     ROUND = "ROUND"
     SIGN = "SIGN"
@@ -74,6 +75,7 @@ _SCALAR_FUNCTION_ARITY = {
     ScalarFunction.ABS: 1,
     ScalarFunction.CEIL: 1,
     ScalarFunction.FLOOR: 1,
+    ScalarFunction.LENGTH: 1,
     ScalarFunction.MOD: 2,
     ScalarFunction.ROUND: 2,
     ScalarFunction.SIGN: 1,

@@ -323,7 +323,7 @@ class FactRef(Atom):
 
 @acceptor
 class FunctionCall(Atom):
-    """A math function applied to values, `FLOOR(Trade.quantity * 100)`."""
+    """A scalar function applied to values, `FLOOR(Trade.quantity * 100)`."""
 
     def __init__(self, function: ScalarFunction, *args):
         self._function = function

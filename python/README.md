@@ -98,7 +98,7 @@ an AST by default. To keep formulas as raw text instead, pass the plain
 `SpecToOssieConverter` takes the same argument and defaults the same way.
 
 Formulas and mapping expressions may call `ABS`, `CEIL` (or `CEILING`), `FLOOR`,
-`MOD`, `ROUND`, `SIGN` and `TRUNC` (or `TRUNCATE`), as in
+`LENGTH`, `MOD`, `ROUND`, `SIGN` and `TRUNC` (or `TRUNCATE`), as in
 `ROUND(Trade.price * Trade.quantity, 2)`. Function names are upper case, like the
 keywords.
 
