@@ -78,6 +78,12 @@ def test_join_without_measures_executes(catalog, connection):
         "SELECT e.deptno, COUNT(*) AS emp_count FROM scott_model.emp e "
         "JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY e.deptno HAVING emp_count > 3",
         "SELECT d.* FROM scott_model.emp e JOIN scott.dept d ON e.deptno = d.deptno",
+        "SELECT d.dname, SUM(e.sal) FROM scott_model.dept d "
+        "LEFT JOIN scott_model.emp e JOIN scott_model.bonus b ON e.job = b.job AND b.comm = 200 "
+        "ON d.deptno = e.deptno GROUP BY d.dname",
+        "SELECT d.dname, SUM(e.sal) FROM scott_model.dept d "
+        "LEFT JOIN scott_model.emp e JOIN scott.bonus b ON e.job = b.job AND b.comm = 200 "
+        "ON d.deptno = e.deptno GROUP BY d.dname",
         'SELECT p.empno, p."10", d.dname FROM scott_model.emp PIVOT (SUM(sal) FOR deptno IN (10, 20)) AS p '
         "JOIN scott_model.dept d ON d.deptno = 10",
         "SELECT DISTINCT e.deptno, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno",
@@ -96,6 +102,29 @@ def test_field_only_joins_match_plain_sql(query, catalog, connection):
         assert actual == expected
     else:
         assert Counter(actual) == Counter(expected)
+
+
+def test_nested_join_on_a_view_keeps_the_inner_table(catalog, connection):
+    catalog.add_view("v_emp", "SELECT * FROM scott_model.emp")
+    query = (
+        "SELECT d.dname, SUM(e.sal) FROM scott_model.dept d "
+        "LEFT JOIN v_emp e JOIN scott_model.bonus b ON e.job = b.job AND b.comm = 200 "
+        "ON d.deptno = e.deptno GROUP BY d.dname HAVING d.dname = 'ACCOUNTING'"
+    )
+    sql = expand(query, catalog)
+    assert "JOIN scott.bonus" in sql
+    assert connection.execute(sql).fetchall() == [("ACCOUNTING", 2450)]
+
+
+def test_natural_join_sees_columns_of_a_nested_join(catalog, connection):
+    query = (
+        "SELECT COUNT(p.pname) FROM scott_model.dept d "
+        "LEFT JOIN scott_model.emp e JOIN scott_model.pet p ON e.empno = p.empno "
+        "ON d.deptno = e.deptno NATURAL JOIN (SELECT 'CAT' AS species) c"
+    )
+    sql = expand(query, catalog)
+    assert "ON TRUE" not in sql
+    assert connection.execute(sql).fetchall() == [(4,)]
 
 
 def test_pivot_evaluates_its_measure_before_the_join(catalog, connection):
@@ -827,6 +856,8 @@ def implicit_join_catalog():
         "SELECT a.k FROM m.a a JOIN (SELECT 10 AS m) b USING (m)",
         "SELECT a.k FROM (SELECT 10 AS m) b JOIN m.a a USING (m)",
         "SELECT a.k FROM m.a a NATURAL JOIN (SELECT 10 AS m) b",
+        "SELECT a.k FROM m.c x LEFT JOIN m.a a JOIN m.b b USING (m) ON x.k = a.k",
+        "SELECT a.k FROM m.c x LEFT JOIN m.a a NATURAL JOIN m.b b ON x.k = a.k",
     ],
 )
 def test_implicit_measure_join_keys_are_rejected(query, implicit_join_catalog):
@@ -847,6 +878,22 @@ def test_implicit_field_join_keys_use_model_columns(join, implicit_join_catalog,
     # JOIN of the model relations must compare only the shared field k.
     query = f"SELECT a.k, c.k FROM m.a a {join}"
     assert connection.execute(expand(query, implicit_join_catalog)).fetchall() == [(1, 1)]
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "NATURAL JOIN m.c c",
+        "JOIN m.c c USING (k)",
+    ],
+)
+def test_nested_implicit_join_uses_model_fields(inner, implicit_join_catalog, connection):
+    # Nested NATURAL JOIN of a and c would otherwise compare the physical
+    # source column m (10 vs 20) and drop the row.
+    query = f"SELECT a.k FROM m.b x LEFT JOIN m.a a {inner} JOIN m.b b ON b.k = c.k ON x.k = a.k"
+    sql = expand(query, implicit_join_catalog)
+    assert "NATURAL" not in sql
+    assert connection.execute(sql).fetchall() == [(1,)]
 
 
 @pytest.mark.parametrize(

@@ -454,7 +454,7 @@ def _replace_table(table: exp.Table, replacement: exp.Expression) -> exp.Express
         if replacement.args.get("when") or replacement.args.get("version"):
             raise ValueError(f"dataset {table.name} already specifies a time travel clause")
         replacement.set(key, clause)
-    for key in ("pivots", "sample"):
+    for key in ("pivots", "sample", "joins"):
         replacement.set(key, table.args.get(key))
     return table.replace(replacement)
 
@@ -553,7 +553,7 @@ def _expand_select(
 
     inputs = [(r, m) for r in relations if (m := _measures(r, catalog, ctes, outputs))]
     if joins:
-        _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
+        _expand_implicit_joins(select, relations, catalog, ctes, outputs)
     if not inputs or not _uses_measures(select, inputs, _known_columns(relations, catalog, ctes, outputs)):
         for relation in relations:
             _replace_dataset(relation, catalog)
@@ -720,7 +720,6 @@ def _binds_column(scope: Scope, column: exp.Column) -> bool:
 def _expand_implicit_joins(
     select: exp.Select,
     relations: list[exp.Expression],
-    inputs: list[tuple[exp.Expression, Measures]],
     catalog: Catalog,
     ctes: dict[str, exp.Expression],
     outputs: dict[int, _QueryOutput],
@@ -732,34 +731,64 @@ def _expand_implicit_joins(
     becomes USING (or ON TRUE), so undeclared physical source columns do
     not become additional join keys after expansion. For the same reason,
     a USING key must be a known column of both sides.
+
+    Nested joins live on the inner table (``a LEFT JOIN b JOIN c ON … ON …``).
+    Their keys are resolved first, and their output columns are part of the
+    outer join's left side. ``_expand_select`` only sees ``select.joins[].this``.
     """
-    measures = {id(relation): set(names) for relation, names in inputs}
-    left_measures = measures.get(id(relations[0]), set())
-    left_columns = _relation_columns(relations[0], catalog, ctes, outputs)
+    left_columns, left_measures = _implicit_join_output(relations[0], catalog, ctes, outputs)
     for join in select.args.get("joins") or []:
-        right_measures = measures.get(id(join.this), set())
-        right_columns = _relation_columns(join.this, catalog, ctes, outputs)
-        keys = {key.name.lower() for key in join.args.get("using") or []}
-        natural = join.method == "NATURAL"
-        resolved_natural = natural and left_columns is not None and right_columns is not None
-        if resolved_natural:
-            keys = left_columns & right_columns
-        elif natural and (left_measures or right_measures):
-            raise ValueError("view expander cannot resolve NATURAL JOIN keys with measures without known source columns")
-        if keys & (left_measures | right_measures):
-            raise ValueError("view expander does not support measures as join keys")
-        for side, columns in (("left", left_columns), ("right", right_columns)):
-            if columns is not None and (missing := sorted(keys - columns)):
-                raise ValueError(f"USING column {missing[0]} is not a column of the {side} side of the JOIN")
-        if resolved_natural:
-            join.set("method", None)
-            if keys:
-                join.set("using", [exp.to_identifier(key) for key in sorted(keys)])
-            else:
-                join.set("on", exp.true())
+        right_columns, right_measures = _implicit_join_output(join.this, catalog, ctes, outputs)
+        _resolve_implicit_join(join, left_columns, left_measures, right_columns, right_measures)
         if join.kind not in ("SEMI", "ANTI"):
             left_measures = left_measures | right_measures
             left_columns = None if left_columns is None or right_columns is None else left_columns | right_columns
+
+
+def _implicit_join_output(
+    relation: exp.Expression,
+    catalog: Catalog,
+    ctes: dict[str, exp.Expression],
+    outputs: dict[int, _QueryOutput],
+) -> tuple[set[str] | None, set[str]]:
+    """Resolve nested implicit joins on ``relation`` and return its output columns and measures."""
+    columns = _relation_columns(relation, catalog, ctes, outputs)
+    measures = set(_measures(relation, catalog, ctes, outputs))
+    for join in relation.args.get("joins") or []:
+        right_columns, right_measures = _implicit_join_output(join.this, catalog, ctes, outputs)
+        _resolve_implicit_join(join, columns, measures, right_columns, right_measures)
+        if join.kind not in ("SEMI", "ANTI"):
+            measures = measures | right_measures
+            columns = None if columns is None or right_columns is None else columns | right_columns
+    return columns, measures
+
+
+def _resolve_implicit_join(
+    join: exp.Join,
+    left_columns: set[str] | None,
+    left_measures: set[str],
+    right_columns: set[str] | None,
+    right_measures: set[str],
+) -> None:
+    """Resolve one NATURAL or USING join against the columns of both sides."""
+    keys = {key.name.lower() for key in join.args.get("using") or []}
+    natural = join.method == "NATURAL"
+    resolved_natural = natural and left_columns is not None and right_columns is not None
+    if resolved_natural:
+        keys = left_columns & right_columns
+    elif natural and (left_measures or right_measures):
+        raise ValueError("view expander cannot resolve NATURAL JOIN keys with measures without known source columns")
+    if keys & (left_measures | right_measures):
+        raise ValueError("view expander does not support measures as join keys")
+    for side, columns in (("left", left_columns), ("right", right_columns)):
+        if columns is not None and (missing := sorted(keys - columns)):
+            raise ValueError(f"USING column {missing[0]} is not a column of the {side} side of the JOIN")
+    if resolved_natural:
+        join.set("method", None)
+        if keys:
+            join.set("using", [exp.to_identifier(key) for key in sorted(keys)])
+        else:
+            join.set("on", exp.true())
 
 
 def _query_output(
@@ -1300,18 +1329,20 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
     """If ``relation`` is a relation of a model, replaces it with the dataset's source.
 
     A query source becomes a derived table, as the Dataset schema allows (core-spec/spec.md).
+    Nested joins live on the inner table (``a LEFT JOIN b JOIN c ON … ON …``),
+    so they are copied in ``_replace_table`` and the inner tables are replaced
+    here. ``_expand_select`` only sees ``select.joins[].this``.
     """
-    if not isinstance(relation, exp.Table):
-        return relation
-    dataset = catalog.dataset(relation)
-    if dataset is None:
-        return relation
-    alias = relation.args.get("alias")
-    if _computes_fields(dataset):
-        replacement = _dataset_fields(dataset, relation)
-    else:
-        replacement = _dataset_source(dataset, alias)
-    return _replace_table(relation, replacement)
+    if isinstance(relation, exp.Table) and (dataset := catalog.dataset(relation)) is not None:
+        alias = relation.args.get("alias")
+        if _computes_fields(dataset):
+            replacement = _dataset_fields(dataset, relation)
+        else:
+            replacement = _dataset_source(dataset, alias)
+        relation = _replace_table(relation, replacement)
+    for join in relation.args.get("joins") or []:
+        _replace_dataset(join.this, catalog)
+    return relation
 
 
 def _computes_fields(dataset: OssieDataset) -> bool:
