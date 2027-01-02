@@ -4746,7 +4746,7 @@ def expression_is_empty(expression: str) -> bool:
     if not SQLGLOT_AVAILABLE:
         return not expression.strip()
     try:
-        return all(statement is None for statement in sqlglot.parse(expression))
+        return not _statements(sqlglot.parse(expression))
     except Exception:
         return False
 

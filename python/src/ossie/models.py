@@ -17,9 +17,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import math
 import re
+import threading
 from collections import Counter
 from collections.abc import Iterator
 from enum import Enum
@@ -42,6 +45,11 @@ from pydantic import (
 
 from ossie._loading import UniqueKeyLoader, unique_json_object
 
+try:
+    import sqlglot
+except ImportError:
+    sqlglot = None  # type: ignore[assignment]
+
 _AI_CONTEXT_FIELDS = frozenset({"instructions", "synonyms", "examples"})
 _AI_CONTEXT_EXTRAS = TypeAdapter(dict[str, Any])
 
@@ -57,6 +65,64 @@ _NOT_STRING_KEY = "mapping key is not a string, which JSON cannot represent"
 _JSON_TYPES = (bool, int, float, str, dict, list)
 # Properties whose value is an open object of arbitrary JSON.
 _JSON_OBJECTS = frozenset({"data", "annotations"})
+
+_sqlglot_probe = threading.local()
+
+
+class _SqlglotProbeFilter(logging.Filter):
+    """Hold back sqlglot warnings while this thread probes an expression."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR:
+            return True
+        return not getattr(_sqlglot_probe, "depth", 0)
+
+
+if sqlglot is not None:
+    logging.getLogger("sqlglot").addFilter(_SqlglotProbeFilter())
+
+
+@contextlib.contextmanager
+def _quiet_sqlglot():
+    depth = getattr(_sqlglot_probe, "depth", 0)
+    _sqlglot_probe.depth = depth + 1
+    try:
+        yield
+    finally:
+        _sqlglot_probe.depth = depth
+
+
+def _expression_is_empty(expression: str) -> bool:
+    """Whether an expression holds nothing, matching `validate.expression_is_empty`.
+
+    Empty, whitespace, a comment, or only semicolons are empty. Without sqlglot,
+    only an empty or whitespace-only expression is.
+    """
+    if sqlglot is None:
+        return not expression.strip()
+    try:
+        with _quiet_sqlglot():
+            parsed = sqlglot.parse(expression)
+        return all(statement is None or isinstance(statement, sqlglot.exp.Semicolon) for statement in parsed)
+    except Exception:
+        return False
+
+
+def _reject_empty_expression(expression: str) -> str:
+    if _expression_is_empty(expression):
+        raise ValueError("expression is empty")
+    return expression
+
+
+def _reject_blank(expression: str) -> str:
+    if not expression.strip():
+        raise ValueError("expression is empty")
+    return expression
+
+
+NonEmptyExpression = Annotated[str, Field(min_length=1), AfterValidator(_reject_empty_expression)]
+# A dialect entry is opaque, so its comment syntax is unknown: only whitespace is empty.
+OpaqueExpression = Annotated[str, Field(min_length=1), AfterValidator(_reject_blank)]
 
 
 def _cyclic(path: str) -> ValueError:
@@ -351,7 +417,7 @@ class OssieDialectExpression(BaseModel):
 
     # Free-form; see OssieDialect for the well-known values.
     dialect: str = Field(min_length=1)
-    expression: str = Field(min_length=1)
+    expression: OpaqueExpression
 
 
 class OssieExpression(BaseModel):
@@ -360,7 +426,7 @@ class OssieExpression(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     # Primary, portable expression written in OSSIE_SQL_2026.
-    sql: str | None = Field(default=None, min_length=1)
+    sql: NonEmptyExpression | None = None
     nonportable_dialects: list[OssieDialectExpression] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
@@ -757,6 +823,7 @@ def _require_any(model: BaseModel, *names: str) -> None:
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 # The schema marks these lists `uniqueItems`.
 DistinctNames = Annotated[list[NonEmptyStr], AfterValidator(_distinct)]
+DistinctExpressions = Annotated[list[NonEmptyExpression], AfterValidator(_distinct)]
 
 
 class OssieConceptType(str, Enum):  # noqa: UP042
@@ -801,8 +868,8 @@ class OssieOntologyRelationship(BaseModel):
     description: str | None = None
     roles: list[OssieRole] | None = None
     multiplicity: OssieMultiplicity | None = None
-    derived_by: DistinctNames | None = None
-    requires: DistinctNames | None = None
+    derived_by: DistinctExpressions | None = None
+    requires: DistinctExpressions | None = None
     verbalizes: DistinctNames
     annotations: dict[str, Any] | None = None
     iri: NonEmptyStr | None = None
@@ -820,9 +887,9 @@ class OssieConceptComponent(BaseModel):
     type: OssieConceptType
     description: str | None = None
     extends: DistinctNames | None = None
-    derived_by: DistinctNames | None = None
+    derived_by: DistinctExpressions | None = None
     identify_by: DistinctNames | None = None
-    requires: DistinctNames | None = None
+    requires: DistinctExpressions | None = None
     relationships: DistinctlyNamed[OssieOntologyRelationship] | None = None
     annotations: dict[str, Any] | None = None
     iri: NonEmptyStr | None = None
@@ -843,7 +910,7 @@ class OssieReferentMapping(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     relationship: NonEmptyStr
-    expression: NonEmptyStr | None = None
+    expression: NonEmptyExpression | None = None
     referent_mappings: list[OssieReferentMapping] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
@@ -859,7 +926,7 @@ class OssieObjectMapping(BaseModel):
 
     concept: NonEmptyStr | None = None
     referent_mappings: list[OssieReferentMapping] | None = Field(default=None, min_length=1)
-    expression: NonEmptyStr | None = None
+    expression: NonEmptyExpression | None = None
 
     @model_validator(mode="after")
     def _require_expression_or_referents(self) -> OssieObjectMapping:
@@ -939,7 +1006,7 @@ class OssieOntologyModel(OssieDocument):
     name: NonEmptyStr
     description: str | None = None
     ai_context: OssieAIContext | None = None
-    requires: DistinctNames | None = None
+    requires: DistinctExpressions | None = None
     concepts: DistinctlyNamed[OssieConceptComponent] = Field(..., min_length=1)
     # Deprecated by the schema; see `OssieOntologyMapping`.
     ontology_mappings: list[OssieOntologyMapping] | None = None

@@ -23,6 +23,7 @@ build-backend = "hatchling.build"
 dev = [
     "pytest>=8.0",
     "pytest-snapshot",
+    "sqlglot>=30.19.0",
 ]
 
 [project]

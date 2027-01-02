@@ -3684,7 +3684,17 @@ def test_accepts_a_single_expression_containing_a_semicolon(expression: str) -> 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
     "expression",
-    ["", "   ", "\n", ";", ";;", "-- comment only", "/* comment only */"],
+    [
+        "",
+        "   ",
+        "\n",
+        ";",
+        ";;",
+        "-- comment only",
+        "/* comment only */",
+        "; -- comment",
+        "/* only */;",
+    ],
     ids=[
         "empty",
         "whitespace",
@@ -3693,6 +3703,8 @@ def test_accepts_a_single_expression_containing_a_semicolon(expression: str) -> 
         "semicolons",
         "line-comment",
         "block-comment",
+        "semicolon-comment",
+        "block-semicolon",
     ],
 )
 def test_rejects_an_expression_holding_no_statement(expression: str) -> None:
@@ -4609,7 +4621,11 @@ def test_an_ontology_with_errors_still_gets_the_unparsed_warning() -> None:
     ]
 
 
-@pytest.mark.parametrize("blank", ["   ", "-- todo", ";", "/* later */"], ids=["whitespace", "comment", "semicolon", "block"])
+@pytest.mark.parametrize(
+    "blank",
+    ["   ", "-- todo", ";", "/* later */", "; -- comment", "/* only */;"],
+    ids=["whitespace", "comment", "semicolon", "block", "semicolon-comment", "block-semicolon"],
+)
 def test_a_derived_by_or_requires_expression_that_holds_nothing_is_an_error(blank: str) -> None:
     total = _ontology_relationship("total", "Integer", derived_by=["Order.net", blank])
     order = _concept("Order", requires=[blank, "Order.total > 0"], relationships=[total])
@@ -9626,6 +9642,26 @@ def test_an_emptiness_check_leaves_no_parser_warning() -> None:
 
     assert empty is False
     assert [record.getMessage() for record in records] == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [";", "-- only", "; -- comment", "/* only */;"],
+    ids=["semicolon", "line-comment", "semicolon-comment", "block-semicolon"],
+)
+def test_expression_is_empty_rejects_semicolon_with_comment(expression: str) -> None:
+    assert _VALIDATE.expression_is_empty(expression) is True
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["'-- value'", "/* only */ 1"],
+    ids=["string-literal", "leading-comment-value"],
+)
+def test_expression_is_empty_keeps_comment_lookalikes(expression: str) -> None:
+    assert _VALIDATE.expression_is_empty(expression) is False
 
 
 # Predicates that sqlglot's default dialect cannot write as they are. The drift

@@ -32,6 +32,7 @@ requires-dist = [
 dev = [
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-snapshot" },
+    { name = "sqlglot", specifier = ">=30.19.0" },
 ]
 
 [[package]]
