@@ -176,3 +176,6 @@ x[1]
 x LIKE 'a!%' ESCAPE '!'
 *
 t.*
+
+# SAFE_CAST is not in the grammar: castExpr takes CAST and TRY_CAST only, and functionCall takes no AS
+SAFE_CAST(x AS DECIMAL(10, 2))
