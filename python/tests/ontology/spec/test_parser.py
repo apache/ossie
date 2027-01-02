@@ -971,6 +971,44 @@ def test_an_inherited_identifier_must_be_binary(tmp_path: Path, reference: str, 
         OssieParser().parse(path)
 
 
+@pytest.mark.parametrize("reference", ["referent_mappings", "link_mappings"])
+def test_a_qualified_inherited_relationship_can_have_a_dotted_name(tmp_path: Path, reference: str):
+    """`Store` inherits `code.v2` from `BaseStore`. Like the validator, the
+    loader splits `Store.code.v2` at the first dot.
+    """
+    code = {
+        "name": "code.v2",
+        "roles": [{"concept": "StoreNr", "name": "c"}],
+        "verbalizes": ["{BaseStore} has {StoreNr:c}"],
+        "multiplicity": "OneToOne",
+    }
+    store = {**_keyed_entity("Store", "StoreNr"), "extends": ["BaseStore"]}
+    concepts = [*_KEY_TYPES, _keyed_entity("BaseStore", "StoreNr", code), store]
+    child = {"relationship": "Store.code.v2", "object_mapping": {"expression": "T.id"}}
+    if reference == "referent_mappings":
+        mappings = [_key("Store", {"referent_mappings": [{"relationship": "Store.code.v2", "expression": "T.id"}]})]
+    else:
+        mappings = [{"concept": "Store", "link_mappings": [{"object_mapping": {"expression": "T.key"}, "children": [child]}]}]
+    path = _write_mapped_spec(tmp_path, concepts, mappings, datatype="Integer", untyped_columns=("key",))
+
+    model = OssieParser().parse(path)
+
+    ontology = model.ontology
+    base_store = ontology.lookup_concept("BaseStore")
+    assert base_store is not None
+    expected = ontology.lookup_concept_relationship(base_store, "code.v2")
+    assert expected is not None
+    concept_mapping = next(cm for om in model.ontology_mappings for cm in om.concept_mappings if cm.concept.name == "Store")
+    if reference == "referent_mappings":
+        referents = concept_mapping.object_mappings[0].referent_mappings
+        assert referents is not None
+        assert referents[0].relationship is expected
+    else:
+        children = concept_mapping.link_mappings[0].children
+        assert children is not None
+        assert children[0].relationship is expected
+
+
 @pytest.mark.parametrize("arity", [1, 3])
 def test_a_nested_referent_must_be_binary(tmp_path: Path, arity: int):
     """`Line` is identified by its number and its store. The nested referent

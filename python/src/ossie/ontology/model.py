@@ -1248,12 +1248,14 @@ class OntologyComponent:
     def lookup_mapping_relationship(self, concept: Concept, name: str) -> Relationship | None:
         """Resolve a link or referent mapping, preserving literal and direct matches."""
         rel = self.lookup_concept_relationship(concept, name)
-        if rel is not None or name.count(".") != 1:
+        if rel is not None or "." not in name:
             return rel
 
         # A qualifier can name a concept that inherits the relationship.
         # Start there so a descendant's override cannot change the binding.
-        qualifier, local_name = name.split(".")
+        # Split at the first dot, as the validator does: the relationship's
+        # own name may contain dots.
+        qualifier, _, local_name = name.partition(".")
         owner = self.lookup_concept(qualifier)
         if owner is None or not self._relationship_in_scope(concept, owner):
             return None
