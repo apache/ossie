@@ -117,6 +117,18 @@ group (`#ossie-ontology-wg`) and is a separate workstream from the query interfa
 
 **Specification:** [`../ontology/ontology.md`](../ontology/ontology.md)
 
+### Actions (draft)
+
+Actions describe write operations: what each operation changes, which inputs it takes,
+whether it can be undone, and which business rules it expects to hold. Actions are
+written in their own document, which references either a semantic model or an ontology,
+and binding profiles attach each action to a callable target. Neither the semantic model
+nor the ontology document changes. Ossie describes the operation; it does not execute,
+authorize, or orchestrate it. Actions are not a query interface and are not numbered
+with the layers above.
+
+**Specification:** [`actions.md`](actions.md) (draft, under discussion on `dev@`)
+
 ---
 
 ## Composition
