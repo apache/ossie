@@ -142,6 +142,23 @@ Ossie expressions support the following SQL constructs within any expression:
 | Scalar functions | See function categories below                                                                                                                                                                                                                                                         |
 | Parentheses | Expression grouping                                                                                                                                                                                                                                                                   |
 
+### Comma-separated lists
+
+In `OSSIE_SQL_2026` expressions, each comma in a list MUST separate two items.
+A list MUST NOT start or end with a comma or contain a missing item between
+commas. This rule applies to function arguments, `IN` and `NOT IN` lists,
+window `PARTITION BY` and `ORDER BY` lists, `WITHIN GROUP` ordering lists,
+and type parameters in `CAST` and `TRY_CAST`.
+
+A list ends before the next clause or its closing parenthesis. Whitespace
+and comments do not supply a list item. For example, `PARTITION BY y, ORDER BY x`
+has a trailing comma in the partition list, and `DECIMAL(10,)` has a trailing
+comma in the type parameters.
+
+An explicit `NULL` counts as an expression. For example, `x IN (1, NULL, 9)`
+has three list items. Functions that accept an empty argument list may still
+be called with `()`.
+
 ### Not Supported in Expressions
 
 | Construct | Reason |
