@@ -146,6 +146,31 @@ def staff_connection():
         yield db
 
 
+@pytest.mark.parametrize("star", ["*", "s.*"])
+def test_star_projects_only_the_declared_fields(star, staff_connection):
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: staff
+    source: scott.emp
+    fields: [{name: deptno, expression: {sql: deptno}}]
+""",
+    )
+    # Two employees work in department 10. Including the undeclared salary
+    # would make their rows distinct.
+    query = f"SELECT DISTINCT {star} FROM m.staff s"
+    assert sorted(staff_connection.execute(expand(query, catalog)).fetchall()) == [(10,), (20,)]
+    catalog.add_view("departments", query)
+    assert staff_connection.execute(expand("SELECT COUNT(*) FROM departments", catalog)).fetchone() == (2,)
+    for item in ("COUNT(*)", "deptno"):
+        assert expand(f"SELECT {item} FROM m.staff", catalog).count("SELECT") == 1
+    assert "AT (VERSION => 2)" in expand("SELECT * FROM m.staff AT (VERSION => 2)", catalog)
+
+
 @pytest.mark.parametrize("items", ["0 AS sal, t.*", "t.*, 0 AS sal", "0 AS sal, *", "*, 0 AS sal", "0 AS sal, sum_sal"])
 @pytest.mark.parametrize("cte", [False, True])
 def test_star_keeps_a_hidden_measure_input_separate(items, cte, staff_connection):

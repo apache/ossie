@@ -556,7 +556,8 @@ def _expand_select(
         _expand_implicit_joins(select, relations, inputs, catalog, ctes, outputs)
     if not inputs or not _uses_measures(select, inputs, _known_columns(relations, catalog, ctes, outputs)):
         for relation in relations:
-            _replace_dataset(relation, catalog)
+            project = any(_plain_star(item.unnest(), relation) for item in select.expressions)
+            _replace_dataset(relation, catalog, project=project)
         return {}
     if len(relations) > 1:
         if not any(True for _ in _measure_calls(select)):
@@ -1296,7 +1297,7 @@ def _measures(
     return {}
 
 
-def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expression:
+def _replace_dataset(relation: exp.Expression, catalog: Catalog, *, project: bool = False) -> exp.Expression:
     """If ``relation`` is a relation of a model, replaces it with the dataset's source.
 
     A query source becomes a derived table, as the Dataset schema allows (core-spec/spec.md).
@@ -1309,6 +1310,15 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
     alias = relation.args.get("alias")
     if _computes_fields(dataset):
         replacement = _dataset_fields(dataset, relation)
+    elif project and dataset.fields and not dataset.metrics:
+        # A star sees fields in model order, even if all are source columns.
+        # Apply table clauses (notably time travel) before wrapping the source.
+        source = _replace_table(relation, _dataset_source(dataset, None))
+        select = exp.select(*(exp.column(f.name) for f in dataset.fields))
+        alias = alias.copy() if alias else exp.TableAlias(this=exp.to_identifier(dataset.name))
+        result = source.replace(exp.Subquery(this=select, alias=alias))
+        select.set("from_", exp.From(this=source))
+        return result
     else:
         replacement = _dataset_source(dataset, alias)
     return _replace_table(relation, replacement)
