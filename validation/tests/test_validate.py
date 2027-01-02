@@ -7985,6 +7985,75 @@ def test_field_drift_folds_dotted_names_without_portable_sql():
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("dialect", "variant"),
+    [
+        ("SNOWFLAKE", "PARSE_JSON(payload):City"),
+        ("DATABRICKS", "PARSE_JSON(payload):City"),
+        ("BIGQUERY", "JSON_VALUE(PARSE_JSON(payload), '$.City')"),
+        ("TRINO", "json_extract_scalar(json_parse(payload), '$.City')"),
+    ],
+)
+def test_field_drift_through_parse_json(dialect, variant):
+    for key in ("City", "city"):
+        document = _orders_with_field(
+            {
+                "sql": f"JSON_VALUE(payload, '$.{key}')",
+                "nonportable_dialects": [{"dialect": dialect, "expression": variant}],
+            }
+        )
+        warnings = _VALIDATE.validate_field_agreement(document)
+        if key == "City":
+            assert warnings == []
+        else:
+            assert len(warnings) == 1
+            assert "payload.City" in warnings[0]
+            assert "payload.city" in warnings[0]
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("sql", "variant"),
+    [
+        ("payload.home.City", "JSON_VALUE(PARSE_JSON(JSON_VALUE(payload, '$.home')), '$.City')"),
+        ("payload + key_name", "JSON_VALUE(PARSE_JSON(payload), key_name)"),
+        ("payload", "JSON_VALUE(PARSE_JSON(payload), '$.items[0]')"),
+        ("payload", "JSON_VALUE(vendor.PARSE_JSON(payload), '$.City')"),
+        ("payload", "JSON_VALUE(LOWER(payload), '$.City')"),
+        ("payload.City + mode", "JSON_VALUE(PARSE_JSON(payload, wide_number_mode => mode), '$.City')"),
+    ],
+)
+def test_field_drift_parse_json_only_follows_static_keys_on_the_input(sql, variant):
+    document = _orders_with_field({"sql": sql, "nonportable_dialects": [{"dialect": "BIGQUERY", "expression": variant}]})
+    assert _VALIDATE.validate_field_agreement(document) == []
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_parse_json_option_is_not_the_source_of_the_key():
+    # SQLGlot stores the second argument separately from the input.
+    tree = _VALIDATE.parse_tree("PARSE_JSON(payload, mode):City", "SNOWFLAKE", "ctx")
+    paths = {_VALIDATE._field_path(col)[0] for col in _VALIDATE.iter_columns(tree, "SNOWFLAKE")}
+    assert paths == {("payload", "City"), ("mode",)}
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_field_drift_parse_json_on_both_sides(run_validator):
+    document = _orders_with_field(
+        {
+            "nonportable_dialects": [
+                {"dialect": "SNOWFLAKE", "expression": "LOWER(TRY_PARSE_JSON(payload):City)"},
+                {"dialect": "TRINO", "expression": "LOWER(json_extract_scalar(json_parse(payload), '$.city'))"},
+            ]
+        }
+    )
+    code, output = run_validator(document)
+    assert code == 0
+    assert "[Drift]" in output
+    assert "payload.City" in output
+    assert "payload.city" in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize("key", ["City", "city"])
 def test_field_drift_uses_the_same_key_boundary_in_either_order(key):
     variants = [

@@ -3702,6 +3702,10 @@ def _field_path(column) -> tuple[tuple[str, ...], int]:
             parts.append(parent.expression.name)
             node = parent
             continue
+        # Only the input to PARSE_JSON carries the path, not a parsing option.
+        if isinstance(parent, exp.ParseJSON) and parent.this is node:
+            node = parent
+            continue
         if isinstance(parent, exp.Bracket) and parent.this is node:
             keys = parent.expressions
             if len(keys) != 1 or not keys[0].is_string:
