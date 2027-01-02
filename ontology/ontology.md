@@ -62,11 +62,19 @@ Ontologies come with several built in concepts that can be referred to by name:
 | `Any` | Most general entity type |
 | `Boolean` | Most general boolean value type |
 | `Date` | Most general date value type |
-| `DateTime` | Most general datetime value type |
+| `DateTime` | Most general local/civil date and time value type, without timezone or offset |
+| `DateTimeTz` | Most general date and time value type with sufficient offset or timezone context to identify an instant; preservation of a named timezone identifier is not guaranteed |
 | `Decimal` | Most general decimal value type |
 | `Float` | Most general floating point value type |
 | `Integer` | Most general integer value type |
 | `String` | Most general string value type |
+| `Time` | Most general time-of-day value type, without date or timezone |
+
+Except for `Any`, which is an entity type, these concepts are built-in value types
+corresponding to the identically named [core data types](../core-spec/spec.md#data-types).
+`DateTime` and `DateTimeTz` are separate built-in value types; neither is a
+subtype of the other. The core data type `Opaque` is not a built-in ontology
+concept because it denotes a type outside the portable vocabulary.
 
 
 ### Multiplicities
