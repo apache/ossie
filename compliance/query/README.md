@@ -126,6 +126,7 @@ query, rather than a rule of the Relational Query Interface:
 [`is_distinct_from.ost`](is_distinct_from.ost),
 [`lag_lead.ost`](lag_lead.ost),
 [`like_ilike.ost`](like_ilike.ost),
+[`logical_operators.ost`](logical_operators.ost),
 [`min_max.ost`](min_max.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`nvl_default.ost`](nvl_default.ost),
