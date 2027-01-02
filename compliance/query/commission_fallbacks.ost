@@ -1,0 +1,58 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Compliance query: NULLIF, COALESCE and IFNULL on missing and zero commissions
+# Spec: core-spec/expression_language.md, Conditional Functions
+
+connect("scott");
+modelFile("scott_model", "scott/scott_model.ossie.yaml");
+
+# Question: What does each employee receive with a tiered or flat default?
+# ALLEN and TURNER both qualify for 100. Their commissions take precedence,
+# so they keep 300 and zero. Only NULLIF turns zero into NULL.
+# BLAKE has no commission and gets the manager default of 100.
+# JAMES has neither a commission nor a qualifying job and gets 50.
+executeExpand(
+  SELECT ename,
+         comm,
+         NULLIF(comm, 0) AS nonzero_comm,
+         COALESCE(comm, CASE WHEN job = 'MANAGER' OR job = 'SALESMAN' THEN 100 END, 50) AS tiered_comm,
+         IFNULL(comm, 50) AS flat_comm
+  FROM scott_model.emp
+  WHERE ename IN ('ALLEN', 'BLAKE', 'JAMES', 'TURNER')
+  ORDER BY ename);
+> {_|
+SELECT
+  ename,
+  comm,
+  NULLIF(comm, 0) AS nonzero_comm,
+  COALESCE(comm, CASE WHEN job = 'MANAGER' OR job = 'SALESMAN' THEN 100 END, 50) AS tiered_comm,
+  COALESCE(comm, 50) AS flat_comm
+FROM scott.emp
+WHERE
+  ename IN ('ALLEN', 'BLAKE', 'JAMES', 'TURNER')
+ORDER BY
+  ename
+|_} : string
++--------+--------+--------------+-------------+-----------+
+| ename  | comm   | nonzero_comm | tiered_comm | flat_comm |
++--------+--------+--------------+-------------+-----------+
+| ALLEN  | 300.00 |       300.00 |      300.00 |    300.00 |
+| BLAKE  |        |              |      100.00 |     50.00 |
+| JAMES  |        |              |       50.00 |     50.00 |
+| TURNER |   0.00 |              |        0.00 |      0.00 |
++--------+--------+--------------+-------------+-----------+
