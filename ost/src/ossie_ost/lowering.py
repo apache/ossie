@@ -51,7 +51,19 @@ from ossie.models import (
     OssieMetric,
     OssieSemanticModel,
 )
-from ossie_ost.expander import Sql, expression_dialect, expression_text, is_metric_call, source_table_names
+from ossie_ost.expander import LOWERING_KEYWORDS, Sql, expression_dialect, expression_text, is_metric_call, source_table_names
+
+
+class _LoweringGenerator(Sql.Generator):
+    """Write SQL that the expander can parse again.
+
+    DuckDB permits names such as INSERT that sqlglot cannot read as a
+    bare identifier in SUM(INSERT) or AGG(INSERT.c1). Quote them when
+    emitting SQL, without changing name resolution or JSON row keys.
+    """
+
+    RESERVED_KEYWORDS = LOWERING_KEYWORDS
+
 
 # An identifier in double quotes, in which "" is a quote.
 QUOTED = re.compile(r'"(?:[^"]|"")+"')
@@ -1096,7 +1108,7 @@ class _Lowerer:
     def _header(self, metrics: list[Metric]) -> str:
         """Return a comment that defines each measure that the lowering adds."""
         lines = [
-            f"-- {c.home.name}.{c.measure} is {c.definition.sql(dialect=Sql)}"
+            f"-- {c.home.name}.{c.measure} is {_LoweringGenerator(dialect=Sql).generate(c.definition)}"
             for x in metrics
             for c in x.components
             if c.definition is not None
@@ -1125,7 +1137,7 @@ class _Lowerer:
 
     @staticmethod
     def _pretty(select: exp.Expression) -> str:
-        return select.sql(dialect=Sql, pretty=True)
+        return _LoweringGenerator(dialect=Sql, pretty=True).generate(select)
 
     def _model_with_components(self, metrics: list[Metric]) -> OssieSemanticModel:
         added: dict[str, list[OssieMetric]] = {}
@@ -1137,7 +1149,7 @@ class _Lowerer:
             dialect = expression_dialect(x.ref.metric.expression) if x.ref.metric is not None else None
             for c in x.components:
                 if c.definition is not None:
-                    text = c.definition.sql(dialect=Sql)
+                    text = _LoweringGenerator(dialect=Sql).generate(c.definition)
                     expression = (
                         OssieExpression(sql=text)
                         if dialect is None
