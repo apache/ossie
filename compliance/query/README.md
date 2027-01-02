@@ -127,6 +127,7 @@ query, rather than a rule of the Relational Query Interface:
 [`lag_lead.ost`](lag_lead.ost),
 [`like_ilike.ost`](like_ilike.ost),
 [`min_max.ost`](min_max.ost),
+[`modulo_not_between.ost`](modulo_not_between.ost),
 [`numeric_semantics.ost`](numeric_semantics.ost),
 [`nvl_default.ost`](nvl_default.ost),
 [`position_one_based.ost`](position_one_based.ost),
