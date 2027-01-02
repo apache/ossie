@@ -332,6 +332,8 @@ class _QueryOutput:
     measures: Measures = field(default_factory=dict)
     # Lowercase names of columns added only to evaluate measures.
     hidden: set[str] = field(default_factory=set)
+    # Original names of those inputs, when they were given a reserved alias.
+    hidden_from: set[str] = field(default_factory=set)
     renamed_by_position: bool = False
 
 
@@ -867,15 +869,18 @@ def _expand_pivot(
 
     unpivot = first.args.get("unpivot")
     hidden = output.hidden if output else set()
-    # Check before substitution so AGG(sum_sal) can use sal while AVG(sal) cannot.
-    if hidden or unpivot:
+    hidden_from = output.hidden_from if output else set()
+    # Check before substitution so AGG(sum_sal) can use the hidden input
+    # while AVG(sal) cannot: sal is not a column of the relation.
+    if hidden or hidden_from or unpivot:
         field_aliases = {name.lower() for name in aliases}
         for column in _pivot_columns(first):
             name = column.name.lower()
             if unpivot and name in measures and name not in field_aliases:
                 raise ValueError(f"UNPIVOT over unevaluated measure {column.sql(dialect=Sql)}")
-            if name in hidden and _measure_ref(column.parent) is not column:
-                raise ValueError(f"unknown column {column.sql(dialect=Sql)}")
+            if name in hidden or name in hidden_from:
+                if _measure_ref(column.parent) is not column:
+                    raise ValueError(f"unknown column {column.sql(dialect=Sql)}")
 
     unused = hidden.copy()
     alias = relation.alias_or_name.lower()
@@ -1546,11 +1551,12 @@ def _expand_shadowed_star(
         name for item in select.expressions for name in (names if _plain_star(item, relation) else [_output_name(item)])
     ]
 
-    # For example, (SELECT sum_sal FROM emp) projects sal for SUM(sal).
+    # For example, (SELECT sum_sal FROM emp) projects "sum_sal$sal" for SUM(sal).
     # In SELECT 0 AS sal, t.*, only sum_sal belongs to the logical star.
     aliases = {item.alias.lower() for item in select.expressions if item.alias}
-    if not (aliases - visible) & source.hidden:
+    if not (aliases - visible) & (source.hidden | source.hidden_from):
         result.hidden = source.hidden
+        result.hidden_from = source.hidden_from
         return
 
     # Let _project_measures allocate aliases as it would for an explicit list.
@@ -1590,8 +1596,9 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures, result
         select.set("expressions", items)
         return output
 
-    # Project each column that a measure needs, under its own name if
-    # the SELECT does not use that name for something else.
+    # Project each column that a measure needs. Reuse a field the SELECT
+    # already listed; otherwise use a reserved name so a hidden input
+    # cannot capture an outer reference (relational_semantics.md §3).
     field_count = len(items)
     projected = {item.alias_or_name.lower(): item for item in items}
     aliases: dict[str, str] = {}
@@ -1604,7 +1611,9 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures, result
             existing = projected.get(key)
             if isinstance(existing, exp.Column):
                 continue
-            if existing is None:
+            # "$source.column" is already reserved; keep the name so
+            # _hide_source_columns and _drop_unread_source_columns still find it.
+            if existing is None and column.name.startswith("$source."):
                 item = exp.column(column.name)
                 items.append(item)
                 projected[key] = item
@@ -1623,6 +1632,7 @@ def _project_measures(select: exp.Select, alias: str, measures: Measures, result
             column.replace(exp.column(exp.to_identifier(aliases[key], quoted=True)))
         output[name] = expression
     result.hidden = {item.alias_or_name.lower() for item in items[field_count:]}
+    result.hidden_from = set(aliases)
     select.set("expressions", items or [exp.Star()])
     return output
 

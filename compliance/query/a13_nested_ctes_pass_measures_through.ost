@@ -81,14 +81,14 @@ executeExpand(
 WITH staff AS (
   SELECT
     deptno,
-    sal
+    sal AS "payroll$sal"
   FROM scott.emp
   WHERE
     job IN ('CLERK', 'SALESMAN')
 ), staff2 AS (
   SELECT
     deptno,
-    sal
+    "payroll$sal" AS "payroll$payroll$sal"
   FROM staff
 ), staff3 AS (
   SELECT
@@ -97,7 +97,7 @@ WITH staff AS (
 )
 SELECT
   deptno,
-  SUM(sal) AS payroll,
+  SUM("payroll$payroll$sal") AS payroll,
   COUNT(*) AS headcount
 FROM staff3
 GROUP BY

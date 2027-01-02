@@ -48,20 +48,20 @@ FROM c
 > {_|
 WITH c AS (
   SELECT
-    amount
+    amount AS "revenue$amount"
   FROM sales
 )
 SELECT
-  SUM(amount) AS rev,
+  SUM("revenue$amount") AS rev,
   (
     WITH c AS (
       SELECT
-        amount,
-        cost
+        amount AS "profit$amount",
+        cost AS "profit$cost"
       FROM sales
     )
     SELECT
-      SUM(amount - cost)
+      SUM("profit$amount" - "profit$cost")
     FROM c
   ) AS prof
 FROM c
