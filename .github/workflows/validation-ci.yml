@@ -127,6 +127,12 @@ jobs:
           uv run validation/validate.py examples/sap_business_partner.semantic_model.yaml
           uv run validation/validate.py examples/sap_business_partner.mapping.yaml --schema ontology/mapping.json
 
+      - name: Validate security-operations examples
+        run: |
+          uv run validation/validate.py examples/security_operations.ontology.yaml --schema ontology/ontology.json
+          uv run validation/validate.py examples/security_operations.semantic_model.yaml
+          uv run validation/validate.py examples/security_operations.mapping.yaml --schema ontology/mapping.json
+
       - name: Validate People examples
         run: |
           uv run validation/validate.py examples/people.ontology.yaml --schema ontology/ontology.json
