@@ -230,6 +230,127 @@ def test_column_list_without_measures_still_renames(staff_connection):
     assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(10, 2), (20, 1)]
 
 
+def _hr_emp_catalog(source="emp"):
+    catalog = Catalog()
+    catalog.add_model(
+        "hr",
+        f"""
+version: 0.3.0.dev0
+name: hr
+datasets:
+  - name: emp
+    source: {source}
+    fields:
+      - name: sal
+        expression:
+          sql: sal
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+""",
+    )
+    return catalog
+
+
+@pytest.fixture
+def emp_connection():
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE emp AS SELECT * FROM (VALUES (100), (200), (3000)) t(sal)")
+        yield db
+
+
+@pytest.mark.parametrize("source", ["emp", "SELECT * FROM emp"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        """
+        WITH emp AS (SELECT * FROM hr.emp WHERE sal > 2000)
+        SELECT (SELECT AGG(sum_sal) FROM emp), (SELECT AGG(sum_sal) FROM hr.emp)
+        """,
+        """
+        WITH EMP AS (SELECT * FROM hr.emp WHERE sal > 2000)
+        SELECT (SELECT AGG(sum_sal) FROM EMP), (SELECT AGG(sum_sal) FROM hr.emp)
+        """,
+        """
+        WITH emp AS (SELECT 1 AS sal), pay AS (SELECT AGG(sum_sal) FROM hr.emp)
+        SELECT * FROM pay
+        """,
+        """
+        WITH RECURSIVE emp AS (
+            SELECT * FROM hr.emp WHERE sal > 2000
+            UNION ALL
+            SELECT * FROM emp WHERE FALSE
+        )
+        SELECT AGG(sum_sal) FROM emp
+        """,
+    ],
+)
+def test_cte_named_like_source_table_is_rejected(sql, source):
+    with pytest.raises(ValueError, match=r"CTE emp hides the source table of hr\.emp"):
+        expand(sql, _hr_emp_catalog(source))
+
+
+def test_cte_named_like_source_table_is_rejected_when_fields_are_computed():
+    catalog = Catalog()
+    catalog.add_model(
+        "hr",
+        """
+version: 0.3.0.dev0
+name: hr
+datasets:
+  - name: emp
+    source: emp
+    fields:
+      - name: salary
+        expression:
+          sql: sal
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(salary)
+""",
+    )
+    sql = """
+        WITH emp AS (SELECT * FROM hr.emp WHERE salary > 2000)
+        SELECT (SELECT AGG(sum_sal) FROM emp), (SELECT AGG(sum_sal) FROM hr.emp)
+    """
+    with pytest.raises(ValueError, match=r"CTE emp hides the source table of hr\.emp"):
+        expand(sql, catalog)
+
+
+def test_qualified_source_is_not_hidden_by_a_cte(emp_connection):
+    sql = """
+        WITH emp AS (SELECT * FROM hr.emp WHERE sal > 2000)
+        SELECT (SELECT AGG(sum_sal) FROM emp), (SELECT AGG(sum_sal) FROM hr.emp)
+    """
+    assert emp_connection.execute(expand(sql, _hr_emp_catalog("main.emp"))).fetchall() == [(3000, 3300)]
+
+
+def test_cte_with_another_name_does_not_hide_the_source(emp_connection):
+    sql = """
+        WITH high AS (SELECT * FROM hr.emp WHERE sal > 2000)
+        SELECT (SELECT AGG(sum_sal) FROM high), (SELECT AGG(sum_sal) FROM hr.emp)
+    """
+    assert emp_connection.execute(expand(sql, _hr_emp_catalog())).fetchall() == [(3000, 3300)]
+
+
+def test_cte_may_read_the_dataset_in_its_own_definition(emp_connection):
+    sql = """
+        WITH emp AS (SELECT AGG(sum_sal) AS total FROM hr.emp WHERE sal > 2000)
+        SELECT total FROM emp
+    """
+    assert emp_connection.execute(expand(sql, _hr_emp_catalog())).fetchall() == [(3000,)]
+
+
+def test_cte_passing_the_dataset_through_does_not_hide_its_own_source(emp_connection):
+    sql = """
+        WITH emp AS (SELECT * FROM hr.emp WHERE sal > 2000)
+        SELECT AGG(sum_sal) FROM emp
+    """
+    assert emp_connection.execute(expand(sql, _hr_emp_catalog())).fetchall() == [(3000,)]
+
+
 @pytest.mark.parametrize("composite", [False, True])
 @pytest.mark.parametrize(
     "declared, reference, expression",

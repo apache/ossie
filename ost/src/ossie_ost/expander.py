@@ -1311,7 +1311,28 @@ def _replace_dataset(relation: exp.Expression, catalog: Catalog) -> exp.Expressi
         replacement = _dataset_fields(dataset, relation)
     else:
         replacement = _dataset_source(dataset, alias)
+    _reject_cte_hiding_source(relation, replacement)
     return _replace_table(relation, replacement)
+
+
+def _reject_cte_hiding_source(relation: exp.Expression, replacement: exp.Expression) -> None:
+    """Raise if inlining ``relation`` would bind its source to a CTE in scope.
+
+    A CTE shadows an unqualified table of the same name, so replacing
+    ``hr.emp`` with ``emp`` would read the CTE instead of the dataset's
+    source. A qualified source is unaffected. A CTE is not in scope in
+    its own non-recursive definition, so that body may still read the
+    dataset.
+    """
+    ctes = _ctes_in_scope(relation)
+    if not ctes:
+        return
+    for table in replacement.find_all(exp.Table):
+        if table.db or table.catalog:
+            continue
+        name = table.name.lower()
+        if name in ctes:
+            raise ValueError(f"CTE {name} hides the source table of {relation.sql(dialect=Sql)}")
 
 
 def _computes_fields(dataset: OssieDataset) -> bool:
