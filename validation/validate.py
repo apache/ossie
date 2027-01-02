@@ -1429,6 +1429,42 @@ def declared_dataset_metrics(model: dict, dialect: str = PORTABLE_DIALECT) -> di
     return metrics
 
 
+def _outer_aggregate_nodes(tree: "exp.Expression") -> "Iterator[exp.Expression]":
+    """Yield top-level aggregate expressions, not nested inside another aggregate.
+
+    Mirrors the lowering's _is_aggregate / _aggregates logic: a Filter or
+    WithinGroup that wraps an AggFunc is treated as the aggregate (so
+    find_all on the yielded node finds columns in both the aggregate's
+    arguments and its FILTER/WITHIN GROUP clause, matching the lowering's
+    grain check). exp.Agg (OST's AGG() for dataset-scoped metrics) is
+    excluded because it is not a measure of the model-scoped metric itself.
+    """
+    if not SQLGLOT_AVAILABLE:
+        return
+
+    def _is_agg(node: "exp.Expression") -> bool:
+        if isinstance(node, exp.Agg):
+            return False
+        if isinstance(node.parent, (exp.Filter, exp.WithinGroup)) and node.arg_key == "this":
+            return False
+        n = node.this if isinstance(node, exp.Filter) else node
+        n = n.this if isinstance(n, exp.WithinGroup) else n
+        return isinstance(n, exp.AggFunc)
+
+    for node in tree.walk():
+        if not _is_agg(node):
+            continue
+        parent = node.parent
+        inside = False
+        while parent is not None:
+            if _is_agg(parent):
+                inside = True
+                break
+            parent = parent.parent
+        if not inside:
+            yield node
+
+
 def validate_metric_references(data: dict) -> list[str]:
     """Report when a metric expression refers to an undeclared reference.
 
@@ -1488,6 +1524,39 @@ def validate_metric_references(data: dict) -> list[str]:
                     message = f"AGG({arg.sql()}) has {modifier}; AGG does not take one"
                 if message:
                     findings.append(f"[Reference] {context}: {message}")
+            # Grain check (spec.md Metric Scoping, row 12): each top-level
+            # aggregate in a portable model-scoped metric must read exactly one
+            # dataset. Only portable (OSSIE_SQL_2026) expressions are checked;
+            # other dialects may use unqualified columns that cannot be resolved
+            # without full schema binding.
+            for agg in (_outer_aggregate_nodes(tree) if portable else ()):
+                agg_cols = list(iter_columns(agg, dialect))
+                known_datasets: set[str] = set()
+                has_unknown_table = False  # qualified but unknown dataset
+                has_unqualified = False    # unqualified column (already warned)
+                for col in agg_cols:
+                    idents = _column_idents(col)
+                    key = tuple(_sql_ident(p, dialect) for p in idents)
+                    tbl = key[-2] if len(key) >= 2 else ""
+                    if not tbl:
+                        has_unqualified = True
+                    elif tbl in fields:
+                        known_datasets.add(tbl)
+                    else:
+                        has_unknown_table = True
+                # Only report when columns can be fully classified: unqualified
+                # columns are already caught by the reference check below.
+                if not known_datasets and not has_unknown_table and not has_unqualified:
+                    findings.append(
+                        f"[Reference] {context}: in metric '{metric_name}', the arguments of"
+                        f" {agg.sql()} read no dataset"
+                    )
+                elif len(known_datasets) > 1 and not has_unknown_table and not has_unqualified:
+                    ds_list = ", ".join(sorted(known_datasets))
+                    findings.append(
+                        f"[Reference] {context}: in metric '{metric_name}', the arguments of"
+                        f" {agg.sql()} read datasets {ds_list}"
+                    )
             seen = set()
             for column in iter_columns(tree, dialect):
                 if id(column) in agg_arguments:
