@@ -4631,6 +4631,8 @@ def validate_ontology(data: dict) -> list[str]:
         prefix = undeclared_qname_prefix(component.get("iri"), prefixes)
         if prefix:
             errors.append(f"[Reference] Concept '{concept}' iri uses undeclared prefix '{prefix}'")
+        elif "iri" in component and not has_absolute_iri_syntax(component["iri"]):
+            errors.append(f"[Reference] Concept '{concept}' iri is not a full IRI or a prefix:local QName")
 
         for relationship in as_list(component.get("relationships")):
             if not isinstance(relationship, dict):
@@ -4667,6 +4669,8 @@ def validate_ontology(data: dict) -> list[str]:
             prefix = undeclared_qname_prefix(relationship.get("iri"), prefixes)
             if prefix:
                 errors.append(f"[Reference] Relationship '{rel_name}' iri uses undeclared prefix '{prefix}'")
+            elif "iri" in relationship and not has_absolute_iri_syntax(relationship["iri"]):
+                errors.append(f"[Reference] Relationship '{rel_name}' iri is not a full IRI or a prefix:local QName")
 
     for cycle in cycles:
         errors.append(f"[Reference] Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}")
