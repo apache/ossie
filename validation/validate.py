@@ -2182,6 +2182,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if not isinstance(node.parent, exp.Func):
                 return f"[SQL] {context}: '*' is only valid as the argument of a function call, as in COUNT(*)"
 
+    # extractExpr takes a single identifier before FROM. SQLGlot also
+    # accepts a call there, even with a comma in place of FROM.
+    for i in range(len(tokens) - 3):
+        if (
+            tokens[i].token_type == TokenType.VAR
+            and tokens[i].text.upper() == "EXTRACT"
+            and (i == 0 or tokens[i - 1].token_type not in (TokenType.DOT, TokenType.ALIAS))
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and tokens[i + 3].token_type == TokenType.L_PAREN
+        ):
+            return f"[SQL] {context}: EXTRACT needs a date part name, as in EXTRACT(DAY FROM d)"
+
     # sqlglot can build a complete CASE from "WHEN x > 2 x". Check
     # each branch in the source, keeping nested CASE expressions separate.
     pending_then: list[bool] = []

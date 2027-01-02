@@ -1781,6 +1781,57 @@ def test_portable_filter_distinguishes_the_clause_from_names_and_strings(express
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize(
+    "expression",
+    [
+        "EXTRACT(f(x), d)",
+        "SUM(EXTRACT(COALESCE(x, y), d))",
+        "eXtRaCt /* gap */ (YEAR(x) FROM d)",
+        "EXTRACT(DAY FROM EXTRACT(f(x), d))",
+        "EXTRACT(DAY FROM d) + EXTRACT(f(x), d)",
+        "CASE WHEN active THEN EXTRACT(SUBSTRING(x FROM 1 FOR 2), d) END",
+    ],
+)
+def test_portable_extract_rejects_a_call_as_the_date_part(expression):
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: EXTRACT needs a date part name, as in EXTRACT(DAY FROM d)"
+    )
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "EXTRACT(DAY FROM COALESCE(d, fallback))",
+        "EXTRACT(YEAR FROM (d))",
+        "vendor.extract(f(x), d)",
+        "EXTRACT + f(x)",
+        "COALESCE(f(x), y)",
+        "EXTRACT(DAY FROM d)",
+        "CAST(x AS EXTRACT(10, 2))",
+        '"EXTRACT"(f(x), d)',
+        "'EXTRACT(f(x), d)'",
+        "COALESCE(x, f(y))",
+    ],
+)
+def test_portable_extract_preserves_calls_outside_the_date_part(expression):
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_portable_extract_does_not_diagnose_a_cast_target_as_a_date_part():
+    # Whether the type arguments are valid is a separate check.
+    error = _VALIDATE.validate_sql_expression("CAST(x AS EXTRACT(f(x)))", "OSSIE_SQL_2026", "ctx")
+    assert "EXTRACT needs a date part" not in (error or "")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_extract_date_part_check_is_portable_only():
+    assert _VALIDATE.validate_sql_expression("EXTRACT(f(x), d)", "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
     ("expression", "detail"),
     [
         ("order_date + INTERVAL '7 days'", "INTERVAL is not part of OSSIE_SQL_2026"),
