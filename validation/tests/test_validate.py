@@ -1653,6 +1653,37 @@ def test_portable_vendor_operators_rejected(expression: str, detail: str) -> Non
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    ["x BETWEEN SYMMETRIC 10 AND 1", "x NOT BETWEEN SYMMETRIC 10 AND 1"],
+)
+def test_portable_between_symmetric_rejected(expression: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx")
+
+    assert error == "[SQL] ctx: BETWEEN SYMMETRIC is not part of OSSIE_SQL_2026"
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "x BETWEEN 1 AND 10",
+        "x NOT BETWEEN 1 AND 10",
+        "x BETWEEN 1 AND f('SYMMETRIC')",
+        "x /* BETWEEN SYMMETRIC */ BETWEEN 1 AND 10",
+    ],
+)
+def test_portable_between_symmetric_controls(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_between_symmetric_is_allowed_in_explicit_dialect() -> None:
+    assert _VALIDATE.validate_sql_expression("x BETWEEN SYMMETRIC 10 AND 1", "POSTGRES", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 @pytest.mark.parametrize("operator", ["==", "??", ":="])
 @pytest.mark.parametrize(
     "template", ["x {} y", "x{}y", "COALESCE((x {} y), z)", "x /* here */ {} y", "CASE WHEN a = b THEN (x {} y) ELSE z END"]
