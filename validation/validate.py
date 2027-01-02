@@ -2214,6 +2214,18 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             if not node.args.get("expressions"):
                 return f"[SQL] {context}: IN list must contain at least one value"
 
+    # SQLGlot reads EXTRACT(part, expr) as EXTRACT(part FROM expr).
+    # Check the separator after the single field token, not commas inside expr.
+    for i in range(len(tokens) - 3):
+        if (
+            tokens[i].token_type == TokenType.VAR
+            and tokens[i].text.upper() == "EXTRACT"
+            and (i == 0 or tokens[i - 1].token_type not in (TokenType.DOT, TokenType.ALIAS))
+            and tokens[i + 1].token_type == TokenType.L_PAREN
+            and tokens[i + 3].token_type == TokenType.COMMA
+        ):
+            return f"[SQL] {context}: EXTRACT needs FROM after the date part, as in EXTRACT(DAY FROM d)"
+
     # SQLGlot supplies WHERE even for FILTER (predicate). A postfix FILTER
     # follows a closing parenthesis, unlike a function named FILTER.
     for i in range(1, len(tokens) - 2):

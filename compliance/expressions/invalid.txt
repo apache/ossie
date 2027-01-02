@@ -41,6 +41,9 @@ CAST(x AS DECIMAL(10, 2)
 order_date + INTERVAL '7 days'
 DATE_ADD(d, INTERVAL 7 DAY)
 
+# EXTRACT separates its field and expression with FROM
+EXTRACT(DAY, d)
+
 # An aggregate FILTER needs WHERE before the predicate
 SUM(amount) FILTER (amount > 0)
 
