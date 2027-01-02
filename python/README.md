@@ -30,9 +30,12 @@ flat shape, with `version` serialized first when included. The former
 single-model documents and split multi-model documents into separate files,
 preserving model contents and setting `version` in each file before loading them.
 
-A dataset `source` is a string or an `OssieTableSource`. A string keeps its
-consumer-specific meaning, a table reference or a query.
-`OssieTableSource.identifier` is an ordered list of name parts, outermost first.
+A dataset `source` is a string, an `OssieTableSource`, or an
+`OssieFileSource`. A string keeps its consumer-specific meaning, a table
+reference or a query. `OssieTableSource.identifier` is an ordered list of name
+parts, outermost first. `OssieFileSource` describes Parquet files through
+absolute URI locations, with `*` as a single-segment wildcard. Percent-encoded
+characters, including `%2A`, remain literal and are preserved on round trips.
 
 The same `OssieSemanticModel`, `version` included, is embedded in ontology maps.
 Earlier releases used `OssieDocument` for semantic models; that role now belongs to

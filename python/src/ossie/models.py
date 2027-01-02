@@ -458,8 +458,25 @@ class OssieTableSource(BaseModel):
     identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
 
 
-# Only `table` is defined; later kinds join this alias as a discriminated union.
-OssieStructuredSource = OssieTableSource
+# Keep this pattern aligned with FileSource.locations.items in the core schema.
+_FILE_LOCATION_PATTERN = re.compile(
+    r"^(?:[Ff][Ii][Ll][Ee]://|[A-Za-z][A-Za-z0-9+.-]*://(?:[A-Za-z0-9._~-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?)/"
+    r"(?!.*\*\*)(?:[A-Za-z0-9._~!$&'()+,;=:@*/-]|%[0-9A-Fa-f]{2})*"
+    r"(?:[A-Za-z0-9._~!$&'()+,;=:@*-]|%[0-9A-Fa-f]{2})$(?![\s\S])"
+)
+
+
+class OssieFileSource(BaseModel):
+    """Structured descriptor for a file-backed dataset source."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["file"]
+    format: Literal["parquet"]
+    locations: list[Annotated[str, Field(pattern=_FILE_LOCATION_PATTERN)]] = Field(..., min_length=1)
+
+
+OssieStructuredSource = Annotated[OssieTableSource | OssieFileSource, Field(discriminator="kind")]
 # A string keeps its consumer-specific meaning: a table reference or a query.
 OssieSource = Annotated[str, Field(min_length=1)] | OssieStructuredSource
 

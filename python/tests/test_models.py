@@ -38,6 +38,7 @@ from ossie import (
     OssieExpression,
     OssieField,
     OssieFieldExtendedMetadata,
+    OssieFileSource,
     OssieMetric,
     OssieMetricExtendedMetadata,
     OssieNonportableExtension,
@@ -490,6 +491,7 @@ def test_unknown_field_names_match_the_schema_allowlist() -> None:
         "FieldExtendedMetadata": OssieFieldExtendedMetadata,
         "Dataset": OssieDataset,
         "TableSource": OssieTableSource,
+        "FileSource": OssieFileSource,
         "Relationship": OssieRelationship,
         "Metric": OssieMetric,
         "MetricExtendedMetadata": OssieMetricExtendedMetadata,
@@ -579,6 +581,7 @@ _CONSTRAINED_NODES = {
     "SemanticModel": OssieSemanticModel,
     "Dataset": OssieDataset,
     "TableSource": OssieTableSource,
+    "FileSource": OssieFileSource,
     "Field": OssieField,
     "Metric": OssieMetric,
     "Relationship": OssieRelationship,
@@ -620,7 +623,7 @@ def test_identifier_min_length_matches_core_schema() -> None:
                 checked += 1
 
     # Guards against the loop silently checking nothing if the schema moves.
-    assert checked == 13
+    assert checked == 14
 
 
 def test_unique_key_definitions_may_not_be_empty() -> None:
@@ -981,6 +984,7 @@ def test_semantic_model_datasets_min_length() -> None:
         ("db.s.orders", str),
         ("SELECT * FROM orders", str),
         ({"kind": "table", "identifier": ["db", "s", "orders"]}, OssieTableSource),
+        ({"kind": "file", "format": "parquet", "locations": ["s3://bucket/orders/*.parquet"]}, OssieFileSource),
     ],
 )
 def test_dataset_source_forms_parse_by_kind(source: object, expected: type) -> None:
@@ -989,7 +993,7 @@ def test_dataset_source_forms_parse_by_kind(source: object, expected: type) -> N
     assert isinstance(dataset.source, expected)
 
 
-@pytest.mark.parametrize("kind", ["view", "query", "file"])
+@pytest.mark.parametrize("kind", ["view", "query", "FILE"])
 def test_dataset_source_rejects_unknown_kind(kind: str) -> None:
     with pytest.raises(ValidationError, match="'table'"):
         OssieDataset.model_validate({"name": "o", "source": {"kind": kind, "identifier": ["x"]}})
@@ -1021,6 +1025,145 @@ def test_table_identifier_must_be_a_list_of_non_empty_strings(identifier: object
 def test_table_source_rejects_extra_keys(extra: dict) -> None:
     with pytest.raises(ValidationError):
         OssieTableSource.model_validate({"kind": "table", "identifier": ["db", "orders"], **extra})
+
+
+def test_file_dataset_source_survives_serialization() -> None:
+    source_data = {
+        "kind": "file",
+        "format": "parquet",
+        "locations": [
+            "file:///tmp/events/*.parquet",
+            "s3://analytics/events/*.parquet",
+            "gs://analytics-archive/events/*.parquet",
+            "https://example.test/events/part-000.parquet",
+            "s3://bucket/orders/part*.parquet",
+            "s3://bucket/orders/part%2A.parquet",
+            "s3://bucket/orders/part%2A%2A.parquet",
+            "s3://bucket/orders/part%2A*.parquet",
+            "s3://bucket/orders/part*%2A.parquet",
+            "s3://bucket/orders/part%2a.parquet",
+        ],
+    }
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[OssieDataset(name="events", source=source_data)],
+    )
+
+    source = document.datasets[0].source
+    assert isinstance(source, OssieFileSource)
+    assert source.model_dump(mode="json") == source_data
+
+    json_text = document.to_ossie_json()
+    yaml_text = document.to_ossie_yaml()
+    assert json.loads(json_text)["datasets"][0]["source"] == source_data
+    assert yaml.safe_load(yaml_text)["datasets"][0]["source"] == source_data
+
+    for restored in (
+        OssieSemanticModel.from_ossie_json(json_text),
+        OssieSemanticModel.from_ossie_yaml(yaml_text),
+    ):
+        assert isinstance(restored.datasets[0].source, OssieFileSource)
+        assert restored.datasets[0].source.model_dump(mode="json") == source_data
+
+
+def test_file_source_definition_matches_core_schema() -> None:
+    schema_path = Path(__file__).parents[2] / "core-spec" / "ossie-schema.json"
+    schema = json.loads(schema_path.read_text())
+
+    assert schema["$defs"]["Dataset"]["properties"]["source"] == {"$ref": "#/$defs/Source"}
+    source_schema = schema["$defs"]["Source"]
+    assert source_schema["then"] == {"minLength": 1}
+    assert source_schema["else"]["properties"]["kind"]["enum"] == ["table", "file"]
+    assert source_schema["else"]["then"] == {"$ref": "#/$defs/TableSource"}
+    assert source_schema["else"]["else"]["then"] == {"$ref": "#/$defs/FileSource"}
+    file_schema = schema["$defs"]["FileSource"]
+    assert file_schema["properties"]["format"]["enum"] == ["parquet"]
+    assert (
+        file_schema["properties"]["locations"]["items"]["pattern"]
+        == (OssieFileSource.model_json_schema()["properties"]["locations"]["items"]["pattern"])
+    )
+    assert file_schema["required"] == [
+        "kind",
+        "format",
+        "locations",
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"kind": "file", "format": "csv", "locations": ["s3://bucket/events.csv"]},
+        {"kind": "file", "format": "iceberg", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "delta", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "hudi", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "PARQUET", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file"},
+        {"kind": "file", "format": "parquet"},
+        {"kind": "file", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "parquet", "locations": "s3://bucket/events.parquet"},
+        {"kind": "file", "format": "parquet", "locations": [42]},
+        {"kind": "file", "format": "parquet", "locations": []},
+        {"kind": "file", "format": "", "locations": ["s3://bucket/events.parquet"]},
+        {"kind": "file", "format": "parquet", "locations": [""]},
+        {"kind": "table", "format": "parquet", "locations": ["s3://bucket/events.parquet"]},
+        {
+            "kind": "file",
+            "format": "parquet",
+            "locations": ["s3://bucket/events.parquet"],
+            "unknown": True,
+        },
+    ],
+)
+def test_invalid_file_dataset_source_is_rejected(source: dict) -> None:
+    with pytest.raises(ValidationError):
+        OssieDataset.model_validate({"name": "events", "source": source})
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "events.parquet",
+        "/tmp/events.parquet",
+        "s3:events.parquet",
+        "s3:///events.parquet",
+        "s3://bucket",
+        "s3://bucket/orders/",
+        "s3://bucket/orders/**/*.parquet",
+        "s3://bucket/orders/part**.parquet",
+        "s3://bucket/orders/{a,b}.parquet",
+        "s3://bucket/orders/[ab].parquet",
+        "s3://bucket/orders/part?.parquet",
+        "https://example.test/events.parquet?token=example",
+        "https://user:password@example.test/events.parquet",
+        "https://example.test/events.parquet#fragment",
+        "s3://bucket/orders/part 1.parquet",
+        "s3://bucket/orders/part%zz.parquet",
+        "s3://bucket/orders/part.parquet\n",
+    ],
+)
+def test_invalid_file_location_is_rejected(location: str) -> None:
+    with pytest.raises(ValidationError):
+        OssieFileSource(kind="file", format="parquet", locations=[location])
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "file:///tmp/orders.parquet",
+        "s3://bucket/orders/year=*/part-*.parquet",
+        "gs://bucket/orders/part%20one.parquet",
+        "https://example.test:443/orders/part%2A.parquet",
+        "https://[::1]/orders/part.parquet",
+        "s3://bucket/orders/part*.parquet",
+        "s3://bucket/orders/part%2A.parquet",
+        "s3://bucket/orders/part%2A%2A.parquet",
+        "s3://bucket/orders/part%2A*.parquet",
+        "s3://bucket/orders/part*%2A.parquet",
+    ],
+)
+def test_portable_file_location_is_accepted(location: str) -> None:
+    source = OssieFileSource(kind="file", format="parquet", locations=[location])
+    assert source.locations == [location]
 
 
 # ---------------------------------------------------------------------------

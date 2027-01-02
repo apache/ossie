@@ -45,7 +45,15 @@ from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.helper import find_new_name
 from sqlglot.optimizer.scope import Scope, build_scope, walk_in_scope
 
-from ossie.models import OssieDataset, OssieDialect, OssieExpression, OssieField, OssieSemanticModel
+from ossie.models import (
+    OssieDataset,
+    OssieDialect,
+    OssieExpression,
+    OssieField,
+    OssieFileSource,
+    OssieSemanticModel,
+    OssieTableSource,
+)
 
 # The dialects of nonportable_dialects entries the expander can read when an
 # expression has no sql, in order of preference.
@@ -1461,7 +1469,7 @@ def _source_column(relation: exp.Table, name: str) -> exp.Identifier:
 
 def source_table_names(dataset: OssieDataset) -> set[str]:
     """Unqualified table names that a generated CTE could shadow during expansion."""
-    if not isinstance(dataset.source, str):
+    if isinstance(dataset.source, OssieTableSource):
         parts = dataset.source.identifier
         return {parts[0].lower()} if len(parts) == 1 else set()
     source = _dataset_source(dataset, None)
@@ -1478,6 +1486,9 @@ def _dataset_source(dataset: OssieDataset, alias: exp.Expression | None) -> exp.
     query, such as ``(...) LIMIT 3``, is wrapped whole, so its LIMIT
     and ORDER BY stay inside the derived table.
     """
+    if isinstance(dataset.source, OssieFileSource):
+        raise ValueError(f"dataset {dataset.name}: structured source kind 'file' is not supported by OST expansion")
+
     tree = parse_error = None
     try:
         tree = sqlglot.parse_one(dataset.source, read=Sql)

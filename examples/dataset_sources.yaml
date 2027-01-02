@@ -47,3 +47,16 @@ datasets:
   - name: refund_id
     expression:
       sql: refund_id
+
+# Files are one relation; all matched Parquet files have matching columns.
+- name: file_events
+  source:
+    kind: file
+    format: parquet
+    locations:
+      - s3://analytics/events/2026-01/*.parquet
+      - s3://analytics/events/2026-02/*.parquet
+  fields:
+  - name: event_id
+    expression:
+      sql: event_id

@@ -108,16 +108,28 @@ datasets:
   # Required: Unique identifier for the logical dataset
   - name: string
 
-    # Required: The table or view that holds the dataset's rows.
+    # Required: The source of the dataset's rows.
     # A string (a table reference or a query; its meaning is consumer-specific),
-    # or a table-source object whose identifier lists the name parts, outermost first.
+    # a table-source object whose identifier lists the name parts, outermost first,
+    # or a file-source object.
     #
     # source: database.schema.table
     #
     # source:
     #   kind: table
     #   identifier: [database, schema, table]
-    source: string | table-source object
+    #
+    # source:
+    #   kind: file
+    #   format: parquet
+    #   locations:
+    #     - s3://bucket/path/*.parquet
+    # File locations are absolute URIs or single-segment * globs, not directory
+    # prefixes. All matched files form one relation with matching column names
+    # and types (including logical type parameters such as decimal precision
+    # and scale). Consumers check each file's schema before returning rows.
+    # See spec.md, File-backed sources, for the full rules.
+    source: string | table-source object | file-source object
 
     # Optional: Dataset fields that uniquely identify rows
     # These are fields declared in the dataset, not columns of its source

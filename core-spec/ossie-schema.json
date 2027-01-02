@@ -267,7 +267,7 @@
       "additionalProperties": false
     },
     "Source": {
-      "description": "A reference to a table or view, or a query. A string has a consumer-specific meaning. An object is identified by `kind`.",
+      "description": "A reference to a table or view, a query, or files. A string has a consumer-specific meaning. An object is identified by `kind`.",
       "type": ["string", "object"],
       "if": {
         "type": "string"
@@ -279,7 +279,7 @@
         "required": ["kind"],
         "properties": {
           "kind": {
-            "enum": ["table"],
+            "enum": ["table", "file"],
             "description": "What the source is. Later versions may add kinds."
           }
         },
@@ -292,6 +292,18 @@
         },
         "then": {
           "$ref": "#/$defs/TableSource"
+        },
+        "else": {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "file"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/FileSource"
+          }
         }
       }
     },
@@ -313,6 +325,31 @@
         }
       },
       "required": ["kind", "identifier"],
+      "additionalProperties": false
+    },
+    "FileSource": {
+      "type": "object",
+      "description": "Structured descriptor for a file-backed dataset source",
+      "properties": {
+        "kind": {
+          "const": "file"
+        },
+        "format": {
+          "type": "string",
+          "enum": ["parquet"],
+          "description": "Physical file format"
+        },
+        "locations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[Ff][Ii][Ll][Ee]://|[A-Za-z][A-Za-z0-9+.-]*://(?:[A-Za-z0-9._~-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?)/(?!.*\\*\\*)(?:[A-Za-z0-9._~!$&'()+,;=:@*/-]|%[0-9A-Fa-f]{2})*(?:[A-Za-z0-9._~!$&'()+,;=:@*-]|%[0-9A-Fa-f]{2})$(?![\\s\\S])"
+          },
+          "description": "One or more absolute file URIs or URI path globs using single-segment * wildcards"
+        }
+      },
+      "required": ["kind", "format", "locations"],
       "additionalProperties": false
     },
     "Dataset": {
