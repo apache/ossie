@@ -58,4 +58,17 @@ executeLower("retail_model", {
 });
 > error: E_INVALID_QUERY: filter is not a boolean expression: orders.amount
 
+# The outer comparison is boolean. The numeric field in the condition
+# of a searched CASE or IF would still rely on implicit coercion.
+executeLower("retail_model", {
+  "metrics": ["orders.total_revenue"],
+  "filters": ["CASE WHEN orders.amount THEN 1 ELSE 0 END = 1"]
+});
+> error: E_INVALID_QUERY: filter is not a boolean expression: CASE WHEN orders.amount THEN 1 ELSE 0 END = 1
+executeLower("retail_model", {
+  "metrics": ["orders.total_revenue"],
+  "filters": ["IF(orders.amount, 1, 0) = 1"]
+});
+> error: E_INVALID_QUERY: filter is not a boolean expression: IF(orders.amount, 1, 0) = 1
+
 # End e32_invalid_query_nonboolean_filter.ost

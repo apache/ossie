@@ -1022,6 +1022,47 @@ FROM shop_model.orders
 WHERE
   CASE WHEN orders.amount > 100 THEN TRUE ELSE FALSE END
 |_} : string
+# Compare numeric results. Only a searched WHEN needs a condition.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.amount + 1 THEN 1 ELSE 0 END = 1"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: CASE WHEN orders.amount + 1 THEN 1 ELSE 0 END = 1
+executeLower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE orders.amount WHEN 100 THEN 1 ELSE 0 END = 1"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE orders.amount WHEN 100 THEN 1 ELSE 0 END = 1
+|_} : string
++---------------+
+| total_revenue |
++---------------+
+|           100 |
++---------------+
+# The WHEN value in a simple CASE can be numeric. An IF inside that
+# value still needs a boolean condition.
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE 100 WHEN IF(orders.amount, 100, 0) THEN 1 ELSE 0 END = 1"]});
+> error: E_INVALID_QUERY: filter is not a boolean expression: CASE 100 WHEN IF(orders.amount, 100, 0) THEN 1 ELSE 0 END = 1
+lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE 100 WHEN IF(orders.amount > 0, 100, 0) THEN 1 ELSE 0 END = 1"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE 100 WHEN CASE WHEN orders.amount > 0 THEN 100 ELSE 0 END THEN 1 ELSE 0 END = 1
+|_} : string
+executeLower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["CASE WHEN orders.is_urgent THEN orders.amount ELSE 0 END > 0"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM shop_model.orders
+WHERE
+  CASE WHEN orders.is_urgent THEN orders.amount ELSE 0 END > 0
+|_} : string
++---------------+
+| total_revenue |
++---------------+
+|           130 |
++---------------+
 lower("shop_model", {"metrics": ["orders.total_revenue"], "filters": ["COALESCE(TRUE, FALSE)"]});
 > {_|
 SELECT

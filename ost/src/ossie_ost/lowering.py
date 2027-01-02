@@ -219,7 +219,7 @@ def _filter(text) -> exp.Expression:
         statements = [t for t in sqlglot.parse(text, read=Sql) if t is not None]
     except sqlglot.errors.SqlglotError:
         statements = []
-    if len(statements) != 1 or not _is_condition(statements[0]) or statements[0].find(exp.Query):
+    if len(statements) != 1 or not all(_is_condition(c) for c in _conditions(statements[0])) or statements[0].find(exp.Query):
         raise _invalid(f"filter is not a boolean expression: {text}")
     # A filter is a Layer 1 expression written by the caller (Section 3.4),
     # in OSSIE_SQL_2026, which reserves METRIC: the lowering writes the
@@ -232,6 +232,17 @@ def _filter(text) -> exp.Expression:
 
 
 _BOOLEAN_FUNCTIONS = frozenset({"ISNULL", "ISNOTNULL"})
+
+
+def _conditions(tree: exp.Expression) -> Iterator[exp.Expression]:
+    """Yield the filter and every IF or searched CASE condition inside it."""
+    yield tree
+    # sqlglot represents both IF and a CASE branch as If. In a simple
+    # CASE the WHEN argument is a match value, even if it is a column.
+    for branch in tree.find_all(exp.If):
+        if branch.arg_key == "ifs" and isinstance(branch.parent, exp.Case) and branch.parent.this is not None:
+            continue
+        yield branch.this
 
 
 def _is_condition(node: exp.Expression) -> bool:
@@ -260,19 +271,13 @@ def _is_condition(node: exp.Expression) -> bool:
             node.this is not None and node.expression is not None and _is_condition(node.this) and _is_condition(node.expression)
         )
     if isinstance(node, exp.Case):
-        searched = node.this is None
         for branch in node.args.get("ifs") or []:
-            if searched and (branch.this is None or not _is_condition(branch.this)):
-                return False
             true = branch.args.get("true")
             if true is None or not _is_condition(true):
                 return False
         default = node.args.get("default")
         return default is None or _is_condition(default)
-    if isinstance(node, exp.If):
-        parts = [node.this, node.args.get("true"), node.args.get("false")]
-        return all(part is not None and _is_condition(part) for part in parts)
-    if isinstance(node, exp.Nvl2):
+    if isinstance(node, (exp.If, exp.Nvl2)):
         true = node.args.get("true")
         false = node.args.get("false")
         return true is not None and false is not None and _is_condition(true) and _is_condition(false)
@@ -296,10 +301,7 @@ def _condition_columns(node: exp.Expression) -> list[exp.Column]:
         return _condition_columns(node.this) + _condition_columns(node.expression)
     if isinstance(node, exp.Case):
         columns: list[exp.Column] = []
-        searched = node.this is None
         for branch in node.args.get("ifs") or []:
-            if searched and branch.this is not None:
-                columns.extend(_condition_columns(branch.this))
             true = branch.args.get("true")
             if true is not None:
                 columns.extend(_condition_columns(true))
@@ -307,13 +309,7 @@ def _condition_columns(node: exp.Expression) -> list[exp.Column]:
         if default is not None:
             columns.extend(_condition_columns(default))
         return columns
-    if isinstance(node, exp.If):
-        columns = []
-        for part in (node.this, node.args.get("true"), node.args.get("false")):
-            if part is not None:
-                columns.extend(_condition_columns(part))
-        return columns
-    if isinstance(node, exp.Nvl2):
+    if isinstance(node, (exp.If, exp.Nvl2)):
         columns = []
         for part in (node.args.get("true"), node.args.get("false")):
             if part is not None:
@@ -717,7 +713,8 @@ class _Lowerer:
             if r.kind != "field":
                 raise LoweringError("E_AGGREGATE_IN_WHERE", f"filter references metric {r}: {text}")
         resolved = {id(c): r for c, r in columns}
-        for column in _condition_columns(f):
+        condition_columns = (c for condition in _conditions(f) for c in _condition_columns(condition))
+        for column in condition_columns:
             r = resolved.get(id(column))
             if r is None or r.kind != "field" or r.dataset is None:
                 continue
