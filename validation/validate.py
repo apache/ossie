@@ -1296,7 +1296,17 @@ def is_date_part_name(name: str) -> bool:
     return name.upper() in parts or name.upper() in parts.values()
 
 
+_DATEDIFF_ARITY_ERROR = "DATEDIFF requires exactly three arguments"
+
+
 if SQLGLOT_AVAILABLE:
+
+    class _DateDiffArityError(ParseError):
+        """sqlglot's own error for a DATEDIFF call with too few arguments to build.
+
+        The portable dialect reports it as _DATEDIFF_ARITY_ERROR. The other
+        dialects that use the default parser keep sqlglot's message.
+        """
 
     def _datediff(args):
         # The default reader expects (end, start, unit). Once it builds a
@@ -1315,6 +1325,18 @@ if SQLGLOT_AVAILABLE:
 
     class _ExpressionParser(Dialect.parser_class):
         FUNCTIONS = {**Dialect.parser_class.FUNCTIONS, "DATEDIFF": _datediff}
+
+        def validate_expression(self, expression, args=None):
+            # With fewer than two arguments, sqlglot cannot fill DateDiff's
+            # required slots and raises before the portable check can read the
+            # mark. Re-raise that error as _DateDiffArityError, which keeps its
+            # message and position for the other dialects.
+            try:
+                return super().validate_expression(expression, args)
+            except ParseError as error:
+                if not expression.meta.get("invalid_datediff_arity"):
+                    raise
+                raise _DateDiffArityError(str(error), error.errors) from error
 
     # Keep sqlglot's shared parser and the vendor readers unchanged.
     _EXPRESSION_DIALECT = Dialect()
@@ -1850,6 +1872,8 @@ def _parse_sql_expression(expr: str, dialect: str, context: str) -> tuple[object
             # raises a ParseError from it, so both forms get the one message.
             if isinstance(e.__cause__, RecursionError):
                 return None, f"[SQL] {context}: expression is too deeply nested to parse"
+            if dialect == PORTABLE_DIALECT and isinstance(e, _DateDiffArityError):
+                return None, f"[SQL] {context}: {_DATEDIFF_ARITY_ERROR}"
             return None, f"[SQL] {context}: {str(e).split(chr(10))[0]}"
         except RecursionError:
             return None, (f"[SQL] {context}: expression is too deeply nested to parse")
@@ -2366,7 +2390,7 @@ def _portable_sql_construct_error(tree: object, context: str, text: str | None =
             return f"[SQL] {context}: BETWEEN needs AND between its bounds, as in x BETWEEN 1 AND 5"
 
     if any(call.meta.get("invalid_datediff_arity") for call in tree.find_all(exp.DateDiff)):
-        return f"[SQL] {context}: DATEDIFF requires exactly three arguments"
+        return f"[SQL] {context}: {_DATEDIFF_ARITY_ERROR}"
 
     if _chained_comparison(text):
         return f"[SQL] {context}: comparisons do not chain; parenthesize each comparison, as in (a = b) = c"

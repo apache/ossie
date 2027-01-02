@@ -1491,6 +1491,15 @@ def test_a_datediff_part_cannot_hide_an_undeclared_end_field(expression: str) ->
 @pytest.mark.parametrize(
     "expression",
     [
+        "DATEDIFF()",
+        "DATEDIFF(day)",
+        "DATEDIFF(/* part */ day)",
+        '"datediff"(day)',
+        "COALESCE(DATEDIFF(day), 0)",
+        "CASE WHEN opened IS NULL THEN 0 ELSE DATEDIFF(day) END",
+        "SUM(1) FILTER (WHERE DATEDIFF(day) > 1)",
+        "CAST(DATEDIFF(day) AS INTEGER)",
+        "DATEDIFF(day, opened, DATEDIFF(day))",
         "DATEDIFF(day, opened)",
         "DATEDIFF(day, opened, closed_at, cutoff)",
         "DATEDIFF(day, opened, closed_at, NULL)",
@@ -1524,7 +1533,22 @@ def test_datediff_arity_is_limited_to_the_portable_call(expression: str, dialect
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
-@pytest.mark.parametrize("args", ["day, opened", "day, opened, closed_at, cutoff"])
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        ("DATEDIFF(day)", "ANSI_SQL"),
+        ("DATEDIFF()", "ANSI_SQL"),
+        ("DATE_DIFF(day)", "OSSIE_SQL_2026"),
+    ],
+)
+def test_datediff_too_few_arguments_keeps_sqlglot_message_elsewhere(expression: str, dialect: str) -> None:
+    error = _VALIDATE.validate_sql_expression(expression, dialect, "ctx")
+    assert error is not None
+    assert error.startswith("[SQL] ctx: Required keyword:")
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize("args", ["day", "day, opened", "day, opened, closed_at, cutoff"])
 def test_datediff_arity_is_checked_even_when_all_fields_exist(args: str) -> None:
     document = _orders_metric(f"MAX(DATEDIFF({args}))", fields=("day", "opened", "closed_at", "cutoff"))
     assert _VALIDATE.validate_sql(document) == [
