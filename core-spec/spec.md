@@ -86,6 +86,31 @@ ontology specification's built-in value types; `Time`, `DateTimeTz`, and
 | `DateTimeTz` | Date and time with sufficient offset or timezone context to identify an instant. Preservation of a named timezone identifier is not guaranteed. |
 | `Opaque` | Known type outside the portable vocabulary. Omit `datatype` when the type is unknown or unspecified. A vendor may record its own type name under `nonportable_extensions`; that record is not part of the portable type. |
 
+#### Declared and expression result types
+
+When a field or metric declares a `datatype`, the model author SHOULD ensure
+that the expression produces values of that logical type. A declaration alone
+does not request a conversion. Authors SHOULD make any intended conversion
+explicit in the expression.
+
+A conflict concerns the logical type of the expression result before it is
+encoded for a particular binding. Both 32-bit and 64-bit integers can
+represent `Integer`. The string `'false'` does not become a Boolean merely
+because a field declares `Boolean`. To produce a Boolean, the author can use
+`CAST(flag_text AS BOOLEAN)` if the source values support that conversion.
+
+A consumer that can establish a conflict SHOULD report the field or metric,
+the declared type, and the expression result type. It SHOULD NOT silently
+apply a lossy conversion solely to satisfy the declaration. This guidance
+does not require source schema access or type inference. An omitted
+`datatype`, an unknown result type, or a NULL value alone does not establish
+a conflict. The same applies to a vendor type name alone when the declaration
+is `Opaque`.
+
+Existing query and result binding rules still apply, including the
+[wide table result types](wide_table_semantics.md#36-result) and
+[error precedence](wide_table_semantics.md#8-errors).
+
 ## Semantic Model
 
 Each JSON or YAML document represents exactly one semantic model.
