@@ -5329,6 +5329,109 @@ def test_cli_validates_every_file_and_summarises(tmp_path, monkeypatch, capsys, 
     assert "2 of 2 file(s) passed" in output
 
 
+def test_validate_file_counts_multiple_warnings_in_strict_mode(tmp_path, core_schema, capsys, offline):
+    region = _relationship(to_columns=["region"])
+    tenant = {**_relationship(to_columns=["tenant_id"]), "name": "orders_to_tenant"}
+    model = _document([_ORDERS, _CUSTOMERS], [region, tenant])
+    path = _write_document(tmp_path, "orders.json", model)
+
+    assert _VALIDATE.validate_file(path, core_schema)
+    assert "Validation PASSED: orders.json" in capsys.readouterr().out
+    assert not _VALIDATE.validate_file(path, core_schema, warnings_as_errors=True)
+    output = capsys.readouterr().out
+    assert output.count("[Reference] Warning:") == 2
+    # Skipping SQL validation adds one warning when sqlglot is unavailable.
+    expected = 2 if _VALIDATE.SQLGLOT_AVAILABLE else 3
+    assert f"Validation FAILED with {expected} warning(s): orders.json" in output
+
+
+def test_warnings_as_errors_fails_only_the_file_with_a_warning(tmp_path, monkeypatch, capsys, offline):
+    model = _document([_ORDERS, _CUSTOMERS], [_relationship(to_columns=["region"])])
+    first = _write_document(tmp_path, "first.json", model)
+    second = _write_document(tmp_path, "Warning.json", _document([_ORDERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, first, "--warnings-as-errors", "--report", second)
+
+    assert code == 1
+    assert "[Reference] Warning:" in output
+    assert "Validation FAILED with 1 warning(s)" in output
+    assert "Validation PASSED: Warning.json" in output
+    assert "1 of 2 file(s) passed" in output
+    assert "Portability" in output
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("missing_field", [False, True])
+def test_mapping_warning_with_local_model(tmp_path, monkeypatch, capsys, offline, strict, missing_field):
+    root = _VALIDATE_PATH.parents[1]
+    examples = root / "examples"
+    mapping = yaml.safe_load((examples / "flights.mapping.yaml").read_text())
+    mapping["concept_mappings"] = mapping["concept_mappings"][:1]
+    for key in ("ontology_ref", "semantic_model_ref"):
+        del mapping[key]["iri"]
+    text = json.dumps(mapping)
+    if missing_field:
+        text = text.replace("RUNWAY.designator", "RUNWAY.missing_designator")
+    path = tmp_path / "mapping.json"
+    path.write_text(text)
+
+    code, output = _run_cli(
+        monkeypatch,
+        capsys,
+        "--schema",
+        root / "ontology/mapping.json",
+        "--semantic-model-file",
+        examples / "flights.semantic_model.yaml",
+        path,
+        *(["--warnings-as-errors"] if strict else []),
+    )
+
+    assert "Warning:" in output
+    assert code == int(strict or missing_field)
+    if missing_field:
+        assert "missing_designator" in output
+        assert "error(s)" in output
+        assert "warning(s)" not in output
+    elif strict:
+        assert "Validation FAILED with 1 warning(s)" in output
+    else:
+        assert "Validation PASSED" in output
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("ontology", "no parser for derived_by and requires"),
+        ("mapping", "the fields it names are not checked"),
+    ],
+)
+def test_warnings_as_errors_includes_skipped_checks(monkeypatch, capsys, offline, kind, message):
+    root = _VALIDATE_PATH.parents[1]
+    path = root / "examples" / f"flights.{kind}.yaml"
+    args = ("--schema", root / "ontology" / f"{kind}.json", path)
+
+    code, output = _run_cli(monkeypatch, capsys, *args)
+    assert code == 0
+    assert f"Validation PASSED: {path.name}" in output
+    warnings = [line for line in output.splitlines() if message in line]
+    assert warnings
+
+    code, output = _run_cli(monkeypatch, capsys, "--warnings-as-errors", *args)
+    assert code == 1
+    assert [line for line in output.splitlines() if message in line] == warnings
+    assert f"Validation FAILED with {len(warnings)} warning(s): {path.name}" in output
+
+
+def test_warnings_as_errors_accepts_a_clean_file(tmp_path, monkeypatch, capsys, offline):
+    path = _write_document(tmp_path, "model.json", _document([_CUSTOMERS], []))
+
+    code, output = _run_cli(monkeypatch, capsys, "--warnings-as-errors", path)
+
+    assert code == 0
+    assert "Validation PASSED" in output
+
+
 def test_cli_fails_when_any_file_fails_but_reports_them_all(tmp_path, monkeypatch, capsys, offline):
     good = _write_document(tmp_path, "good.json", _document([_CUSTOMERS], []))
     bad_document = _document([_CUSTOMERS], [])
