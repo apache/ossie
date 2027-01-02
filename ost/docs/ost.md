@@ -564,10 +564,31 @@ that are deterministic:
   projects a measure without evaluating it passes the measure
   through: it projects, instead, the columns that the measure's
   expression needs, and the enclosing query evaluates the measure.
-  A `SELECT DISTINCT` that passes a measure through is an error, as
-  the specification requires. A set operator (`UNION`, `UNION ALL`,
-  `INTERSECT`, `EXCEPT`, and their `ALL` forms) whose input still
-  carries an unevaluated measure is likewise an error.
+
+  Passing through and `AGG` are the only things a query may do with a
+  measure, so one that reads a measure as a value is an error, as the
+  specification requires: a measure as the operand of a scalar
+  operator or function, as the argument of a standard aggregate such
+  as `SUM`, or in a join condition, `WHERE`, `GROUP BY`, `HAVING`,
+  `QUALIFY` or `ORDER BY`, by its own name, by the output name it
+  passes through under, or by sort position; a subquery that reads a
+  measure of the relation its enclosing query reads, by a name of
+  that relation rather than one its own relation binds; a
+  `SELECT DISTINCT`, or a `UNION`, `INTERSECT` or `EXCEPT` in any of
+  its forms, that an unevaluated measure reaches, since these compare
+  or append whole rows; and a measure that passes through a query that
+  aggregates, which has nothing to group it by, whether the select
+  list names it or a `*` carries it. The same operators are valid
+  over fields alone, or over a measure that `AGG` has evaluated. An
+  output name is read as the measure passing through under it only
+  where SQL reads output names: where the relation has a field of
+  that name, `ORDER BY` reads the output name as a whole sort key,
+  with or without parentheses, while inside a sort expression it
+  reads the field, as every other clause does. `AGG` itself is an
+  aggregate, so it is an error in `WHERE` or `GROUP BY`, where a
+  standard aggregate would be, and in a join condition, since a join
+  is conditioned over fields; in a scalar subquery of any of them, it
+  belongs to the subquery.
 
   If a field's expression is other than its name, or a metric reads a
   source column as `source.column`, the expander replaces the relation
