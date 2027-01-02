@@ -3037,6 +3037,48 @@ def test_portable_valid_cast_parameters(expression: str) -> None:
 
 
 @pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(x AS DECIMAL(y))",
+        "TRY_CAST(x AS NUMERIC(10, scale))",
+        "CAST(x AS VARCHAR(MAX))",
+        "CAST(x AS DECIMAL(ROUND(y, 1)))",
+        "TRY_CAST(x AS DECIMAL(10, NULL))",
+        'CAST(x AS DECIMAL("2", 1))',
+        "CAST(x AS DECIMAL('2'))",
+        "CAST(ROUND(x, 2) AS DECIMAL(/* 10 */ p, 2))",
+        "SUM(CAST(CAST(x AS DECIMAL(8, 2)) AS DECIMAL(p)))",
+        "CAST(x AS INT) + CAST(y AS DECIMAL(10, s))",
+    ],
+)
+def test_portable_cast_rejects_nonnumeric_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: cast type parameters must be numeric literals"
+    )
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(ROUND(x, 1) AS DECIMAL(.5, 1e2))",
+        "TRY_CAST(x AS NUMERIC(10 /* p */, 2)) + y",
+        "CAST('AS DECIMAL(p)' AS VARCHAR(20))",
+        '"AS DECIMAL(p)"',
+    ],
+)
+def test_portable_cast_checks_only_the_type_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_nonnumeric_cast_parameter_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(x AS VARCHAR(MAX))", "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
 def test_cast_parameters_check_is_portable_only() -> None:
     assert _VALIDATE.validate_sql_expression("CAST(v AS DECIMAL(10 2,1))", "DUCKDB", "ctx") is None
 

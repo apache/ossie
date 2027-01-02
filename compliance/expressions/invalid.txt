@@ -55,6 +55,10 @@ ROW_NUMBER() OVER (ORDER BY x,,y)
 PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ,x)
 CAST(x AS DECIMAL(,2))
 
+# Type parameters must be numbers (OssieExpression.g4, dataType)
+CAST(x AS DECIMAL(y))
+TRY_CAST(x AS NUMERIC(10, scale))
+
 # Numeric type parameters are separated by commas (OssieExpression.g4, dataType)
 CAST(x AS DECIMAL(10 2, 1))
 CAST(x AS DECIMAL(10 .2))
