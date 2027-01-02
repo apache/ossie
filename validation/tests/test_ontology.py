@@ -856,6 +856,49 @@ def test_local_mapping_files_require_a_mapping(offline, tmp_path, monkeypatch, c
     assert "standalone mapping" in capsys.readouterr().out
 
 
+_MAPPING_SCHEMA_HINT = "only read for a mapping that passes --schema ontology/mapping.json"
+
+
+def _name_only_mapping(tmp_path) -> Path:
+    mapping = _write_mapping_set(tmp_path)
+    del mapping["ontology_ref"]["iri"]
+    path = tmp_path / "mapping.json"
+    path.write_text(json.dumps(mapping))
+    return path
+
+
+@pytest.mark.parametrize("schema", [None, "ontology/ontology.json"])
+def test_local_mapping_files_name_the_mapping_schema(offline, tmp_path, monkeypatch, capsys, schema):
+    monkeypatch.delenv("OSSIE_SCHEMA", raising=False)
+    path = _name_only_mapping(tmp_path)
+    argv = [str(_VALIDATE_PATH), str(path), "--ontology-file", str(tmp_path / "sales.ontology.yaml")]
+    if schema is not None:
+        argv += ["--schema", str(_REPO / schema)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+    output = capsys.readouterr().out
+    assert caught.value.code == 1 and "[Schema]" in output
+    assert _MAPPING_SCHEMA_HINT in output
+
+
+def test_mapping_schema_hint_needs_the_flags_and_another_schema(offline, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("OSSIE_SCHEMA", raising=False)
+    path = _name_only_mapping(tmp_path)
+    monkeypatch.setattr(sys, "argv", [str(_VALIDATE_PATH), str(path)])
+    with pytest.raises(SystemExit) as caught:
+        _VALIDATE.main()
+    output = capsys.readouterr().out
+    assert caught.value.code == 1 and "[Schema]" in output
+    assert _MAPPING_SCHEMA_HINT not in output
+
+    # A mapping that fails the mapping schema itself gets no hint.
+    path.write_text(json.dumps({**json.loads(path.read_text()), "unexpected": True}))
+    code, output = _mapping_cli(monkeypatch, capsys, path, "--ontology-file", tmp_path / "sales.ontology.yaml")
+    assert code == 1 and "[Schema]" in output
+    assert _MAPPING_SCHEMA_HINT not in output
+
+
 def test_split_flights_mapping_cross_checks_against_its_documents(offline, mapping_schema):
     mapping = yaml.safe_load((_REPO / "examples/flights.mapping.yaml").read_text())
 
