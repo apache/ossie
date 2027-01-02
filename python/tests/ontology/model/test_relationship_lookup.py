@@ -145,9 +145,10 @@ def test_parent_cannot_resolve_child_relationship(relationship_model):
     assert ontology.lookup_concept_relationship(concepts["BusinessPartner"], "Customer.nr") is None
 
 
-def test_inherited_literal_dotted_name_takes_precedence(
+def test_qualified_name_is_not_shadowed_by_an_inherited_dotted_name(
     relationship_model,
 ):
+    """`Customer.nr` can only be a qualified reference: no relationship may have that name."""
     ontology, concepts, _ = relationship_model
     customer = concepts["Customer"]
     partner = concepts["BusinessPartner"]
@@ -167,9 +168,10 @@ def test_inherited_literal_dotted_name_takes_precedence(
         container=partner,
         relates=[(string, None)],
     )
-    ontology.add_relationship(dotted_nr)
+    with pytest.raises(ValueError, match=r"Relationship name 'Customer\.nr' must not contain '\.'"):
+        ontology.add_relationship(dotted_nr)
 
-    assert ontology.lookup_concept_relationship(customer, "Customer.nr") is dotted_nr
+    assert ontology.lookup_concept_relationship(customer, "Customer.nr") is local_nr
 
 
 @pytest.mark.parametrize(

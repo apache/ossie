@@ -25,6 +25,8 @@ since builtins are declared nowhere.
 
 from __future__ import annotations
 
+import pytest
+
 from ossie.ontology.model import (
     BUILTIN_CONCEPTS,
     Concept,
@@ -43,6 +45,15 @@ def test_lookup_concept_finds_a_declared_concept():
     ontology.add_concept(alpha)
 
     assert ontology.lookup_concept("Alpha") is alpha
+
+
+def test_add_concept_rejects_a_dotted_name():
+    ontology = OntologyComponent()
+
+    with pytest.raises(ValueError, match=r"Concept name 'hr\.Person' must not contain '\.'"):
+        ontology.add_concept(Concept(name="hr.Person", type=ConceptType.ENTITY_TYPE))
+
+    assert ontology.lookup_concept("hr.Person") is None
 
 
 def test_lookup_concept_does_not_create_a_builtin():

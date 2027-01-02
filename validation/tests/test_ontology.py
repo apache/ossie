@@ -423,6 +423,37 @@ def test_ontology_rejects_empty_identifiers(ontology_validator, mutate, path):
     assert _only_min_length_paths(ontology_validator, document) == [path]
 
 
+@pytest.mark.parametrize(
+    "mutate, path",
+    [
+        (lambda d, name: d["concepts"][0].update(name=name), "concepts -> 0 -> name"),
+        (
+            lambda d, name: d["concepts"][0]["relationships"][0].update(name=name),
+            "concepts -> 0 -> relationships -> 0 -> name",
+        ),
+    ],
+    ids=["concept", "relationship"],
+)
+@pytest.mark.parametrize("name", ["home.city", "a.b.c", ".city", "home.", "."])
+def test_ontology_rejects_a_dot_in_a_name(mutate, path, name):
+    """`.` separates a concept from a relationship, so `Person.home.city` would be ambiguous."""
+    document = _detailed_ontology()
+    mutate(document, name)
+
+    assert _ontology_schema_errors(document) == [f"[Schema] {path}: '{name}' does not match '^[^.]*$'"]
+
+
+def test_ontology_accepts_a_dot_outside_concept_and_relationship_names():
+    """An IRI keeps the original name, and `identify_by` may qualify a relationship."""
+    document = _detailed_ontology()
+    concept = document["concepts"][0]
+    concept["iri"] = "http://hl7.org/fhir/Patient.Contact"
+    concept["relationships"][0]["iri"] = "http://hl7.org/fhir/Patient.birthDate"
+    concept["identify_by"] = [f"{concept['name']}.{concept['relationships'][0]['name']}"]
+
+    assert _ontology_schema_errors(document) == []
+
+
 def test_ontology_still_accepts_an_empty_description(ontology_validator):
     """Descriptions are free text, so the constraint does not reach them."""
     document = _detailed_ontology()
@@ -1709,6 +1740,29 @@ def test_referent_mapping_requires_a_binary_relationship(offline, mapping_schema
     assert _cross_check(tmp_path, mapping_schema, mapping) == [
         "[Reference] concept_mappings -> 0 -> object_mappings -> 0 -> referent_mappings -> 0: "
         f"relationship '{name}' has arity {arity} but a referent mapping requires a binary relationship",
+    ]
+
+
+def test_qualified_reference_names_the_relationship_of_that_concept(offline, mapping_schema, tmp_path):
+    """`Customer.nr` is Customer's own `nr` even though the supertype Party declares one too."""
+    ontology = _sales_ontology()
+    concepts = {c["name"]: c for c in ontology["concepts"]}
+    _set_relationship(concepts["Customer"], "nr", "Integer")
+    _set_relationship(concepts["Party"], "nr")  # unary, so a referent mapping cannot use it
+    mapping = _write_mapping_set(tmp_path, ontology=ontology)
+    mapping["concept_mappings"].append(
+        {
+            "concept": "Customer",
+            "object_mappings": [
+                {"referent_mappings": [{"relationship": name, "expression": "orders.customer_id"}]}
+                for name in ("Customer.nr", "Party.nr")
+            ],
+        }
+    )
+
+    assert _cross_check(tmp_path, mapping_schema, mapping) == [
+        "[Reference] concept_mappings -> 1 -> object_mappings -> 1 -> referent_mappings -> 0: "
+        "relationship 'Party.nr' has arity 1 but a referent mapping requires a binary relationship",
     ]
 
 

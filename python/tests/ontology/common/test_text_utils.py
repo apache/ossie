@@ -100,6 +100,9 @@ def test_name_that_reduces_to_nothing_raises():
         ("widget", "Widget"),
         ("net worth", "NetWorth"),
         ("a-b c", "ABC"),
+        # A concept name may not contain a dot (ontology.md, Concepts).
+        ("hr.Person", "HrPerson"),
+        ("U.S. Airport", "USAirport"),
         ("r&d", "RAndd"),  # '&' is not a word separator, so 'd' is not capitalised
         # A leading digit is not a legal identifier and reaches the formula
         # lexer as one, so it is spelt out — as `to_verbalization_string` does

@@ -755,6 +755,8 @@ def _require_any(model: BaseModel, *names: str) -> None:
 
 
 NonEmptyStr = Annotated[str, Field(min_length=1)]
+# A concept or relationship name: `.` separates the two in a reference such as `Person.earns`.
+UndottedName = Annotated[str, Field(min_length=1, pattern=r"^[^.]*$")]
 # The schema marks these lists `uniqueItems`.
 DistinctNames = Annotated[list[NonEmptyStr], AfterValidator(_distinct)]
 
@@ -797,7 +799,7 @@ class OssieOntologyRelationship(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    name: NonEmptyStr
+    name: UndottedName
     description: str | None = None
     roles: list[OssieRole] | None = None
     multiplicity: OssieMultiplicity | None = None
@@ -816,7 +818,7 @@ class OssieConceptComponent(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    name: NonEmptyStr
+    name: UndottedName
     type: OssieConceptType
     description: str | None = None
     extends: DistinctNames | None = None
