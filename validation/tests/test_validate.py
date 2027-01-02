@@ -2950,6 +2950,46 @@ def test_rejects_an_alias_root_in_every_dialect(expression: str, dialect: str) -
 @pytest.mark.parametrize(
     "expression",
     [
+        "CAST(x AS DECIMAL())",
+        "TRY_CAST(x AS VARCHAR( /* length */ ))",
+        "SUM(CAST(x AS NUMERIC()))",
+        "CAST(CAST(x AS DECIMAL()) AS INT)",
+        "CAST(x AS DECIMAL(10, 2)) + CAST(y AS DECIMAL())",
+        'CAST(x AS "Money"())',
+    ],
+)
+def test_portable_cast_rejects_empty_type_parameters(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") == (
+        "[SQL] ctx: empty type parameter list, omit the parentheses or supply a number"
+    )
+    assert _VALIDATE.parse_tree(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CAST(x AS DECIMAL)",
+        "TRY_CAST(x AS NUMERIC(10, 2))",
+        "CAST(CURRENT_DATE() AS DATE)",
+        "COALESCE(f(), CAST(y AS VARCHAR(10)))",
+        "CAST('AS DECIMAL()' AS VARCHAR)",
+        'CAST(x AS "Money()")',
+    ],
+)
+def test_empty_type_check_preserves_other_parentheses(expression: str) -> None:
+    assert _VALIDATE.validate_sql_expression(expression, "OSSIE_SQL_2026", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+def test_empty_type_check_is_portable_only() -> None:
+    assert _VALIDATE.validate_sql_expression("CAST(x AS DECIMAL())", "ANSI_SQL", "ctx") is None
+
+
+@pytest.mark.skipif(not _VALIDATE.SQLGLOT_AVAILABLE, reason="sqlglot is not installed")
+@pytest.mark.parametrize(
+    "expression",
+    [
         "CAST(v AS DECIMAL(10, 2, 3))",
         "TRY_CAST(v AS NUMERIC(10, 2, 3))",
         "SUM(CAST(v AS VARCHAR(10, 2, 3)))",
