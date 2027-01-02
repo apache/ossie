@@ -348,8 +348,11 @@ play the last role, and the expression must reference each of the other roles ex
 If an expression does not evaluate to any object, then it must explicitly reference each role.
 
 The entries of a relationship's `derived_by` list are alternative rules, like the rules that
-define one predicate in datalog. Each entry derives links on its own, and the list derives the
-union of those links. Conditions that must hold together belong in one entry, joined by `AND`.
+define one predicate in datalog: a link belongs to the relationship if any entry derives it. An
+entry may refer to the relationship it derives, as the recursive case of `ancestor_of` does. The
+rules are then applied repeatedly until they derive no new link, so `Person.ancestor_of` links
+each person to all of their descendants, not only to their children. Conditions that must hold
+together belong in one entry, joined by `AND`.
 
 A derived concept is one whose population is derived from that of its supertype concepts
 using one or more expressions. For instance:
@@ -365,10 +368,10 @@ concepts:
 declares that the population of Employee is derived from the population of Person by
 classifying each Person who earns some salary as an Employee.
 
-A concept's `derived_by` entries are alternative rules as well: the derived population is the
-union of the objects that the individual entries select. Every derived object is also an object
-of each concept that the derived concept extends, because the derived concept is a subtype of
-each of them.
+A concept's `derived_by` entries are alternative rules as well: an object belongs to the derived
+concept if any entry selects it. An entry selects only among the objects that belong to every
+concept that the derived concept extends, because the derived concept is a subtype of each of
+them. Deriving a concept therefore never adds an object to one of its supertypes.
 
 ### Requires
 
