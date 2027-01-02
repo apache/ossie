@@ -1531,4 +1531,184 @@ SELECT
 FROM unicode_model.commandes
 |_} : string
 
+# DuckDB built-in aggregates that sqlglot leaves as anonymous calls are
+# still aggregates when checking nesting and WHERE filters. Schema- or
+# catalog-qualified scalar functions with the same name are not.
+create schema udf;
+create macro udf.product(x) as x * 2;
+modelInline("duckdb_agg_model", {_|
+version: 0.3.0.dev0
+name: duckdb_agg_model
+datasets:
+  - name: orders
+    source: shop.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: amount
+        expression:
+          sql: amount
+    metrics:
+      - name: total_revenue
+        expression:
+          sql: SUM(amount)
+      - name: sum_product
+        expression:
+          sql: SUM(PRODUCT(amount))
+      - name: sum_histogram
+        expression:
+          sql: SUM(HISTOGRAM(amount))
+      - name: sum_mean
+        expression:
+          sql: SUM(MEAN(amount))
+      - name: sum_fsum
+        expression:
+          sql: SUM(FSUM(amount))
+      - name: sum_favg
+        expression:
+          sql: SUM(FAVG(amount))
+      - name: sum_mad
+        expression:
+          sql: SUM(MAD(amount))
+      - name: sum_entropy
+        expression:
+          sql: SUM(ENTROPY(amount))
+      - name: sum_count_star
+        expression:
+          sql: SUM(COUNT_STAR())
+      - name: sum_histogram_exact
+        expression:
+          sql: SUM(HISTOGRAM_EXACT(amount, [30, 50]))
+      - name: sum_reservoir_quantile
+        expression:
+          sql: SUM(RESERVOIR_QUANTILE(amount, 0.5))
+      - name: product_of_sum
+        expression:
+          sql: PRODUCT(SUM(amount))
+      - name: filtered_product
+        expression:
+          sql: SUM(PRODUCT(amount) FILTER (WHERE amount > 0))
+      - name: histogram_field
+        expression:
+          sql: SUM(HISTOGRAM(amount).foo)
+      - name: product_window_arg
+        expression:
+          sql: PRODUCT(MAX(amount) OVER ())
+      - name: product_window
+        expression:
+          sql: PRODUCT(MAX(amount)) OVER ()
+      - name: qualified_inside
+        expression:
+          sql: SUM(udf.product(amount))
+      - name: qualified_outside
+        expression:
+          sql: udf.product(SUM(amount))
+      - name: catalog_qualified_inside
+        expression:
+          sql: SUM(memory.udf.product(amount))
+      - name: quoted_product
+        expression:
+          sql: SUM("product"(amount))
+      - name: subquery_product
+        expression:
+          sql: SUM((SELECT PRODUCT(amount) FROM shop.orders))
+metrics:
+  - name: model_sum_product
+    expression:
+      sql: SUM(PRODUCT(orders.amount))
+  - name: model_product_sum
+    expression:
+      sql: PRODUCT(SUM(orders.amount))
+|_});
+
+lower("duckdb_agg_model", {"metrics": ["orders.sum_product"]});
+> error: metric orders.sum_product has a nested aggregate: PRODUCT(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.sum_histogram"]});
+> error: metric orders.sum_histogram has a nested aggregate: HISTOGRAM(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.sum_mean"]});
+> error: metric orders.sum_mean has a nested aggregate: MEAN(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.sum_fsum"]});
+> error: metric orders.sum_fsum has a nested aggregate: FSUM(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.sum_favg"]});
+> error: metric orders.sum_favg has a nested aggregate: FAVG(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.sum_mad"]});
+> error: metric orders.sum_mad has a nested aggregate: MAD(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.sum_entropy"]});
+> error: metric orders.sum_entropy has a nested aggregate: ENTROPY(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.sum_count_star"]});
+> error: metric orders.sum_count_star has a nested aggregate: COUNT_STAR()
+lower("duckdb_agg_model", {"metrics": ["orders.sum_histogram_exact"]});
+> error: metric orders.sum_histogram_exact has a nested aggregate: HISTOGRAM_EXACT(amount, [30, 50])
+lower("duckdb_agg_model", {"metrics": ["orders.sum_reservoir_quantile"]});
+> error: metric orders.sum_reservoir_quantile has a nested aggregate: RESERVOIR_QUANTILE(amount, 0.5)
+lower("duckdb_agg_model", {"metrics": ["orders.product_of_sum"]});
+> error: metric orders.product_of_sum has a nested aggregate: SUM(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.filtered_product"]});
+> error: metric orders.filtered_product has a nested aggregate: PRODUCT(amount) FILTER(WHERE amount > 0)
+lower("duckdb_agg_model", {"metrics": ["orders.histogram_field"]});
+> error: metric orders.histogram_field has a nested aggregate: HISTOGRAM(amount)
+lower("duckdb_agg_model", {"metrics": ["orders.product_window_arg"]});
+> error: metric orders.product_window_arg has a nested window function: MAX(amount) OVER ()
+lower("duckdb_agg_model", {"metrics": ["model_sum_product"]});
+> error: metric model_sum_product has a nested aggregate: PRODUCT(orders.amount)
+lower("duckdb_agg_model", {"metrics": ["model_product_sum"]});
+> error: metric model_product_sum has a nested aggregate: SUM(orders.amount)
+lower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["PRODUCT(orders.amount) > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: PRODUCT(orders.amount) > 0
+lower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["PRODUCT(orders.amount) FILTER (WHERE orders.amount > 0) > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: PRODUCT(orders.amount) FILTER (WHERE orders.amount > 0) > 0
+lower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["PRODUCT(orders.amount) FILTER (WHERE orders.amount > 0) OVER () > 0"]});
+> error: E_WINDOW_IN_WHERE: filter has a window function: PRODUCT(orders.amount) FILTER (WHERE orders.amount > 0) OVER () > 0
+lower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["COUNT_STAR() > 0"]});
+> error: E_AGGREGATE_IN_WHERE: filter has an aggregate: COUNT_STAR() > 0
+
+# A quoted name is left alone, as for quoted_percentile above.
+lower("duckdb_agg_model", {"metrics": ["orders.quoted_product"]});
+> {_|
+SELECT
+  AGG(orders.quoted_product) AS quoted_product
+FROM duckdb_agg_model.orders
+|_} : string
+
+# A scalar subquery has its own query level, so lowering lets it pass.
+lower("duckdb_agg_model", {"metrics": ["orders.subquery_product"]});
+> {_|
+SELECT
+  AGG(orders.subquery_product) AS subquery_product
+FROM duckdb_agg_model.orders
+|_} : string
+
+executeLower("duckdb_agg_model", {
+  "metrics": ["orders.qualified_inside", "orders.qualified_outside", "orders.catalog_qualified_inside", "orders.product_window"]
+});
+> {_|
+SELECT
+  AGG(orders.qualified_inside) AS qualified_inside,
+  AGG(orders.qualified_outside) AS qualified_outside,
+  AGG(orders.catalog_qualified_inside) AS catalog_qualified_inside,
+  AGG(orders.product_window) AS product_window
+FROM duckdb_agg_model.orders
+|_} : string
++------------------+-------------------+--------------------------+----------------+
+| qualified_inside | qualified_outside | catalog_qualified_inside | product_window |
++------------------+-------------------+--------------------------+----------------+
+|              360 |               360 |                      360 |          100.0 |
++------------------+-------------------+--------------------------+----------------+
+
+executeLower("duckdb_agg_model", {"metrics": ["orders.total_revenue"], "filters": ["udf.product(orders.amount) > 100"]});
+> {_|
+SELECT
+  AGG(orders.total_revenue) AS total_revenue
+FROM duckdb_agg_model.orders
+WHERE
+  udf.product(orders.amount) > 100
+|_} : string
++---------------+
+| total_revenue |
++---------------+
+|           100 |
++---------------+
+
 # End lowering.ost
