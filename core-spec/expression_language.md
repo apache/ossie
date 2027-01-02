@@ -93,6 +93,43 @@ Function names should also be case insensitive.  For example, `SUM`, `sum`, and 
 
 The quote character for the Ossie dialect will follow ANSI SQL and support the double quote character (“).  This means that if an expression is in a field expression or as an identifier in the YAML, this will be the expected quoting.  However, there are some databases that use other escape characters.  Working with these have the option of either creating expressions using their dialect or having the Ossie document written in the Ossie dialect, but then queried in the local dialect.
 
+#### Reserved words in references
+
+Ossie reserves words that could make a portable expression ambiguous.
+For example, `COUNT(DISTINCT)` is invalid because the `DISTINCT` modifier
+requires an argument. Use `COUNT("DISTINCT")` to count non-null values of
+a field named `DISTINCT` where an unqualified field is in scope.
+
+The list below applies to portable expressions across target engines.
+It includes `ILIKE` and `TRY_CAST` for Ossie's pattern matching and type
+conversion syntax.
+
+In an `OSSIE_SQL_2026` expression, each part of a reference MUST be
+double-quoted if it matches one of the following words, ignoring case.
+
+- `AND`, `AS`, `BETWEEN`, `BY`, `CASE`, `CAST`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`
+- `DISTINCT`, `ELSE`, `END`, `EXTRACT`, `FALSE`, `FROM`, `ILIKE`, `IN`, `IS`
+- `LIKE`, `NOT`, `NULL`, `OR`, `THEN`, `TRUE`, `TRY_CAST`, `WHEN`, `WHERE`
+
+When this rule requires quotes, the quoted part MUST match the spelling
+in the model declaration exactly. A reserved word has no valid unquoted
+form as a reference, so there is no regular identifier to fold to upper
+case. For a dataset declared as `from`, use `"from".amount`. For a field
+declared as `Case`, use `sales."Case"`. Both `from.amount` and `sales.Case`
+are invalid. For a regular name such as `sales`, the equivalent quoted
+form remains `"SALES"`, as in the comparison table below.
+
+Words outside this list may be used unquoted if they otherwise meet the
+rules for regular identifiers. For example, `order.sales` and `sales.order`
+are valid. In `SUM(x) OVER (ORDER BY order)`, the first `ORDER` starts the
+sort clause and the second names a field. A target dialect may require
+additional quoting when a consumer renders SQL for that dialect.
+
+In a window frame, bare `UNBOUNDED` immediately before `PRECEDING` or
+`FOLLOWING` denotes the frame boundary. To use a field declared as
+`unbounded` as the offset there, write `"UNBOUNDED" PRECEDING` or
+`"UNBOUNDED" FOLLOWING`. Elsewhere, `unbounded.amount` remains valid.
+
 #### Comparison Table
 
 | You type this in SQL | Equivalent to | Will it match a column created as id?             |
@@ -875,5 +912,6 @@ tooling aid; where it and this document differ, this document is authoritative.
 
 ## References
 
-- [SQL:2003 Standard](https://www.iso.org/standard/34132.html) (ISO/IEC 9075-2:2003)  
+- [SQL:2003 Standard](https://www.iso.org/standard/34133.html) (ISO/IEC 9075-2:2003)
+
 - [SQL:2023 Standard](https://www.iso.org/standard/76584.html) (ISO/IEC 9075-2:2023)  
