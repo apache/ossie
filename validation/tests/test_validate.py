@@ -131,6 +131,64 @@ def test_schema_invalid_documents_report_errors_without_traceback(
     assert "Semantic checks skipped until schema errors are fixed." in output
 
 
+def test_a_yaml_alias_cycle_is_a_schema_error_not_a_traceback() -> None:
+    schema = {
+        "$defs": {"node": {"type": "object", "properties": {"child": {"$ref": "#/$defs/node"}}}},
+        "$ref": "#/$defs/node",
+    }
+    cyclic: dict = {}
+    cyclic["child"] = cyclic
+
+    errors = _VALIDATE.validate_schema(cyclic, schema)
+
+    assert errors == ["[Schema] (root) -> child: the document contains a cycle through a YAML alias, which JSON cannot represent"]
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        ({"self": None}, None),
+        ([{"self": None}, {"self": None}], None),
+    ],
+)
+def test_alias_cycle_detection_accepts_reused_containers(document: object, expected: str | None) -> None:
+    shared: dict = {"self": None}
+    if isinstance(document, dict):
+        document = {"root": shared}
+    else:
+        document = [shared, shared]
+
+    assert _VALIDATE._alias_cycle_error(document) is expected
+
+
+def test_alias_cycle_detection_reports_a_container_that_holds_itself() -> None:
+    cyclic: dict = {}
+    cyclic["self"] = cyclic
+
+    message = _VALIDATE._alias_cycle_error({"root": cyclic})
+
+    assert message is not None
+    assert "(root) -> root -> self" in message
+
+
+def test_a_reused_mapping_node_is_read_once() -> None:
+    shared = {"concept": "A", "expression": ""}
+    mappings = [{"concept": "A", "object_mappings": [shared, shared]}]
+
+    errors = _VALIDATE.validate_concept_mappings(mappings, None, None)
+
+    assert sum("expression is empty" in error for error in errors) == 1
+
+
+def test_a_mapping_node_that_holds_itself_is_reported() -> None:
+    cyclic: dict = {"concept": "A"}
+    cyclic["self"] = cyclic
+
+    errors = _VALIDATE.validate_concept_mappings([cyclic], None, None)
+
+    assert any("contains itself through a YAML alias" in error for error in errors)
+
+
 def test_schema_errors_defer_semantic_errors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
