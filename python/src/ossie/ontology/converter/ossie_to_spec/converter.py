@@ -389,7 +389,8 @@ def _convert_link_mapping(
 
     children = None
     if link_mapping.children is not None:
-        children = [_convert_link_mapping(child, ontology, target, ambiguous) for child in link_mapping.children]
+        # Children name relationships of the mapped concept, not of ``target``.
+        children = [_convert_link_mapping(child, ontology, container, ambiguous) for child in link_mapping.children]
     return OssieLinkMapping(
         object_mapping=_convert_object_mapping(link_mapping.object_mapping, ontology, target, ambiguous),
         relationship=(_relationship_reference(ontology, container, relationship) if relationship is not None else None),
