@@ -15,16 +15,60 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Entrypoint: read a YAML/JSON Ossie spec and produce an OssieOntology."""
+"""Entrypoint: read YAML/JSON Ossie ontology and mapping documents into an OssieOntology."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TypeVar
+from urllib.parse import unquote, urlsplit
 
-from ossie.models import OssieOntologyModel
+from ossie.models import (
+    OssieDocument,
+    OssieDocumentReference,
+    OssieMappingDocument,
+    OssieOntologyModel,
+    OssieSemanticModel,
+)
 from ossie.ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
 from ossie.ontology.expr.factory import FormulaParserFactory, MappingFormulaParserFactory
 from ossie.ontology.model import FormulaFactory, MappingFormulaFactory, OssieOntology
+
+_DocT = TypeVar("_DocT", bound=OssieDocument)
+
+
+def _load_document(path: str | Path, model_cls: type[_DocT], kind: str) -> _DocT:
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"Expected a single Ossie {kind} file, but '{path}' is not a file")
+    # Pin UTF-8 so parsing is reproducible regardless of the process locale.
+    content = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        return model_cls.from_ossie_json(content)
+    return model_cls.from_ossie_yaml(content)
+
+
+def _resolve_reference_path(reference: OssieDocumentReference, base_dir: Path, label: str) -> Path:
+    iri = reference.iri
+    if not iri:
+        raise ValueError(
+            f"{label} '{reference.name}' has no iri; pass an explicit file path or "
+            "convert pre-loaded documents with SpecToOssieConverter."
+        )
+    parts = urlsplit(iri)
+    if parts.scheme or parts.netloc:
+        raise ValueError(
+            f"{label} iri '{iri}' is not a local path reference; pass an explicit file path or "
+            "convert pre-loaded documents with SpecToOssieConverter."
+        )
+    decoded = unquote(parts.path)
+    if not decoded or "\x00" in decoded:
+        raise ValueError(f"{label} iri '{iri}' does not name a valid file path.")
+    resolved = Path(decoded)
+    if not resolved.is_absolute():
+        resolved = base_dir / resolved
+    return resolved
 
 
 class OssieParser:
@@ -47,24 +91,62 @@ class OssieParser:
         self._formula_factory = formula_factory or FormulaParserFactory()
         self._mapping_formula_factory = mapping_formula_factory or MappingFormulaParserFactory()
 
-    def parse(self, path: str | Path) -> OssieOntology:
-        self._spec = OssieParser.load_data(path)
-        self._model = SpecToOssieConverter(
+    def parse(self, path: str | Path, *, mapping_paths: Sequence[str | Path] = ()) -> OssieOntology:
+        spec = OssieParser.load_data(path)
+        mappings: list[tuple[OssieMappingDocument, OssieSemanticModel]] = []
+        for mapping_path in mapping_paths:
+            mp = Path(mapping_path)
+            mapping_spec = OssieParser.load_mapping_data(mp)
+            sm_path = _resolve_reference_path(mapping_spec.semantic_model_ref, mp.parent, "semantic_model_ref")
+            sm_spec = OssieParser.load_semantic_model_data(sm_path)
+            mappings.append((mapping_spec, sm_spec))
+        model = SpecToOssieConverter(
             formula_factory=self._formula_factory, mapping_formula_factory=self._mapping_formula_factory
-        ).convert(self._spec)
-        return self._model
+        ).convert(spec, mappings=mappings)
+        self._spec = spec
+        self._model = model
+        return model
+
+    def parse_mapping(
+        self,
+        mapping_path: str | Path,
+        *,
+        ontology_path: str | Path | None = None,
+        semantic_model_path: str | Path | None = None,
+    ) -> OssieOntology:
+        """Load a standalone mapping document together with its ontology and semantic model."""
+        mp = Path(mapping_path)
+        mapping_spec = OssieParser.load_mapping_data(mp)
+        resolved_ontology = (
+            Path(ontology_path)
+            if ontology_path is not None
+            else _resolve_reference_path(mapping_spec.ontology_ref, mp.parent, "ontology_ref")
+        )
+        resolved_model = (
+            Path(semantic_model_path)
+            if semantic_model_path is not None
+            else _resolve_reference_path(mapping_spec.semantic_model_ref, mp.parent, "semantic_model_ref")
+        )
+        spec = OssieParser.load_data(resolved_ontology)
+        semantic_model_spec = OssieParser.load_semantic_model_data(resolved_model)
+        model = SpecToOssieConverter(
+            formula_factory=self._formula_factory, mapping_formula_factory=self._mapping_formula_factory
+        ).convert(spec, mappings=[(mapping_spec, semantic_model_spec)])
+        self._spec = spec
+        self._model = model
+        return model
 
     @staticmethod
     def load_data(path: str | Path) -> OssieOntologyModel:
-        path = Path(path)
-        # Ossie always expects a single spec file.
-        if not path.is_file():
-            raise ValueError(f"Expected a single Ossie spec file, but '{path}' is not a file")
-        # Pin UTF-8 so parsing is reproducible regardless of the process locale.
-        content = path.read_text(encoding="utf-8")
-        if path.suffix.lower() == ".json":
-            return OssieOntologyModel.from_ossie_json(content)
-        return OssieOntologyModel.from_ossie_yaml(content)
+        return _load_document(path, OssieOntologyModel, "spec")
+
+    @staticmethod
+    def load_mapping_data(path: str | Path) -> OssieMappingDocument:
+        return _load_document(path, OssieMappingDocument, "mapping")
+
+    @staticmethod
+    def load_semantic_model_data(path: str | Path) -> OssieSemanticModel:
+        return _load_document(path, OssieSemanticModel, "semantic model")
 
     def spec(self) -> OssieOntologyModel:
         spec = self._spec

@@ -86,11 +86,16 @@ from ossie.ontology.parser import OssieParser
 ```
 
 `OssieParser().parse(path)` reads a YAML or JSON ontology file, given as a `str` or a
-`pathlib.Path`, and builds the model.
-`SpecToOssieConverter` builds it from an `OssieOntologyModel`, and
-`OssieToSpecConverter` writes it back. `OntologyReasoner` (`ossie.ontology.reasoner`)
-answers which relationships identify a concept and how concepts sit in the type
-hierarchy.
+`pathlib.Path`, and builds the model. For standalone three-document bundles
+(`*.ontology.yaml`, `*.semantic_model.yaml`, `*.mapping.yaml`), load from a mapping
+file with `OssieParser().parse_mapping(mapping_path)` (or attach mapping files to an
+ontology with `OssieParser().parse(ontology_path, mapping_paths=[...])`).
+`SpecToOssieConverter` builds the runtime model from an `OssieOntologyModel` (and
+optional `(OssieMappingDocument, OssieSemanticModel)` pairs via `mappings=...`), and
+`OssieToSpecConverter` writes it back as a single embedded document (`convert`) or
+split standalone documents (`convert_documents`). `OntologyReasoner`
+(`ossie.ontology.reasoner`) answers which relationships identify a concept and how
+concepts sit in the type hierarchy.
 
 `OssieParser` parses and validates `derived_by` and `requires` expressions into
 an AST by default. To keep formulas as raw text instead, pass the plain
