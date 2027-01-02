@@ -586,6 +586,12 @@ that are deterministic:
   or a view it reads, that uses a name beginning `$source.` is an
   error, since the relation's columns are its fields and metrics.
 
+  In a single-dataset query, the expander leaves `GROUPING` and
+  `ROLLUP` to DuckDB. With `GROUP BY ROLLUP(deptno, comm)`,
+  `GROUPING(deptno, comm)` returns a `BIGINT` bit mask. It is 0 for
+  each (deptno, comm) group, even when `comm` is NULL in the data,
+  1 for a department subtotal and 3 for the grand total.
+
   A query that joins relations and evaluates measures is expanded by
   the reference evaluation strategy of Section 9 of the Relational
   Query Interface specification, so that a join that repeats a row of
