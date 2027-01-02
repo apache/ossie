@@ -103,7 +103,7 @@ SELECT
   b.sal
 FROM (
   SELECT
-    sal
+    sal AS "sum_sal$sal"
   FROM scott.emp
 ) AS t
 JOIN (
@@ -125,7 +125,7 @@ executeExpand(
 > {_|
 WITH t AS (
   SELECT
-    sal
+    sal AS "sum_sal$sal"
   FROM scott.emp
 )
 SELECT

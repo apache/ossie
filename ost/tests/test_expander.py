@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from decimal import Decimal
 from pathlib import Path
 
 import duckdb
@@ -228,6 +229,86 @@ def test_select_list_aliases_keep_grouping_off_a_measure_input(staff_connection)
 def test_column_list_without_measures_still_renames(staff_connection):
     sql = "SELECT dept, COUNT(*) FROM (SELECT deptno FROM m.staff) AS t(dept) GROUP BY dept ORDER BY dept"
     assert staff_connection.execute(expand(sql, staff_catalog())).fetchall() == [(10, 2), (20, 1)]
+
+
+def _payroll_catalog():
+    catalog = Catalog()
+    catalog.add_model(
+        "m",
+        """
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: emp
+    source: scott.emp
+    fields:
+      - name: job
+        expression:
+          sql: job
+      - name: ename
+        expression:
+          sql: ename
+    metrics:
+      - name: sum_sal
+        expression:
+          sql: SUM(sal)
+""",
+    )
+    catalog.add_view("payroll", "SELECT job, sum_sal FROM m.emp")
+    return catalog
+
+
+def test_hidden_measure_input_does_not_capture_an_outer_column():
+    catalog = _payroll_catalog()
+    sql = """
+        SELECT b.ename, (SELECT AGG(sum_sal) FROM payroll p WHERE p.job = b.job AND sal > 2900)
+        FROM scott.emp b WHERE b.ename = 'JONES'
+    """
+    with duckdb.connect() as db:
+        db.execute((Path(__file__).resolve().parents[2] / "compliance/query/scott/scott.sql").read_text())
+        assert db.execute(expand(sql, catalog)).fetchall() == [("JONES", Decimal("8275.00"))]
+
+
+def test_hidden_measure_input_is_not_a_column_of_the_view():
+    catalog = _payroll_catalog()
+    scott = (Path(__file__).resolve().parents[2] / "compliance/query/scott/scott.sql").read_text()
+    with duckdb.connect() as db:
+        db.execute(scott)
+        with pytest.raises(duckdb.BinderException, match="sal"):
+            db.execute(expand("SELECT MAX(sal) FROM payroll", catalog))
+        with pytest.raises(ValueError, match=r'unknown column "sum_sal\$sal"'):
+            expand('SELECT MAX("sum_sal$sal") FROM payroll', catalog)
+        with pytest.raises(ValueError, match=r'unknown column "sum_sal\$sal"'):
+            expand(
+                'WITH p AS (SELECT job, sum_sal FROM m.emp) SELECT MAX("sum_sal$sal") AS m FROM p',
+                catalog,
+            )
+        names = [column[0].lower() for column in db.execute(expand("SELECT * FROM payroll", catalog)).description]
+        assert names == ["job"]
+        cte_names = [
+            column[0].lower()
+            for column in db.execute(expand("WITH p AS (SELECT job, sum_sal FROM m.emp) SELECT * FROM p", catalog)).description
+        ]
+        assert cte_names == ["job"]
+        assert db.execute(expand("SELECT AGG(sum_sal) FROM payroll", catalog)).fetchall() == [(Decimal("29025.00"),)]
+
+
+def test_user_column_named_like_a_hidden_input_keeps_its_values():
+    catalog = _payroll_catalog()
+    with duckdb.connect() as db:
+        db.execute((Path(__file__).resolve().parents[2] / "compliance/query/scott/scott.sql").read_text())
+        assert db.execute(
+            expand(
+                'SELECT MAX("sum_sal$sal") FROM (SELECT 1 AS "sum_sal$sal", sum_sal FROM m.emp) t',
+                catalog,
+            )
+        ).fetchall() == [(1,)]
+        assert db.execute(
+            expand(
+                'SELECT AGG(sum_sal) FROM (SELECT 1 AS "sum_sal$sal", sum_sal FROM m.emp) t',
+                catalog,
+            )
+        ).fetchall() == [(Decimal("29025.00"),)]
 
 
 @pytest.mark.parametrize("composite", [False, True])

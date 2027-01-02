@@ -348,17 +348,18 @@ WHERE
 |_} : string
 
 # A subquery or CTE that does not evaluate a measure passes it through,
-# projecting instead the columns that its expression needs. "*" passes
-# every measure through. If the subquery uses a column's name for
-# something else, the column is projected under a new name.
+# projecting instead the columns that its expression needs, under a
+# reserved name so those inputs are not columns of the relation. "*"
+# passes every measure through. If that reserved name is already used,
+# the column is projected under a new one.
 expand(select agg(s) from (select deptno, sum_sal as s from m.staff where deptno > 10));
 > {_|
 SELECT
-  SUM(sal)
+  SUM("s$sal")
 FROM (
   SELECT
     deptno,
-    sal
+    sal AS "s$sal"
   FROM scott.emp AS staff
   WHERE
     deptno > 10
@@ -429,20 +430,20 @@ FROM t
 expand(select agg(t.c) from (select s.sum_sal as c from m.staff as s) as t);
 > {_|
 SELECT
-  SUM(sal)
+  SUM("c$sal")
 FROM (
   SELECT
-    sal
+    sal AS "c$sal"
   FROM scott.emp AS s
 ) AS t
 |_} : string
 expand(select agg(sum_sal) from (select mdx_count, sum_sal from m.staff));
 > {_|
 SELECT
-  SUM(sal)
+  SUM("sum_sal$sal")
 FROM (
   SELECT
-    sal
+    sal AS "sum_sal$sal"
   FROM scott.emp AS staff
 )
 |_} : string
@@ -469,16 +470,16 @@ createView("v_clerk", select deptno, sum_sal from v_staff where job = 'CLERK');
 executeExpand(select agg(sum_sal) as s from v_clerk);
 > {_|
 SELECT
-  SUM(sal) AS s
+  SUM("sum_sal$sum_sal$sal") AS s
 FROM (
   SELECT
     deptno,
-    sal
+    "sum_sal$sal" AS "sum_sal$sum_sal$sal"
   FROM (
     SELECT
       deptno,
       job,
-      sal
+      sal AS "sum_sal$sal"
     FROM scott.emp AS staff
   ) AS v_staff
   WHERE
@@ -560,18 +561,18 @@ WITH c_staff AS (
   SELECT
     deptno,
     job,
-    sal
+    sal AS "sum_sal$sal"
   FROM scott.emp AS staff
 ), c_clerk AS (
   SELECT
     deptno,
-    sal
+    "sum_sal$sal" AS "sum_sal$sum_sal$sal"
   FROM c_staff
   WHERE
     job = 'CLERK'
 )
 SELECT
-  SUM(sal) AS s
+  SUM("sum_sal$sum_sal$sal") AS s
 FROM c_clerk
 |_} : string
 +---------+
