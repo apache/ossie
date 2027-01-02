@@ -1416,6 +1416,29 @@ def iter_columns(tree, dialect: str) -> Iterator["exp.Column"]:
             yield exp.column(unit.name)
 
 
+def _value_qualified_columns(tree, dialect: str) -> Iterator["exp.Column"]:
+    """Yield NULL.x, TRUE.x or CURRENT_DATE.x as a column with that qualifier.
+
+    sqlglot reads NULL.x as Dot(Null, Identifier), without a Column.
+    OSSIE_SQL_2026 has no struct access, so the reference checks read the
+    qualifier just as for "NULL".x. Bare values, AGG arguments and other
+    dialects are left to their own rules.
+    """
+    if dialect != PORTABLE_DIALECT:
+        return
+    for dot in tree.find_all(exp.Dot):
+        if not isinstance(dot.expression, exp.Identifier) or dot.find_ancestor(exp.Agg):
+            continue
+        value = dot.this.unnest()
+        if isinstance(value, (exp.Null, exp.Boolean)):
+            name = value.sql(comments=False)
+        elif isinstance(value, (exp.CurrentDate, exp.CurrentTime, exp.CurrentTimestamp)):
+            name = value.sql_name()
+        else:
+            continue
+        yield exp.Column(this=dot.expression.copy(), table=exp.to_identifier(name))
+
+
 def declared_dataset_metrics(model: dict, dialect: str = PORTABLE_DIALECT) -> dict[str, set[str]]:
     """Return the declared names of the dataset-scoped metrics each dataset declares.
 
@@ -1489,7 +1512,7 @@ def validate_metric_references(data: dict) -> list[str]:
                 if message:
                     findings.append(f"[Reference] {context}: {message}")
             seen = set()
-            for column in iter_columns(tree, dialect):
+            for column in (*iter_columns(tree, dialect), *_value_qualified_columns(tree, dialect)):
                 if id(column) in agg_arguments:
                     continue
                 idents = _column_idents(column)
@@ -3865,22 +3888,7 @@ def _scope_columns(tree, dialect: str) -> Iterator["exp.Column"]:
     for col in tree.find_all(exp.Column):
         if isinstance(col.this, exp.Star) and col.table:
             yield col
-    if dialect != PORTABLE_DIALECT:
-        return
-    # sqlglot reads NULL.x as Dot(Null, Identifier), without a Column.
-    # OSSIE_SQL_2026 has no struct access. Check the qualifier just as
-    # for "NULL".x, leaving bare values and AGG arguments to their own rules.
-    for dot in tree.find_all(exp.Dot):
-        if not isinstance(dot.expression, exp.Identifier) or dot.find_ancestor(exp.Agg):
-            continue
-        value = dot.this.unnest()
-        if isinstance(value, (exp.Null, exp.Boolean)):
-            name = value.sql(comments=False)
-        elif isinstance(value, (exp.CurrentDate, exp.CurrentTime, exp.CurrentTimestamp)):
-            name = value.sql_name()
-        else:
-            continue
-        yield exp.Column(this=dot.expression.copy(), table=exp.to_identifier(name))
+    yield from _value_qualified_columns(tree, dialect)
 
 
 def validate_metric_scoping(data: dict) -> list[str]:
