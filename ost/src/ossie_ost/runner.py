@@ -43,7 +43,7 @@ from pathlib import Path
 import duckdb
 
 from ossie_ost import json_binding
-from ossie_ost.expander import Catalog, expand, references
+from ossie_ost.expander import Catalog, expand, primary_key_query, references
 from ossie_ost.lowering import Lowering, Model, lower, parse_query
 from ossie_ost.parser import (
     Command,
@@ -599,6 +599,30 @@ def _model_file(session: Session, name: str, path: str) -> None:
         session.catalog.add_model(name, text)
 
 
+def _check_primary_key(session: Session, model: str, name: str) -> None:
+    document = session.catalog.models.get(model.lower())
+    if document is None:
+        raise OstError(f"unknown model {quote(model)}")
+    matches = [d for d in document.datasets if d.name.lower() == name.lower()]
+    if not matches:
+        raise OstError(f"unknown dataset {quote(name)} in model {quote(model)}")
+    if len(matches) > 1:
+        raise OstError(f"ambiguous dataset {quote(name)} in model {quote(model)}")
+    dataset = matches[0]
+    if not dataset.primary_key:
+        raise OstError(f"dataset {quote(name)} has no primary key")
+    if len({key.casefold() for key in dataset.primary_key}) != len(dataset.primary_key):
+        raise OstError(f"primary key of {quote(name)} repeats a field")
+    result = session.query(primary_key_query(document.name, dataset))
+    duplicates, nulls = result.rows[0]
+    if duplicates != "0" or nulls != "0":
+        keys = ", ".join(quote(key) for key in dataset.primary_key)
+        raise OstError(
+            f"primary key {quote(document.name)}.{quote(dataset.name)} [{keys}]: "
+            f"duplicate rows = {duplicates}, null rows = {nulls}"
+        )
+
+
 def _create_view(session: Session, name: str, sql: str) -> None:
     session.catalog.add_view(name, sql)
 
@@ -683,6 +707,7 @@ FIXTURES = ("history", "retail", "scott", "stores")
 PROPERTIES: dict[str, object] = {"matchStrict": False, "doubleDigits": -1, "showTypes": False}
 
 BUILTINS: dict[str, Function] = {
+    "checkPrimaryKey": Function((Kind.STRING, Kind.STRING), _check_primary_key),
     "connect": Function((Kind.STRING,), _connect),
     "createView": Function((Kind.STRING, Kind.QUERY), _create_view),
     "expand": Function((Kind.QUERY,), _expand),

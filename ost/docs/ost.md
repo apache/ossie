@@ -500,6 +500,30 @@ that are deterministic:
 
 ## FUNCTIONS
 
+`checkPrimaryKey(model, dataset)`
+: Checks the declared `primary_key` of one dataset against its current
+  rows, before any join in a consuming query. It reads the same projected
+  fields as a query on the dataset, including computed fields. It does
+  not check `unique_keys`. Only this call runs the check.
+
+  A valid key produces no output, including on an empty dataset.
+  A missing key or an unresolved key field is an error. If any component
+  is null, the row counts once as a null row. Among the remaining rows,
+  each occurrence of a key after the first counts as a duplicate row.
+  Either count being positive produces an error with both counts and
+  no key values.
+
+  For example, for two lines of one order in `sales.items`, declaring
+  just `order_id` gives the following result.
+
+  ```sql
+  checkPrimaryKey("sales", "items");
+  > error: ost: primary key "sales"."items" ["order_id"]: duplicate rows = 1, null rows = 0
+  ```
+
+  If the two lines have distinct, non-null line numbers, declaring
+  `[order_id, line_no]` makes the check pass.
+
 `connect(name)`
 : Closes the current database, and opens a new in-memory database,
   loaded with the fixture *name*:

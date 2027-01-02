@@ -293,6 +293,25 @@ class Catalog:
         return next((d for d in model.datasets if d.name.lower() == name), None)
 
 
+def primary_key_query(model: str, dataset: OssieDataset) -> str:
+    """Count extra rows per non-null key and rows with any null key component.
+
+    Read the dataset through the usual expansion so the check sees the
+    same fields as a join. Group by position and use private aliases in
+    the outer query so a field named n or k0 cannot shadow a count or key.
+    """
+    relation = exp.table_(dataset.name, db=model, quoted=True).sql(dialect=Sql)
+    fields = [_primary_key_field(dataset, key) for key in dataset.primary_key]
+    columns = [exp.column(name, table="d", quoted=True).sql(dialect=Sql) for name in fields]
+    projection = ", ".join(f"{column} AS k{i}" for i, column in enumerate(columns))
+    positions = ", ".join(str(i + 1) for i in range(len(columns)))
+    missing = " OR ".join(f"k{i} IS NULL" for i in range(len(columns)))
+    return f"""SELECT COALESCE(SUM(n - 1) FILTER (WHERE NOT ({missing})), 0),
+                      COALESCE(SUM(n) FILTER (WHERE {missing}), 0)
+               FROM (SELECT {projection}, COUNT(*) AS n
+                     FROM {relation} AS d GROUP BY {positions}) AS counts"""
+
+
 def references(sql: str, catalog: Catalog) -> bool:
     """Return whether ``sql`` reads a relation in ``catalog``, and therefore needs to be expanded.
 
