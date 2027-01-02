@@ -310,6 +310,16 @@ class MappingFormulaValidator:
                 )
 
     @staticmethod
+    def direct_field(formula: object) -> DatasetField | None:
+        """Return a field only when it is the entire expression after parsing."""
+        if not isinstance(formula, Formula) or len(formula.expr()) != 1:
+            return None
+        expr = formula.expr()[0]
+        if isinstance(expr, DotJoinHandle):
+            expr = expr._handle2
+        return expr._field if isinstance(expr, DatasetFieldHandle) else None
+
+    @staticmethod
     def value_type_wrapper(formula: object) -> tuple[Concept, DatasetField | None] | None:
         """The value type a parsed mapping formula wraps its whole expression in,
         and the column it wraps when that is a lone `DATASET.field`. None for a
