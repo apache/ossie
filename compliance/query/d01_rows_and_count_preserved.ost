@@ -1,0 +1,180 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query D1
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test. executeExpand expands it with
+# the view expander (apache/ossie#502) into an equivalent DuckDB query
+# over the source tables, and executes the expansion. The table that
+# follows is the expected result. README.md gives the rules for cases.
+#
+# Part D: a dataset as a query (README.md, "A dataset as a query").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/d01_rows_and_count_preserved.ost
+#
+# Expected-result format:
+#   * NULL is shown as an empty cell.
+#   * DOUBLE values are rounded to 2 decimal places.
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Dataset-scoped metrics: apache/ossie#591. METRIC(): apache/ossie#774
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# The dataset staff: three fields and a metric over the table scott.emp.
+modelInline("staff_model", {_|
+version: 0.3.0.dev0
+name: staff_model
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [empno]
+    fields:
+      - name: empno
+        expression:
+          sql: empno
+      - name: job
+        expression:
+          sql: job
+      - name: deptno
+        expression:
+          sql: deptno
+    metrics:
+      - name: headcount
+        expression:
+          sql: COUNT(*)
+|_});
+
+# The defining query of staff, as a view. It writes "empno AS empno" as
+# "empno".
+createView("staff_query",
+  SELECT
+    empno,
+    job,
+    deptno,
+    METRIC(COUNT(*)) AS headcount
+  FROM scott.emp);
+
+# ----------------------------------------------------------------------------
+# D1. A dataset and its defining query have the same rows.
+# Question: What are the department and the job of each clerk?
+# The relation has one row for each row of the source. It does not remove a
+# row and it does not repeat a row: department 20 has two clerks, so its row
+# appears two times. The query has no ORDER BY, so the rows match as
+# multisets.
+# Spec: 3.5, 7.1
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno, job
+  FROM staff_model.staff
+  WHERE job = 'CLERK');
+> {_|
+SELECT
+  deptno,
+  job
+FROM scott.emp AS staff
+WHERE
+  job = 'CLERK'
+|_} : string
++--------+-------+
+| deptno | job   |
++--------+-------+
+|     20 | CLERK |
+|     20 | CLERK |
+|     30 | CLERK |
+|     10 | CLERK |
++--------+-------+
+
+executeExpand(
+  SELECT deptno, job
+  FROM staff_query
+  WHERE job = 'CLERK');
+> {_|
+SELECT
+  deptno,
+  job
+FROM (
+  SELECT
+    empno,
+    job,
+    deptno
+  FROM scott.emp
+) AS staff_query
+WHERE
+  job = 'CLERK'
+|_} : string
++--------+-------+
+| deptno | job   |
++--------+-------+
+|     20 | CLERK |
+|     20 | CLERK |
+|     30 | CLERK |
+|     10 | CLERK |
++--------+-------+
+
+# ----------------------------------------------------------------------------
+# D1a. A dataset and its defining query have the same count.
+# Question: How many employees are there?
+# COUNT(*) counts the rows of the source: 14. The measure headcount is the
+# measure that the item METRIC(COUNT(*)) AS headcount defines.
+# Spec: 3.5, 5.1, 6
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT AGG(headcount) AS headcount
+  FROM staff_model.staff);
+> {_|
+SELECT
+  COUNT(*) AS headcount
+FROM scott.emp AS staff
+|_} : string
++-----------+
+| headcount |
++-----------+
+|        14 |
++-----------+
+
+executeExpand(
+  SELECT AGG(headcount) AS headcount
+  FROM staff_query);
+> {_|
+SELECT
+  COUNT(*) AS headcount
+FROM (
+  SELECT
+    empno,
+    job,
+    deptno
+  FROM scott.emp
+) AS staff_query
+|_} : string
++-----------+
+| headcount |
++-----------+
+|        14 |
++-----------+
+
+# End d01_rows_and_count_preserved.ost

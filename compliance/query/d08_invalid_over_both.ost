@@ -1,0 +1,97 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query D8
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test. executeExpand expands it with
+# the view expander (apache/ossie#502) into an equivalent DuckDB query
+# over the source tables, and executes the expansion. For this case, the
+# expected output is the error of each query. README.md gives the rules
+# for cases.
+#
+# Part D: a dataset as a query (README.md, "A dataset as a query").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/d08_invalid_over_both.ost
+#
+# Expected-result format:
+#   * NULL is shown as an empty cell.
+#   * DOUBLE values are rounded to 2 decimal places.
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Dataset-scoped metrics: apache/ossie#591. METRIC(): apache/ossie#774
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# The dataset staff: two fields and a metric over the table scott.emp.
+modelInline("staff_model", {_|
+version: 0.3.0.dev0
+name: staff_model
+datasets:
+  - name: staff
+    source: scott.emp
+    primary_key: [empno]
+    fields:
+      - name: empno
+        expression:
+          sql: empno
+      - name: deptno
+        expression:
+          sql: deptno
+    metrics:
+      - name: headcount
+        expression:
+          sql: COUNT(*)
+|_});
+
+# The defining query of staff, as a view.
+createView("staff_query",
+  SELECT
+    empno,
+    deptno,
+    METRIC(COUNT(*)) AS headcount
+  FROM scott.emp);
+
+# ----------------------------------------------------------------------------
+# D8. A query that is invalid over a dataset is invalid over its defining
+#   query.
+# A query over the dataset and the same query over the defining query are
+# both valid or both invalid. DISTINCT over an input that has an unevaluated
+# measure is an error (Section 7.8), for the metric of the dataset and for
+# the measure that METRIC() defines. The text of the error is not normative.
+# Spec: 3.5, 7.8
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT DISTINCT deptno, headcount
+  FROM staff_model.staff);
+> error: DISTINCT over unevaluated measure headcount
+
+executeExpand(
+  SELECT DISTINCT deptno, headcount
+  FROM staff_query);
+> error: DISTINCT over unevaluated measure headcount
+
+# End d08_invalid_over_both.ost

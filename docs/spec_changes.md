@@ -75,6 +75,14 @@ the [current core specification](../core-spec/spec.md) and
 | 2026-12-13 | Wide table interface [#778](https://github.com/apache/ossie/pull/778) | **JSON result binding.** Section 3.8.2 names each column by its alias or its whole reference in the model's spelling, such as `orders.total_amount`, so dataset-scoped metrics of the same name need no alias, and the column's reference can be read from its name ([dev@ discussion](https://lists.apache.org/thread/rfr5sgh9ycvl5d0zdtz75t4myrdlnwkr)). A result has `columns`, with each column's `name`, `expression` (in this version, its reference), and optional SQL result binding name, and `rows`, objects keyed by column name, which an engine may replace with another encoding such as Arrow. Names must be unique; otherwise the binding raises `E_NAME_COLLISION`, after the errors of Section 8. Builds on [#881](https://github.com/apache/ossie/pull/881). | Additive for the SQL result binding. Engines that offer JSON results use this shape. Two columns can have the same name only through aliases; rename one. |
 | (on merge) | Ontology [#1207](https://github.com/apache/ossie/pull/1207) | **How `derived_by` and `requires` entries combine.** The specification listed expressions without saying how several entries combine, so two consumers could read the same document differently. All `requires` entries must hold. `derived_by` entries are alternative rules whose results are unioned, for relationships and concepts, and an object of a derived concept is an object of each concept it extends. The `requires` and relationship rules follow [#361](https://github.com/apache/ossie/issues/361); the concept rules follow the existing text on derived concepts and subtypes. | No document changes are needed and validation is unchanged. A consumer that combined `derived_by` entries with `AND`, or `requires` entries with `OR`, must change. |
 
+## `0.4.0` development history (unreleased)
+
+Changes that target `0.4.0`, the release after `0.3.0`.
+
+| Merged (UTC) | Area / source | Change and rationale | Impact on producers and consumers |
+| --- | --- | --- | --- |
+| 2027-01-09 | Relational interface [#1074](https://github.com/apache/ossie/pull/1074) | **A dataset has a defining query.** Section 3.5 defines the relation of a dataset as an unaggregated `SELECT` over the dataset's `source`, with a select item for each field and a `METRIC()` select item for each dataset-scoped metric ([dev@ discussion](https://lists.apache.org/thread/4ll71d1mo9qxfb3l5josykgd22g6m1sj)). | Additive; existing documents need no change. A query over a dataset and the same query over its defining query must agree (conformance criterion C7). See [a dataset as a query](../core-spec/relational_semantics.md#35-a-dataset-as-a-query). |
+
 ## Semi-automated discovery and upkeep
 
 The rows above are **curated highlights**, not an exhaustive release log. For

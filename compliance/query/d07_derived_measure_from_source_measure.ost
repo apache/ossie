@@ -1,0 +1,174 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ============================================================================
+# Compliance query D7
+#
+# A test case for core-spec/relational_semantics.md over the classic SCOTT
+# schema, as an ost script (apache/ossie#501). The argument to
+# executeExpand is the query under test. executeExpand expands it with
+# the view expander (apache/ossie#502) into an equivalent DuckDB query
+# over the source tables, and executes the expansion. The table that
+# follows is the expected result. README.md gives the rules for cases.
+#
+# Part D: a dataset as a query (README.md, "A dataset as a query").
+#
+# Run, from the root of the repository:
+#   uv run --project ost ost -d compliance compliance/query/d07_derived_measure_from_source_measure.ost
+#
+# Expected-result format:
+#   * NULL is shown as an empty cell.
+#   * DOUBLE values are rounded to 2 decimal places.
+#
+# References:
+#   * Spec: core-spec/relational_semantics.md (apache/ossie#354)
+#   * Dataset-scoped metrics: apache/ossie#591. METRIC(): apache/ossie#774
+#   * Test format: apache/ossie#501. View expander: apache/ossie#502.
+# ============================================================================
+
+# The "scott" fixture has tables dept, emp, bonus, salgrade and pet in
+# schema scott, with the same values as scott/scott.sql.
+connect("scott");
+set("doubleDigits", 2);
+
+# A measure relation: the view staff_query defines the measure total_sal
+# over the table scott.emp.
+createView("staff_query",
+  SELECT
+    empno,
+    deptno,
+    METRIC(SUM(sal)) AS total_sal
+  FROM scott.emp);
+
+# The dataset dept_pay. Its source is that measure relation, and its
+# metrics compose the measure of the source with AGG(source.measure).
+modelInline("pay_model", {_|
+version: 0.3.0.dev0
+name: pay_model
+datasets:
+  - name: dept_pay
+    source: staff_query
+    fields:
+      - name: deptno
+        expression:
+          sql: deptno
+    metrics:
+      - name: total_sal
+        expression:
+          sql: AGG(source.total_sal)
+      - name: avg_sal
+        expression:
+          sql: CAST(AGG(source.total_sal) AS DOUBLE) / COUNT(*)
+|_});
+
+# The defining query of dept_pay, as a view. An AGG(source.measure) call is
+# AGG() of that measure of the source. Each METRIC() item is a derived
+# measure (Section 5.2).
+createView("dept_pay_query",
+  SELECT
+    deptno,
+    METRIC(AGG(total_sal)) AS total_sal,
+    METRIC(CAST(AGG(total_sal) AS DOUBLE) / COUNT(*)) AS avg_sal
+  FROM staff_query);
+
+# ----------------------------------------------------------------------------
+# D7. A metric that composes a measure of the source.
+# Question: What are the payroll and the average salary of each department?
+# A derived measure delegates to the measure of the source. That measure is
+# evaluated when the consuming query evaluates the derived measure, for each
+# group, and COUNT(*) counts the rows of the same group. Department 10:
+# 8750 / 3 = 2916.67. Department 20: 10875 / 5 = 2175. Department 30:
+# 9400 / 6 = 1566.67. The operand is cast to DOUBLE, because the scale of a
+# quotient of exact numerics is implementation-defined (README.md, "Result
+# semantics").
+# Spec: 3.5, 5.2, 6
+# ----------------------------------------------------------------------------
+executeExpand(
+  SELECT deptno,
+    AGG(total_sal) AS total_sal,
+    AGG(avg_sal) AS avg_sal
+  FROM pay_model.dept_pay
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(sal) AS total_sal,
+  CAST(SUM(sal) AS DOUBLE) / COUNT(*) AS avg_sal
+FROM (
+  SELECT
+    deptno,
+    sal
+  FROM (
+    SELECT
+      empno,
+      deptno,
+      sal
+    FROM scott.emp
+  ) AS staff_query
+) AS dept_pay
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+-----------+---------+
+| deptno | total_sal | avg_sal |
++--------+-----------+---------+
+|     10 |   8750.00 | 2916.67 |
+|     20 |  10875.00 | 2175.00 |
+|     30 |   9400.00 | 1566.67 |
++--------+-----------+---------+
+
+executeExpand(
+  SELECT deptno,
+    AGG(total_sal) AS total_sal,
+    AGG(avg_sal) AS avg_sal
+  FROM dept_pay_query
+  GROUP BY deptno
+  ORDER BY deptno);
+> {_|
+SELECT
+  deptno,
+  SUM(sal) AS total_sal,
+  CAST(SUM(sal) AS DOUBLE) / COUNT(*) AS avg_sal
+FROM (
+  SELECT
+    deptno,
+    sal
+  FROM (
+    SELECT
+      empno,
+      deptno,
+      sal
+    FROM scott.emp
+  ) AS staff_query
+) AS dept_pay_query
+GROUP BY
+  deptno
+ORDER BY
+  deptno
+|_} : string
++--------+-----------+---------+
+| deptno | total_sal | avg_sal |
++--------+-----------+---------+
+|     10 |   8750.00 | 2916.67 |
+|     20 |  10875.00 | 2175.00 |
+|     30 |   9400.00 | 1566.67 |
++--------+-----------+---------+
+
+# End d07_derived_measure_from_source_measure.ost

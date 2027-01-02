@@ -922,6 +922,9 @@ example, `SUM(orders.total_amount)` compiles to `SUM(o_totalprice)` over
 `sales.public.orders`, and a dataset-scoped `AGG(source.total_revenue)`
 compiles to `AGG(total_revenue)` over the dataset's `source`.
 
+The [Relational Query Interface](relational_semantics.md) defines the
+equivalent query for a dataset (Section 3.5).
+
 This version of the specification does not support:
 
 - a field expression that refers to another field, in the same or another

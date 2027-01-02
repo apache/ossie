@@ -178,7 +178,8 @@ These principles motivate the normative rules and are themselves non-normative.
 This interface exposes an Ossie semantic model as SQL relations. Each dataset in an Ossie model
 becomes a relation, and the relation's columns are the dataset's fields and metrics. This section
 defines that relational data model: relations of fields and measures (Section 3.1), the row
-identity a measure carries (Section 3.2), and how it maps to the Ossie model (Section 3.4).
+identity a measure carries (Section 3.2), how it maps to the Ossie model (Section 3.4), and the
+query that defines the relation of a dataset (Section 3.5).
 
 ### 3.1 Relations, fields, measures
 
@@ -255,6 +256,59 @@ and non-selected expression dialects) is addressed under discovery (Section 11) 
 (Section 13.2). A conforming engine MUST preserve metric semantics: a metric evaluated via
 `AGG()` is computed from the model's metric definition (its aggregate and source rows), so two
 consumers issuing the same query agree on its value (Section 10.2).
+
+### 3.5 A dataset as a query
+
+A dataset has a **defining query** if it declares at least one field or dataset-scoped metric and
+all such expressions are portable (`expression.sql`).
+
+The defining query is an unaggregated `SELECT` over the dataset's `source` (Section 7.1), with the
+following select items:
+
+- For each field: `<expression> AS <name>`.
+- For each dataset-scoped metric: `METRIC(<expression>) AS <name>`.
+
+A dataset-scoped metric's portable expression MUST be an aggregate expression (Section 5.1).
+
+Field and source references are expanded according to
+[Name Resolution](spec.md#name-resolution). No select item references another select item's alias.
+
+Replacing a dataset with its defining query MUST preserve the validity and results of any
+consuming query that does not depend on the order of the dataset's columns. Column order is
+unspecified. An implementation need not construct the defining query.
+
+For example (non-normative), this dataset:
+
+```yaml
+datasets:
+  - name: orders
+    source: raw_orders
+    fields:
+      - name: region
+        expression:
+          sql: region
+      - name: amount
+        expression:
+          sql: amount - discount
+    metrics:
+      - name: net_revenue
+        expression:
+          sql: SUM(amount)
+      - name: gross_revenue
+        expression:
+          sql: SUM(source.amount)
+```
+
+has this defining query:
+
+```sql
+SELECT
+    o.region,
+    o.amount - o.discount              AS amount,
+    METRIC(SUM(o.amount - o.discount)) AS net_revenue,
+    METRIC(SUM(o.amount))              AS gross_revenue
+FROM raw_orders AS o
+```
 
 ---
 
@@ -346,7 +400,7 @@ evaluates one. Normatively:
   projected fields.
 
 A dataset-scoped Ossie metric is such a measure: its expression is the operand of `METRIC()`
-(Section 3.4).
+(Section 3.5).
 
 ### 5.2 Derived measures
 
@@ -1021,12 +1075,14 @@ An implementation conforms to this specification if it satisfies all of the foll
 - **C5 (Closure).** It preserves the closure / stable-field-domain corollary (Section 8.4).
 - **C6 (Measure discovery).** Measure relations are discoverable through standard metadata
   channels and measures are identifiable among their columns (Section 11.1).
+- **C7 (Dataset relations).** Each dataset with a defining query is exposed as a relation
+  equivalent to that query (Section 3.5).
 
 Discovery mechanisms beyond C6 (model boundary and relationship discovery, Sections 11.2-11.3)
 are RECOMMENDED but not required for conformance. The SQL spelling used in examples (Sections
 5, 6, 11.3) is illustrative and provisional; standardizing it is a goal (Section 1.3), so
 conformance is defined on the semantics an implementation realizes, not yet on a fixed syntax.
-C1-C6 are engine-side requirements; a consuming tool additionally observes the obligations of
+C1-C7 are engine-side requirements; a consuming tool additionally observes the obligations of
 Section 8.5.
 
 An implementation MAY additionally support Layer 1 as a portable expression language and Layer
@@ -1271,6 +1327,7 @@ Apache Ossie terms (Section 3.4):
 
 Interface terms:
 
+- **Defining query.** The unaggregated `SELECT` that defines a dataset's relation (Section 3.5).
 - **Field.** An ordinary (non-measure) SQL column of a relation, of scalar type `T`.
 - **Measure.** A column of type `T measure` carrying an unevaluated aggregate calculation and
   the row identity of its source rows.
