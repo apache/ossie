@@ -65,6 +65,12 @@ CAST(x AS DECIMAL(.5.3))
 SUM(DISTINCT)
 COUNT(DISTINCT)
 
+# The zone of AT TIME ZONE is a string literal
+created_at AT TIME ZONE store_zone
+created_at AT TIME ZONE UPPER('utc')
+created_at AT TIME ZONE
+created_at AT ZONE 'UTC'
+
 # Window partitioning needs at least one key
 SUM(x) OVER (PARTITION BY)
 SUM(x) OVER (PARTITION BY ORDER BY x)

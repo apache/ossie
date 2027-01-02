@@ -75,6 +75,8 @@ The core language is based on **ANSI SQL:2003 Core** (ISO/IEC 9075-2:2003), sele
 
 The language also requires optional SQL:2003 feature T612, the aggregate `<filter clause>` (`FILTER (WHERE ...)`), which is not part of Core. See [Conditional Aggregations](#conditional-aggregations-required).
 
+`AT TIME ZONE` extends SQL:2003, whose operand is an interval displacement (`AT TIME ZONE <interval primary>`), with time zone names. A displacement does not follow daylight saving time, and a time zone name does. This version defines the time zone name form only. The interval form is deferred until the language has interval types. See [Time Zone Conversion](#time-zone-conversion-recommended).
+
 ### Namespacing and Identifier Resolution
 
 The identifiers will match standard SQL identifiers:
@@ -136,6 +138,7 @@ Ossie expressions support the following SQL constructs within any expression:
 | `IN` / `NOT IN` | `x IN (a, b, c)` This only supports lists of values, not subqueries.                                                                                                                                                                                                                  |
 | `LIKE` / `ILIKE` | Pattern matching                                                                                                                                                                                                                                                                      |
 | `IS NULL` / `IS NOT NULL` | Null checks                                                                                                                                                                                                                                                                           |
+| `AT TIME ZONE` | Time zone conversion (RECOMMENDED). See [Time Zone Conversion](#time-zone-conversion-recommended)                                                                                                                                                                                                |
 | `CASE WHEN` | Conditional logic                                                                                                                                                                                                                                                                     |
 | Aggregate functions | Core functions used for aggregations                                                                                                                                                                                                                                                  |
 | Window functions | Core supported window functions                                                                                                                                                                                                                                                       |
@@ -163,12 +166,13 @@ Standard SQL operator precedence applies (highest to lowest):
 
 1. Parentheses `()`  
 2. Unary operators: `+`, `-`  
-3. Multiplication/Division: `*`, `/`, `%`  
-4. Addition/Subtraction: `+`, `-`  
-5. Comparison: `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `ILIKE`, `IN`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`  
-6. Logical NOT: `NOT`  
-7. Logical AND: `AND`  
-8. Logical OR: `OR`
+3. Time zone conversion: `AT TIME ZONE`  
+4. Multiplication/Division: `*`, `/`, `%`  
+5. Addition/Subtraction: `+`, `-`  
+6. Comparison: `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `ILIKE`, `IN`, `BETWEEN`, `IS NULL`, `IS DISTINCT FROM`  
+7. Logical NOT: `NOT`  
+8. Logical AND: `AND`  
+9. Logical OR: `OR`
 
 ---
 
@@ -434,6 +438,48 @@ model and behave identically across engines, making them the portable default.
 | Cast | `CAST('10:30:00' AS TIME)` | Parse ISO string to TIME |
 | `TO_DATE` | `TO_DATE(string)` | Parse ISO string to DATE |
 | `TO_TIMESTAMP` | `TO_TIMESTAMP(string)` | Parse ISO string to timestamp |
+
+### Time Zone Conversion (RECOMMENDED)
+
+| Operator | Syntax | Description |
+| :---- | :---- | :---- |
+| `AT TIME ZONE` | `datetime_expr AT TIME ZONE 'zone'` | Convert between an instant and a wall-clock time in a named time zone |
+
+```sql
+-- The calendar day of an instant in a store's time zone
+CAST(created_at AT TIME ZONE 'America/New_York' AS DATE)
+
+-- The instant that a wall-clock time names in a time zone
+opened_at_local AT TIME ZONE 'Asia/Kolkata'
+```
+
+An implementation MUST report an error for any conversion it does not support.
+
+#### Operand and Result
+
+The resolved type of the operand decides the direction of the conversion:
+
+| Operand | Result |
+| :---- | :---- |
+| An instant (`DateTimeTz`) | The wall-clock date and time (`DateTime`) that clocks in `zone` show at that instant |
+| A wall-clock time (`DateTime`) | The instant (`DateTimeTz`) obtained by interpreting the wall-clock time in `zone`, subject to the rules below |
+
+`DateTime` and `DateTimeTz` are the [data types](spec.md#data-types) of the core specification. The resolved type of the operand MUST be one of the two. This section does not define how the type of an operand is resolved.
+
+#### Time Zone Names
+
+`zone` MUST be a string literal. It holds the name of a time zone in the [IANA Time Zone Database](https://www.iana.org/time-zones), spelled as the database spells it, such as `'America/New_York'` or `'UTC'`.
+
+An implementation MUST report an error for a `zone` that it does not recognize as a time zone name. The result of a conversion follows the time zone database used by the implementation, and two versions of the database can differ for the same zone.
+
+#### Skipped and Repeated Times
+
+Converting an instant to a wall-clock time always has one result. The other direction does not. When the clocks of a zone move forward, a range of wall-clock times is skipped and names no instant. When they move back, a range of wall-clock times is repeated and names two instants.
+
+For both ranges, the result MUST be the instant that the wall-clock time names under the UTC offset in effect before the change:
+
+- A repeated time resolves to the earlier of its two instants.
+- A skipped time resolves as if the clocks had not moved yet. Clocks in the zone show that instant as a time after the skipped range, later than the given time by the length of the range.
 
 ### Date/Time Construction from Format Strings (EXPERIMENTAL)
 
@@ -870,6 +916,7 @@ tooling aid; where it and this document differ, this document is authoritative.
 | 0.3.0.dev0 | 2026-11-06 | Allow model-scoped metrics to evaluate a dataset-scoped metric with `AGG(dataset.metric)` |
 | 0.3.0.dev0 | 2026-11-20 | Allow dataset-scoped metrics to evaluate a source measure with `AGG(source.measure)` when the `source` is a measure relation |
 | 0.3.0.dev0 | 2026-11-26 | Reserve `METRIC` for metric definition |
+| 0.4.0.dev0 | (on merge) | Add `AT TIME ZONE` (RECOMMENDED): conversion between an instant and a wall-clock time in a named time zone, with one result for skipped and repeated wall-clock times |
 
 ---
 
